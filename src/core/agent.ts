@@ -1,0 +1,376 @@
+import {
+  convertToModelMessages,
+  isStepCount,
+  readUIMessageStream,
+  streamText,
+  toUIMessageStream,
+  type ModelMessage,
+  type UIMessageChunk,
+} from 'ai';
+import type { HarnessRepository } from './repository.js';
+import type { ChatMessage, ModelSettings, Session, StoredMessage, Work } from './types.js';
+import { newId } from './ids.js';
+import { buildSystemPrompt, buildTurnContext } from './prompts.js';
+import { createWritingTools, type WorkspaceBinding } from './tools.js';
+import { trimMessagesForModel } from './history.js';
+import { createRetryingFetch } from './retrying-fetch.js';
+import { createHarnessModel, parseCustomHeaders } from './model-http.js';
+import {
+  AUTO_COMPACT_TRIGGER_CHARS,
+  compactSessionContext,
+  messagesAfterCutoff,
+  visibleContextChars,
+  type CompactionInput,
+} from './compaction.js';
+
+export { parseCustomHeaders } from './model-http.js';
+
+export const DEFAULT_MAX_STEPS = 8;
+const HISTORY_CHAR_BUDGET = 60_000;
+
+export interface RunAgentTurnInput {
+  repo: HarnessRepository;
+  session: Session;
+  userText: string;
+  settings: ModelSettings;
+  /** 浏览器 fetch / Electron / Android 的原生流桥；测试可注入假 fetch。 */
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+  maxSteps?: number;
+  /** 每次 UI 消息快照更新时调用（流式过程中会多次）。 */
+  onUpdate?: (message: ChatMessage | null) => void;
+  /** 连接、重试、自动压缩等临时状态；传 null 表示恢复按步骤显示。 */
+  onStatus?: (text: string | null) => void;
+  now?: () => number;
+  /** 重试上一条失败的用户消息：不重复落库、不重复插入对话气泡。 */
+  retryLastUser?: boolean;
+  /** 测试可替换上下文压缩器；默认调用当前模型。 */
+  summarize?: (input: CompactionInput) => Promise<string>;
+}
+
+export interface RunAgentTurnResult {
+  assistantMessage: ChatMessage | null;
+  error: string | null;
+  aborted: boolean;
+  title: string | null;
+  /** 在开始输出前自动重试的次数。 */
+  retries: number;
+}
+
+function describeHttpFailure(status: number, rawDetail: string): string {
+  let detail = rawDetail.trim();
+  if (detail !== '') {
+    try {
+      const parsed = JSON.parse(detail) as { error?: { message?: unknown }; message?: unknown };
+      if (typeof parsed.error?.message === 'string' && parsed.error.message.trim() !== '') {
+        detail = parsed.error.message.trim();
+      } else if (typeof parsed.message === 'string' && parsed.message.trim() !== '') {
+        detail = parsed.message.trim();
+      }
+    } catch {
+      // 非 JSON 错误正文直接按文本展示
+    }
+  }
+  if (status === 401) return '模型接口返回 401：API Key 无效或缺失';
+  if (status === 404) return '模型接口返回 404：请检查 Base URL 与模型名';
+  if (status === 429) return '模型接口返回 429：请求过于频繁或额度不足，请稍后再试';
+  const clipped = Array.from(detail.replace(/\s+/g, ' ')).slice(0, 180).join('');
+  return `模型接口返回 ${status}${clipped === '' ? '' : `：${clipped}`}`;
+}
+
+function describeError(error: unknown): string {
+  if (error === null || error === undefined) return '模型请求失败';
+  if (error instanceof Error) {
+    const status = (error as Error & { statusCode?: number }).statusCode;
+    const httpMatch = /^HTTP\s+(\d{3})\s*[：:]?\s*([\s\S]*)$/.exec(error.message);
+    if (httpMatch !== null) return describeHttpFailure(Number(httpMatch[1]), httpMatch[2] ?? '');
+    if (status === 401 || status === 404 || status === 429) return describeHttpFailure(status, error.message);
+    return error.message || error.name || '模型请求失败';
+  }
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message = String((error as { message?: unknown }).message ?? '');
+    if (message !== '') return message;
+  }
+  return String(error);
+}
+
+function isAbort(error: unknown): boolean {
+  return (
+    (error instanceof Error && (error.name === 'AbortError' || error.name === 'APIUserAbortError')) ||
+    (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'AbortError')
+  );
+}
+
+function toChatMessage(stored: StoredMessage): ChatMessage {
+  return {
+    id: stored.id,
+    role: stored.role,
+    parts: stored.parts,
+    ...(stored.metadata === undefined ? {} : { metadata: stored.metadata }),
+  };
+}
+
+function userTextOf(message: ChatMessage): string {
+  return (message.parts ?? [])
+    .map((part) => {
+      const raw = part as { type?: string; text?: string };
+      return raw.type === 'text' && typeof raw.text === 'string' ? raw.text : '';
+    })
+    .join('');
+}
+
+function toApiUiMessage(message: ChatMessage) {
+  return {
+    id: message.id,
+    role: message.role,
+    parts: message.parts,
+    ...(message.metadata === undefined ? {} : { metadata: message.metadata }),
+  };
+}
+
+function hasUsableContent(message: ChatMessage): boolean {
+  return (message.parts ?? []).some((part) => {
+    const type = (part as { type?: string }).type ?? '';
+    return type === 'text' || type === 'reasoning' || type === 'dynamic-tool' || type.startsWith('tool-');
+  });
+}
+
+async function makeModelMessages(
+  previousUi: readonly ChatMessage[],
+  tools: ReturnType<typeof createWritingTools>,
+  currentUserText: string,
+  turnContext: string,
+): Promise<ModelMessage[]> {
+  const converted = await convertToModelMessages(
+    previousUi.map(toApiUiMessage),
+    { tools, ignoreIncompleteToolCalls: true },
+  );
+  // 当前用户原文保持独立且和落库内容一致；每轮变化的作品上下文放在最后一条单独消息里。
+  // 下一轮重建历史时不会把上轮的动态上下文带上，因此 system + 历史 + 本轮用户原文
+  // 能构成稳定前缀，只有末尾动态块与新增消息在变化。
+  return [
+    ...converted,
+    { role: 'user', content: currentUserText },
+    { role: 'user', content: turnContext },
+  ];
+}
+
+function stickyAssistantUpdates(
+  stream: ReadableStream<UIMessageChunk>,
+  onUpdate: ((message: ChatMessage | null) => void) | undefined,
+): AsyncGenerator<ChatMessage> {
+  return (async function* generate() {
+    for await (const message of readUIMessageStream<ChatMessage>({ stream })) {
+      const normalized: ChatMessage = {
+        id: message.id,
+        role: 'assistant',
+        parts: message.parts,
+        metadata: { ...(message.metadata ?? {}), status: 'done' },
+      };
+      onUpdate?.(normalized);
+      yield normalized;
+    }
+  })();
+}
+
+/**
+ * 跑完作者的一句话：
+ * 1) 必要时先把旧对话压缩成摘要（不在 system 里塞每轮变化的工作区信息）；
+ * 2) 保存用户原文；构建「稳定摘要系统提示 + 历史原文 + 末尾动态工作区上下文」；
+ * 3) AI SDK streamText 自动跑工具循环；取消/网络错误时保留已生成部分。
+ */
+export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTurnResult> {
+  const { repo, settings } = input;
+  const now = input.now ?? Date.now;
+  const isRetry = input.retryLastUser === true;
+  let turnText = input.userText.trim();
+  if (!isRetry && turnText === '') {
+    throw new Error('消息不能为空');
+  }
+  if (settings.baseUrl.trim() === '') throw new Error('请先在设置里填写模型 Base URL');
+  if (settings.model.trim() === '') throw new Error('请先在设置里填写模型名');
+  parseCustomHeaders(settings.headersJson);
+
+  let session: Session = input.session;
+  let existingVisible: ChatMessage[] = [];
+  let currentUserUi: ChatMessage;
+  let title: string | null = null;
+  let latestMessageAt = 0;
+  if (isRetry) {
+    const allMessages = await repo.listMessages(session.id);
+    latestMessageAt = allMessages.reduce((latest, message) => Math.max(latest, message.createdAt), 0);
+    const visible = messagesAfterCutoff(allMessages, session).map(toChatMessage);
+    const lastUser = visible[visible.length - 1];
+    if (lastUser === undefined || lastUser.role !== 'user' || userTextOf(lastUser).trim() === '') {
+      throw new Error('没有可重试的上一条用户消息');
+    }
+    turnText = userTextOf(lastUser).trim();
+    currentUserUi = lastUser;
+    existingVisible = visible.slice(0, -1);
+  } else {
+    const beforeMessages = await repo.listMessages(session.id);
+    const beforeVisible = messagesAfterCutoff(beforeMessages, session);
+    if (beforeVisible.length > 2 && visibleContextChars(beforeVisible) > AUTO_COMPACT_TRIGGER_CHARS) {
+      input.onStatus?.('上下文较长，正在自动压缩…');
+      try {
+        await compactSessionContext({
+          repo,
+          session,
+          settings,
+          mode: 'auto',
+          ...(input.fetchImpl === undefined ? {} : { fetchImpl: input.fetchImpl }),
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+          ...(input.summarize === undefined ? {} : { summarize: input.summarize }),
+          now,
+        });
+      } catch (error) {
+        input.onStatus?.(null);
+        if (isAbort(error) || input.signal?.aborted === true) throw error;
+        // 自动压缩失败不阻断对话：继续用历史裁剪兜底
+      }
+      const refreshed = await repo.getSession(session.id);
+      if (refreshed !== null) session = refreshed;
+      input.onStatus?.(null);
+    }
+
+    const existingAll = await repo.listMessages(session.id);
+    latestMessageAt = existingAll.reduce((latest, message) => Math.max(latest, message.createdAt), 0);
+    existingVisible = messagesAfterCutoff(existingAll, session).map(toChatMessage);
+    const hadRealMessages = existingAll.some((message) => message.metadata?.compactionNotice !== true);
+    const createdAt = Math.max(now(), latestMessageAt + 1);
+    const userMessage: StoredMessage = {
+      id: newId('msg'),
+      sessionId: session.id,
+      role: 'user',
+      parts: [{ type: 'text', text: turnText }],
+      createdAt,
+    };
+    await repo.putMessage(userMessage);
+    await repo.touchSession(session.id, createdAt);
+    latestMessageAt = createdAt;
+    if (!hadRealMessages) {
+      title = Array.from(turnText.replace(/\s+/g, ' ')).slice(0, 24).join('');
+      await repo.updateSession(session.id, { title });
+    }
+    currentUserUi = toChatMessage(userMessage);
+  }
+
+  const binding: WorkspaceBinding = { workspaceId: session.workspaceId };
+  const tools = createWritingTools(repo, session.id, binding);
+  const [works, docs] = await Promise.all([
+    repo.listWorks(),
+    session.workspaceId === null ? Promise.resolve([]) : repo.listDocuments(session.workspaceId),
+  ]);
+  const work: Work | null = works.find((item) => item.id === session.workspaceId) ?? null;
+  const system = buildSystemPrompt(session.mode, session.contextSummary);
+  const historyUi = trimMessagesForModel([...existingVisible, currentUserUi], HISTORY_CHAR_BUDGET);
+  const previousUi = historyUi.slice(0, -1);
+
+  let message: ChatMessage | null = null;
+  let error: string | null = null;
+  let aborted = false;
+  let retries = 0;
+  let retryStatusVisible = false;
+  const messageId = newId('msg');
+  const assistantCreatedAt = Math.max(now(), latestMessageAt + 1);
+
+  try {
+    const baseFetch = input.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    const fetchWithRetry = createRetryingFetch(baseFetch, {
+      maxAttempts: 3,
+      baseDelayMs: 700,
+      onRetry: (event) => {
+        retries = event.attempt;
+        retryStatusVisible = true;
+        const retryTotal = event.maxAttempts - 1;
+        const wait = event.delayMs >= 1000 ? `${(event.delayMs / 1000).toFixed(1)} 秒` : `${event.delayMs} 毫秒`;
+        input.onStatus?.(`请求未成功，${wait}后自动重试（第 ${event.attempt}/${retryTotal} 次）…`);
+      },
+    });
+    const model = createHarnessModel(settings, fetchWithRetry);
+    const turnContext = buildTurnContext({ works, work, documents: docs });
+    const modelMessages = await makeModelMessages(previousUi, tools, turnText, turnContext);
+    const result = streamText({
+      model,
+      system,
+      messages: modelMessages,
+      tools,
+      stopWhen: isStepCount(input.maxSteps ?? DEFAULT_MAX_STEPS),
+      maxRetries: 0,
+      ...(input.signal === undefined ? {} : { abortSignal: input.signal }),
+      onError: ({ error: streamError }) => {
+        if (error === null && !isAbort(streamError)) error = describeError(streamError);
+      },
+    });
+    const uiStream = toUIMessageStream({
+      stream: result.stream,
+      tools,
+      originalMessages: historyUi.map(toApiUiMessage),
+      sendReasoning: true,
+      messageMetadata: ({ part }) => {
+        if (part.type === 'finish') return { status: 'done' as const };
+        return undefined;
+      },
+      onError: (streamError) => {
+        if (!isAbort(streamError)) error = describeError(streamError);
+        return error ?? '模型请求失败';
+      },
+    });
+
+    for await (const snapshot of stickyAssistantUpdates(uiStream, input.onUpdate)) {
+      message = { ...snapshot, id: snapshot.id === '' ? messageId : snapshot.id };
+      if (retryStatusVisible) {
+        retryStatusVisible = false;
+        input.onStatus?.(null);
+      }
+    }
+    if (error === null) {
+      await Promise.resolve(result.text).catch((streamError: unknown) => {
+        if (isAbort(streamError)) aborted = true;
+        else error = describeError(streamError);
+      });
+    }
+  } catch (caught) {
+    if (isAbort(caught) || input.signal?.aborted === true) {
+      aborted = true;
+    } else {
+      error = describeError(caught);
+    }
+  }
+
+  if (message !== null) {
+    if (hasUsableContent(message)) {
+      const status = aborted ? 'interrupted' : error !== null ? 'error' : 'done';
+      const stored: StoredMessage = {
+        ...message,
+        id: message.id || messageId,
+        sessionId: session.id,
+        createdAt: assistantCreatedAt,
+        metadata: {
+          ...(message.metadata ?? {}),
+          status,
+          ...(error !== null && !aborted ? { error } : {}),
+          ...(retries > 0 ? { retries } : {}),
+        },
+      };
+      await repo.putMessage(stored);
+      await repo.touchSession(session.id, now());
+      const finalMessage: ChatMessage = {
+        id: stored.id,
+        role: 'assistant',
+        parts: stored.parts,
+        metadata: stored.metadata,
+      };
+      input.onUpdate?.(finalMessage);
+      message = finalMessage;
+    } else {
+      message = null;
+    }
+  }
+
+  input.onStatus?.(null);
+  if (aborted) {
+    return { assistantMessage: message, error: null, aborted: true, title, retries };
+  }
+  return { assistantMessage: message, error, aborted: false, title, retries };
+}

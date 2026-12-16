@@ -1,0 +1,249 @@
+import { openDB, deleteDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type { CreateSessionInput, HarnessRepository } from '../core/repository.js';
+import { newId } from '../core/ids.js';
+import type { ModelSettings, Session, StoredDocument, StoredMessage, Work } from '../core/types.js';
+import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
+import { normalizeModelSettings } from './memory.js';
+
+export const DATABASE_NAME = 'novel-harness';
+const DATABASE_VERSION = 2;
+
+interface SettingsRow {
+  key: string;
+  value: ModelSettings;
+}
+
+interface NovelHarnessDB extends DBSchema {
+  sessions: {
+    key: string;
+    value: Session;
+  };
+  works: {
+    key: string;
+    value: Work;
+  };
+  messages: {
+    key: string;
+    value: StoredMessage;
+    indexes: { 'by-session': string };
+  };
+  documents: {
+    key: [string, string];
+    value: StoredDocument;
+  };
+  settings: {
+    key: string;
+    value: SettingsRow;
+  };
+}
+
+export type HarnessDatabase = IDBPDatabase<NovelHarnessDB>;
+
+export async function openHarnessDatabase(name = DATABASE_NAME): Promise<HarnessDatabase> {
+  return openDB<NovelHarnessDB>(name, DATABASE_VERSION, {
+    upgrade(db, oldVersion, _newVersion, transaction) {
+      if (!db.objectStoreNames.contains('sessions')) {
+        db.createObjectStore('sessions', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('messages')) {
+        const store = db.createObjectStore('messages', { keyPath: 'id' });
+        store.createIndex('by-session', 'sessionId');
+      }
+      if (!db.objectStoreNames.contains('documents')) {
+        db.createObjectStore('documents', { keyPath: ['workspaceId', 'path'] });
+      }
+      if (!db.objectStoreNames.contains('settings')) {
+        db.createObjectStore('settings', { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains('works')) {
+        const works = db.createObjectStore('works', { keyPath: 'id' });
+        if (oldVersion >= 1) {
+          // v1：每个会话自带一个 ws- 工作区。把它迁成可复用的作品记录，
+          // 会话继续指向同一个 id，已有文档无需搬动。
+          const sessionsStore = transaction.objectStore('sessions');
+          void sessionsStore.getAll().then((sessions) => {
+            for (const session of sessions) {
+              if (typeof session.workspaceId === 'string' && session.workspaceId !== '') {
+                works.put({
+                  id: session.workspaceId,
+                  title: session.title.trim() || '未命名作品',
+                  createdAt: session.createdAt,
+                  updatedAt: session.updatedAt,
+                });
+              }
+            }
+          });
+        }
+      }
+    },
+  });
+}
+
+export async function deleteHarnessDatabase(name = DATABASE_NAME): Promise<void> {
+  await deleteDB(name);
+}
+
+/**
+ * IndexedDB 实现。会话、消息、作品文档各一张表；设置放一行。
+ * 文档主键是 [workspaceId, path]；所有写入都按单键覆盖，天然幂等。
+ */
+export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
+  return {
+    async listSessions() {
+      const rows = await db.getAll('sessions');
+      return rows.sort((a, b) => b.updatedAt - a.updatedAt);
+    },
+    async getSession(id) {
+      return (await db.get('sessions', id)) ?? null;
+    },
+    async createSession(input: CreateSessionInput) {
+      const id = newId('session');
+      const now = Date.now();
+      const session: Session = {
+        id,
+        title: input.title?.trim() || '新会话',
+        mode: input.mode,
+        workspaceId: input.workspaceId ?? null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await db.put('sessions', session);
+      return session;
+    },
+    async updateSession(id, patch) {
+      const tx = db.transaction('sessions', 'readwrite');
+      const session = await tx.store.get(id);
+      if (session === undefined) {
+        await tx.done;
+        return;
+      }
+      if (patch.title !== undefined) session.title = patch.title;
+      if ('mode' in patch) session.mode = patch.mode ?? null;
+      if ('workspaceId' in patch) session.workspaceId = patch.workspaceId ?? null;
+      if (patch.contextSummary !== undefined) session.contextSummary = patch.contextSummary;
+      if (patch.contextCutoffMessageId !== undefined) session.contextCutoffMessageId = patch.contextCutoffMessageId;
+      if (patch.contextCompactedAt !== undefined) session.contextCompactedAt = patch.contextCompactedAt;
+      session.updatedAt = Date.now();
+      await tx.store.put(session);
+      await tx.done;
+    },
+    async touchSession(id, at = Date.now()) {
+      const tx = db.transaction('sessions', 'readwrite');
+      const session = await tx.store.get(id);
+      if (session !== undefined) {
+        session.updatedAt = Math.max(session.updatedAt, at);
+        await tx.store.put(session);
+      }
+      await tx.done;
+    },
+    async deleteSession(id) {
+      const tx = db.transaction(['sessions', 'messages'], 'readwrite');
+      const session = await tx.objectStore('sessions').get(id);
+      if (session === undefined) {
+        await tx.done;
+        return;
+      }
+      await tx.objectStore('sessions').delete(id);
+      const messageKeys = await tx.objectStore('messages').index('by-session').getAllKeys(id);
+      for (const key of messageKeys) {
+        await tx.objectStore('messages').delete(key);
+      }
+      await tx.done;
+    },
+
+    async listWorks() {
+      const rows = await db.getAll('works');
+      return rows.sort((a, b) => b.updatedAt - a.updatedAt);
+    },
+    async getWork(id) {
+      return (await db.get('works', id)) ?? null;
+    },
+    async createWork(input) {
+      const id = newId('work');
+      const now = Date.now();
+      const work: Work = {
+        id,
+        title: input.title.trim() || '未命名作品',
+        createdAt: now,
+        updatedAt: now,
+      };
+      await db.put('works', work);
+      return work;
+    },
+    async updateWork(id, patch) {
+      const tx = db.transaction('works', 'readwrite');
+      const work = await tx.store.get(id);
+      if (work !== undefined) {
+        if (patch.title !== undefined && patch.title.trim() !== '') work.title = patch.title.trim();
+        work.updatedAt = Date.now();
+        await tx.store.put(work);
+      }
+      await tx.done;
+    },
+    async deleteWork(id) {
+      const tx = db.transaction(['works', 'documents', 'sessions'], 'readwrite');
+      const work = await tx.objectStore('works').get(id);
+      if (work === undefined) {
+        await tx.done;
+        return;
+      }
+      await tx.objectStore('works').delete(id);
+      const documentKeys = await tx.objectStore('documents').getAllKeys();
+      for (const key of documentKeys) {
+        if (key[0] === id) await tx.objectStore('documents').delete(key);
+      }
+      const sessionsStore = tx.objectStore('sessions');
+      const sessionKeys = await sessionsStore.getAllKeys();
+      for (const sessionKey of sessionKeys) {
+        const session = await sessionsStore.get(sessionKey);
+        if (session?.workspaceId === id) {
+          session.workspaceId = null;
+          await sessionsStore.put(session);
+        }
+      }
+      await tx.done;
+    },
+
+    async listMessages(sessionId) {
+      const rows = await db.getAllFromIndex('messages', 'by-session', sessionId);
+      return rows.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    },
+    async putMessage(message) {
+      await db.put('messages', message);
+    },
+
+    async listDocuments(workspaceId) {
+      const rows = await db.getAll('documents');
+      return rows
+        .filter((document) => document.workspaceId === workspaceId)
+        .sort((a, b) => a.path.localeCompare(b.path, 'zh-Hans-CN'));
+    },
+    async getDocument(workspaceId, path) {
+      return (await db.get('documents', [workspaceId, path])) ?? null;
+    },
+    async putDocument(document) {
+      const tx = db.transaction(['documents', 'works'], 'readwrite');
+      await tx.objectStore('documents').put(document);
+      const work = await tx.objectStore('works').get(document.workspaceId);
+      if (work !== undefined) {
+        work.updatedAt = Date.now();
+        await tx.objectStore('works').put(work);
+      }
+      await tx.done;
+    },
+    async deleteDocument(workspaceId, path) {
+      await db.delete('documents', [workspaceId, path]);
+    },
+
+    async getSettings() {
+      const row = await db.get('settings', 'model');
+      return row === undefined
+        ? { ...DEFAULT_MODEL_SETTINGS }
+        : normalizeModelSettings(row.value);
+    },
+    async saveSettings(settings) {
+      const normalized = normalizeModelSettings(settings);
+      await db.put('settings', { key: 'model', value: normalized });
+    },
+  };
+}

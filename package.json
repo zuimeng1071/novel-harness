@@ -1,0 +1,43 @@
+{
+  "name": "novel-harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A chat-first, local-first harness for writing long novels, short stories, frameworks and ideas.",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5178",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5178",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "desktop": "node scripts/desktop.mjs",
+    "desktop:dev": "node scripts/desktop-dev.mjs",
+    "android:sync": "vite build && cap sync android",
+    "android:build": "node scripts/build-android.mjs"
+  },
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.106",
+    "@capacitor/android": "7.6.9",
+    "@capacitor/core": "7.6.9",
+    "ai": "^7.1.7",
+    "dompurify": "^3.3.0",
+    "idb": "^8.0.3",
+    "marked": "^18.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.3.5"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "7.6.9",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "electron": "^45.7.0",
+    "fake-indexeddb": "^6.2.5",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.4",
+    "vitest": "^4.0.0"
+  }
+}

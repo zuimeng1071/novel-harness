@@ -1,0 +1,173 @@
+import type { ModelSettings, Session, SessionMode, StoredDocument, StoredMessage, Work } from '../core/types.js';
+import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
+import { newId } from '../core/ids.js';
+import type { CreateSessionInput, HarnessRepository } from '../core/repository.js';
+
+export function defaultSettings(): ModelSettings {
+  return { ...DEFAULT_MODEL_SETTINGS };
+}
+
+export function normalizeModelSettings(raw: Partial<ModelSettings> | null | undefined): ModelSettings {
+  return {
+    baseUrl: typeof raw?.baseUrl === 'string' ? raw.baseUrl.trim() : DEFAULT_MODEL_SETTINGS.baseUrl,
+    apiKey: typeof raw?.apiKey === 'string' ? raw.apiKey : '',
+    model: typeof raw?.model === 'string' ? raw.model.trim() : DEFAULT_MODEL_SETTINGS.model,
+    headersJson: typeof raw?.headersJson === 'string' ? raw.headersJson : '',
+  };
+}
+
+/** 测试与内存演示使用的仓库实现；行为与 IndexedDB 版一致。 */
+export function createMemoryRepository(seed?: {
+  settings?: Partial<ModelSettings>;
+}): HarnessRepository & { reset(): void } {
+  const sessions = new Map<string, Session>();
+  const works = new Map<string, Work>();
+  const messages = new Map<string, StoredMessage>();
+  const documents = new Map<string, StoredDocument>();
+  let settings: ModelSettings = normalizeModelSettings(seed?.settings);
+
+  const docKey = (workspaceId: string, path: string): string => `${workspaceId}\u0000${path}`;
+  const touch = (id: string, at: number): void => {
+    const session = sessions.get(id);
+    if (session !== undefined) {
+      session.updatedAt = Math.max(session.updatedAt, at);
+    }
+  };
+
+  return {
+    async listSessions() {
+      return [...sessions.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+    },
+    async getSession(id) {
+      return sessions.get(id) ?? null;
+    },
+    async createSession(input: CreateSessionInput) {
+      const id = newId('session');
+      const now = Date.now();
+      const session: Session = {
+        id,
+        title: input.title?.trim() || '新会话',
+        mode: input.mode,
+        workspaceId: input.workspaceId ?? null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      sessions.set(id, session);
+      return { ...session };
+    },
+    async updateSession(id, patch) {
+      const session = sessions.get(id);
+      if (session === undefined) return;
+      if (patch.title !== undefined) session.title = patch.title;
+      if ('mode' in patch) session.mode = patch.mode ?? null;
+      if ('workspaceId' in patch) session.workspaceId = patch.workspaceId ?? null;
+      if (patch.contextSummary !== undefined) session.contextSummary = patch.contextSummary;
+      if (patch.contextCutoffMessageId !== undefined) session.contextCutoffMessageId = patch.contextCutoffMessageId;
+      if (patch.contextCompactedAt !== undefined) session.contextCompactedAt = patch.contextCompactedAt;
+      session.updatedAt = Date.now();
+    },
+    async touchSession(id, at = Date.now()) {
+      touch(id, at);
+    },
+    async deleteSession(id) {
+      const session = sessions.get(id);
+      if (session === undefined) return;
+      sessions.delete(id);
+      for (const [key, message] of messages) {
+        if (message.sessionId === id) messages.delete(key);
+      }
+    },
+
+    async listWorks() {
+      return [...works.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+    },
+    async getWork(id) {
+      return works.get(id) ?? null;
+    },
+    async createWork(input) {
+      const id = newId('work');
+      const now = Date.now();
+      const work: Work = {
+        id,
+        title: input.title.trim() || '未命名作品',
+        createdAt: now,
+        updatedAt: now,
+      };
+      works.set(id, work);
+      return { ...work };
+    },
+    async updateWork(id, patch) {
+      const work = works.get(id);
+      if (work === undefined) return;
+      if (patch.title !== undefined) work.title = patch.title.trim() || work.title;
+      work.updatedAt = Date.now();
+    },
+    async deleteWork(id) {
+      const work = works.get(id);
+      if (work === undefined) return;
+      works.delete(id);
+      for (const [key, document] of documents) {
+        if (document.workspaceId === id) documents.delete(key);
+      }
+      for (const session of sessions.values()) {
+        if (session.workspaceId === id) session.workspaceId = null;
+      }
+    },
+
+    async listMessages(sessionId) {
+      return [...messages.values()]
+        .filter((message) => message.sessionId === sessionId)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    },
+    async putMessage(message) {
+      messages.set(message.id, { ...message });
+      touch(message.sessionId, message.createdAt);
+    },
+
+    async listDocuments(workspaceId) {
+      return [...documents.values()]
+        .filter((document) => document.workspaceId === workspaceId)
+        .sort((a, b) => a.path.localeCompare(b.path, 'zh-Hans-CN'));
+    },
+    async getDocument(workspaceId, path) {
+      return documents.get(docKey(workspaceId, path)) ?? null;
+    },
+    async putDocument(document) {
+      documents.set(docKey(document.workspaceId, document.path), { ...document });
+      const work = works.get(document.workspaceId);
+      if (work !== undefined) work.updatedAt = Date.now();
+    },
+    async deleteDocument(workspaceId, path) {
+      documents.delete(docKey(workspaceId, path));
+    },
+
+    async getSettings() {
+      return { ...settings };
+    },
+    async saveSettings(next) {
+      settings = normalizeModelSettings(next);
+    },
+    reset() {
+      sessions.clear();
+      works.clear();
+      messages.clear();
+      documents.clear();
+      settings = normalizeModelSettings(seed?.settings);
+    },
+  };
+}
+
+export function sessionModeTitle(mode: SessionMode | null): string {
+  switch (mode) {
+    case 'idea':
+      return '脑洞';
+    case 'framework':
+      return '框架';
+    case 'short':
+      return '短篇';
+    case 'long':
+      return '长篇';
+    default:
+      return '通用';
+  }
+}
