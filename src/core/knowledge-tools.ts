@@ -23,7 +23,8 @@ import {
 } from './foreshadows.js';
 import { newId } from './ids.js';
 import type { HarnessRepository } from './repository.js';
-import { renderStyleSkillContent, STYLE_SKILL_NAME_MAX_CHARS } from './style-skills.js';
+import { renderSkillContent, SKILL_NAME_MAX_CHARS } from './skills.js';
+import { sessionModeLabel, skillAppliesToSessionMode } from './session-mode.js';
 import type { WorkspaceBinding } from './tools.js';
 import type { EntityKind, Foreshadow, SessionMode, WorkEntity } from './types.js';
 
@@ -34,22 +35,21 @@ export interface KnowledgeAccess {
   foreshadows: KnowledgePermission;
   /** 是否允许 resolve_foreshadow（框架模式可登记伏笔，但不要求它回收）。 */
   resolveForeshadows: boolean;
-  style: boolean;
 }
 
 /** 不同创作模式按需开放故事知识工具；通用（null）拥有全部能力以支持自由对话。 */
 export function knowledgeAccessForMode(mode: SessionMode | null): KnowledgeAccess {
   switch (mode) {
     case 'idea':
-      return { entities: 'none', foreshadows: 'none', resolveForeshadows: false, style: false };
+      return { entities: 'none', foreshadows: 'none', resolveForeshadows: false };
     case 'framework':
-      return { entities: 'write', foreshadows: 'write', resolveForeshadows: false, style: false };
+      return { entities: 'write', foreshadows: 'write', resolveForeshadows: false };
     case 'short':
-      return { entities: 'read', foreshadows: 'write', resolveForeshadows: true, style: true };
+      return { entities: 'read', foreshadows: 'write', resolveForeshadows: true };
     case 'long':
-      return { entities: 'write', foreshadows: 'write', resolveForeshadows: true, style: true };
+      return { entities: 'write', foreshadows: 'write', resolveForeshadows: true };
     default:
-      return { entities: 'write', foreshadows: 'write', resolveForeshadows: true, style: true };
+      return { entities: 'write', foreshadows: 'write', resolveForeshadows: true };
   }
 }
 
@@ -81,8 +81,9 @@ function entityCharCount(text: string): number {
 }
 
 /**
- * 故事知识工具：作品级设定实体、伏笔看板与全局文风库。
- * 工具面按创作模式裁剪，具体权限见 knowledgeAccessForMode。
+ * 故事知识工具：作品级设定实体、伏笔看板与全局 Skills。
+ * 设定/伏笔按创作模式裁剪；Skills 的可用内容按 mode + 每个 Skill 的多选适用模式过滤，
+ * load_skill 工具始终存在（目录为空时通常不会被调用；自定义 Skill 可在任意模式生效）。
  */
 export function createKnowledgeTools(options: KnowledgeToolOptions) {
   const { repo, binding } = options;
@@ -92,7 +93,6 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
     entities: readOnly && modeAccess.entities !== 'none' ? 'read' : modeAccess.entities,
     foreshadows: readOnly && modeAccess.foreshadows !== 'none' ? 'read' : modeAccess.foreshadows,
     resolveForeshadows: readOnly ? false : modeAccess.resolveForeshadows,
-    style: modeAccess.style,
   };
 
   async function currentWorkId(): Promise<string | null> {
@@ -347,28 +347,36 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
     },
   });
 
-  const loadStyleSkillTool = tool({
-    description: `按精确 name 加载一个已启用的文风 Skill 完整指引（DSH 式按需加载）。每轮上下文自动附带的 <available_style_skills> 只是目录；先根据目录挑选当前任务真正需要的文风（通常 1 个，最多 2 个），再用精确 name 调用本工具获取完整指引。返回 <skill_content> 块，后续写作遵循其中语感/节奏/句法指引；禁止照抄示例中的原句或情节，作者本轮要求与已确认设定始终优先。`,
+  const loadSkillTool = tool({
+    description: `按精确 name 加载一个当前模式适用且已启用的 Skill 完整指引（DSH 式按需加载，不止文风）。每轮上下文自动附带的 <available_skills> 只是当前模式适用的目录；作者或任务需要某个 Skill 时（通常 1 个，最多 2 个），先根据目录挑选，再用精确 name 调用本工具获取完整 Markdown 指引。返回 <skill_content> 块，后续按其中流程/方法/约束执行；若含示例不要照抄，作者本轮要求与已确认设定始终优先。作者已用 /命令 显式加载的 Skill 无需重复调用。`,
     inputSchema: z.object({
-      name: z.string().min(1).max(STYLE_SKILL_NAME_MAX_CHARS).describe('文风 Skill 的精确 name（目录中的 kebab-case，如 apocalypse、gulong）'),
+      name: z.string().min(1).max(SKILL_NAME_MAX_CHARS).describe('Skill 的精确 name / 命令（目录中的 kebab-case，如 gulong、apocalypse）'),
     }),
     execute: async ({ name }) => {
       const wanted = name.trim();
-      const skills = await repo.listStyleSkills();
+      const skills = await repo.listSkills();
       const enabled = skills.filter((skill) => skill.enabled);
+      const applicable = enabled.filter((skill) => skillAppliesToSessionMode(skill.modes, options.mode));
+      const available = applicable.map((skill) => skill.name).join('、') || '（当前模式没有可用 Skill）';
       const found =
-        enabled.find((skill) => skill.name === wanted) ??
-        enabled.find((skill) => skill.name === wanted.toLowerCase()) ??
+        enabled.find((skill) => skill.name === wanted || skill.name === wanted.toLowerCase()) ??
         enabled.find((skill) => skill.title === wanted);
-      if (found !== undefined) return renderStyleSkillContent(found);
-      const disabled = skills.find(
-        (skill) => skill.name === wanted || skill.name === wanted.toLowerCase() || skill.title === wanted,
-      );
-      const available = enabled.map((skill) => skill.name).join('、') || '（当前没有启用的文风 Skill）';
-      if (disabled !== undefined && !disabled.enabled) {
-        return rejection(`文风 Skill「${wanted}」已在设置中停用。当前可用：${available}`);
+      if (found !== undefined) {
+        if (!skillAppliesToSessionMode(found.modes, options.mode)) {
+          const modesText = found.modes.map((mode) => sessionModeLabel(mode)).join('、');
+          return rejection(
+            `Skill「${found.name}」（${found.title}）不适用于当前模式（${sessionModeLabel(options.mode)}）；它仅适用于：${modesText}。当前模式可用：${available}`,
+          );
+        }
+        return renderSkillContent(found);
       }
-      return rejection(`找不到文风 Skill「${wanted}」。请使用目录中的精确 name；当前可用：${available}`);
+      const disabled = skills.find(
+        (skill) => !skill.enabled && (skill.name === wanted || skill.name === wanted.toLowerCase() || skill.title === wanted),
+      );
+      if (disabled !== undefined) {
+        return rejection(`Skill「${wanted}」已在设置中停用。当前模式可用：${available}`);
+      }
+      return rejection(`找不到 Skill「${wanted}」。请使用目录中的精确 name；当前模式可用：${available}`);
     },
   });
 
@@ -380,7 +388,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
     ...(access.foreshadows !== 'none' ? { list_foreshadows: listForeshadowsTool } : {}),
     ...(access.foreshadows === 'write' ? { save_foreshadow: saveForeshadowTool } : {}),
     ...(access.resolveForeshadows ? { resolve_foreshadow: resolveForeshadowTool } : {}),
-    ...(access.style ? { load_style_skill: loadStyleSkillTool } : {}),
+    load_skill: loadSkillTool,
   };
 }
 

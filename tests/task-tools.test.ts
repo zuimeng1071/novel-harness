@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+﻿import { describe, expect, it } from 'vitest';
 import { runAgentTurn } from '../src/core/agent.js';
 import { createMemoryRepository } from '../src/store/memory.js';
 import type { AttachmentRef, ModelSettings } from '../src/core/types.js';
@@ -378,7 +378,7 @@ describe('plan mode and subagent tools', () => {
     expect(subagentTools).toContain('list_entities');
     expect(subagentTools).toContain('get_entity');
     expect(subagentTools).toContain('list_foreshadows');
-    expect(subagentTools).toContain('load_style_skill');
+    expect(subagentTools).toContain('load_skill');
     expect(subagentTools).not.toContain('save_entity');
     expect(subagentTools).not.toContain('save_foreshadow');
     expect(subagentTools).not.toContain('resolve_foreshadow');

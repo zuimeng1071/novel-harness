@@ -6,7 +6,7 @@ import type {
   PlanReview,
   Session,
   SessionMode,
-  StyleSkill,
+  Skill,
   StoredAttachment,
   StoredDocument,
   StoredMessage,
@@ -81,10 +81,10 @@ export interface HarnessRepository {
   putForeshadow(foreshadow: Foreshadow): Promise<void>;
   deleteForeshadow(workId: string, foreshadowId: string): Promise<void>;
 
-  /** 全局文风 Skills（不随作品删除）：一种文风一个 skill，模型按目录按需加载。 */
-  listStyleSkills(): Promise<StyleSkill[]>;
-  putStyleSkill(skill: StyleSkill): Promise<void>;
-  deleteStyleSkill(id: string): Promise<void>;
+  /** 全局 Skills（不随作品删除）：name 即 /命令 与 load_skill(name)，按模式多选适用。 */
+  listSkills(): Promise<Skill[]>;
+  putSkill(skill: Skill): Promise<void>;
+  deleteSkill(id: string): Promise<void>;
 
   getSettings(): Promise<ModelSettings>;
   saveSettings(settings: ModelSettings): Promise<void>;

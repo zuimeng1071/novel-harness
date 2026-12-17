@@ -15,5 +15,8 @@ export function messageTextOf(message: ChatMessage): string {
 /** 可复制文本：压缩提示、空内容、纯错误提示都返回空串（界面不显示复制按钮）。 */
 export function copyableTextOf(message: ChatMessage): string {
   if (message.metadata?.compactionNotice === true) return '';
+  if (message.role === 'user' && typeof message.metadata?.displayText === 'string' && message.metadata.displayText.trim() !== '') {
+    return message.metadata.displayText.trim();
+  }
   return messageTextOf(message);
 }

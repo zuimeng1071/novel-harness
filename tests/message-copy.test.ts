@@ -48,6 +48,17 @@ describe('message copy text extraction', () => {
     expect(copyableTextOf(notice)).toBe('');
     expect(copyableTextOf(toolOnly)).toBe('');
   });
+
+  it('copies the visible slash command for explicitly loaded skills instead of inlined skill content', () => {
+    const message: ChatMessage = {
+      id: 'u-inline',
+      role: 'user',
+      parts: [{ type: 'text', text: '【作者通过 /gulong 显式加载了 Skill：古龙风】\n<skill_content name="gulong">完整正文</skill_content>\n写一段雨夜长街' }],
+      metadata: { displayText: '/gulong 写一段雨夜长街', invokedSkill: 'gulong' },
+    };
+    expect(copyableTextOf(message)).toBe('/gulong 写一段雨夜长街');
+    expect(messageTextOf(message)).toContain('<skill_content name="gulong">');
+  });
 });
 
 describe('copyText clipboard behavior', () => {

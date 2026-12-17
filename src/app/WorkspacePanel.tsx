@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { HarnessRepository } from '../core/repository.js';
-import type { EntityKind, Foreshadow, Session, StoredDocument, WorkEntity } from '../core/types.js';
+import type { EntityKind, Foreshadow, StoredDocument, WorkEntity } from '../core/types.js';
 import { ENTITY_KINDS, ENTITY_KIND_LABELS } from '../core/entities.js';
-import { buildExportFile, EXPORT_FORMATS, type ExportFormat } from '../core/export.js';
+import { buildExportFile, EXPORT_FORMATS, resolveExportTitle, type ExportFormat } from '../core/export.js';
 import {
   FORESHADOW_STALE_AFTER_CHAPTERS,
   FORESHADOW_STATUS_LABELS,
@@ -17,7 +17,6 @@ import { renderMarkdown } from './markdown.js';
 
 interface WorkspacePanelProps {
   open: boolean;
-  session: Session;
   workspaceId: string | null;
   workTitle: string;
   documents: StoredDocument[];
@@ -88,7 +87,6 @@ function entityKindCounts(entities: readonly WorkEntity[]): Record<EntityKind, n
 
 export function WorkspacePanel({
   open,
-  session,
   workspaceId,
   workTitle,
   documents,
@@ -288,7 +286,7 @@ export function WorkspacePanel({
   function exportFile(format: ExportFormat): void {
     setExportOpen(false);
     try {
-      const file = buildExportFile(format, workTitle.trim() !== '' ? workTitle : session.title, documents);
+      const file = buildExportFile(format, resolveExportTitle(workTitle, documents), documents);
       downloadBytes(file.fileName, file.bytes, file.mime);
     } catch (error) {
       window.alert(`导出失败：${error instanceof Error ? error.message : String(error)}`);

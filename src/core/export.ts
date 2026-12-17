@@ -25,6 +25,17 @@ export function exportFileStem(title: string): string {
   return title.replace(/[\\/:*?"<>|]/g, '_').trim() || 'novel-harness';
 }
 
+/**
+ * 导出标题只取文章/作品标题：优先绑定作品标题，未绑定才回退首篇文档标题或「未命名作品」；
+ * 绝不使用会话标题（聊天标题只是对话摘要，不是文章标题）。
+ */
+export function resolveExportTitle(workTitle: string, documents: readonly StoredDocument[]): string {
+  const articleTitle = workTitle.trim();
+  if (articleTitle !== '') return articleTitle;
+  const firstDocumentTitle = documents[0]?.title.trim() ?? '';
+  return firstDocumentTitle !== '' ? firstDocumentTitle : '未命名作品';
+}
+
 function isoTime(now: number | Date | undefined): string {
   const date = now === undefined ? new Date() : now instanceof Date ? now : new Date(now);
   return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();

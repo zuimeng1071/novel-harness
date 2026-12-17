@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { ChatMessage, GoalState, PlanReview, StyleSkill, TodoItem } from '../core/types.js';
+import type { ChatMessage, GoalState, PlanReview, SessionMode, Skill, TodoItem } from '../core/types.js';
 import type { HarnessRepository } from '../core/repository.js';
 import type { SessionUsageSummary } from '../core/usage.js';
 import { filterSlashItems, type SlashItem } from '../core/slash-commands.js';
@@ -50,6 +50,7 @@ interface ChatProps {
   onExitPlan?: () => void;
   onApprovePlan?: () => Promise<boolean>;
   repo?: HarnessRepository | null;
+  mode?: SessionMode | null;
 }
 
 const COMPOSER_PLACEHOLDER = '/调用指令或直接对话';
@@ -85,13 +86,14 @@ export function Chat({
   onExitPlan,
   onApprovePlan,
   repo = null,
+  mode = null,
 }: ChatProps) {
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<AttachmentInput[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [dismissedPlanAt, setDismissedPlanAt] = useState<number | null>(null);
-  const [slashSkills, setSlashSkills] = useState<StyleSkill[]>([]);
+  const [slashSkills, setSlashSkills] = useState<Skill[]>([]);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -113,7 +115,7 @@ export function Chat({
     if (!slashActive || repo === null) return undefined;
     let cancelled = false;
     repo
-      .listStyleSkills()
+      .listSkills()
       .then((skills) => {
         if (!cancelled) setSlashSkills(skills.filter((skill) => skill.enabled));
       })
@@ -259,7 +261,7 @@ export function Chat({
 
   const pendingPlanReview = planMode && planReview !== null && planReview.submittedAt !== dismissedPlanAt;
   const canSend = (draft.trim() !== '' || pending.length > 0) && !sending;
-  const slashItems = slashActive ? filterSlashItems(draft, slashSkills) : [];
+  const slashItems = slashActive ? filterSlashItems(draft, slashSkills, mode) : [];
   const activeSlashIndex = slashItems.length === 0 ? 0 : Math.min(slashIndex, slashItems.length - 1);
 
   return (
@@ -371,13 +373,13 @@ export function Chat({
           </div>
         )}
         {slashActive && (
-          <div className="slash-menu" id="composer-slash-menu" role="listbox" aria-label="命令与文风 Skills">
+          <div className="slash-menu" id="composer-slash-menu" role="listbox" aria-label="命令与 Skills">
             <div className="slash-menu__head">
-              <span>命令与文风 Skills</span>
+              <span>命令与 Skills</span>
               <small>↑↓ 选择 · Enter / Tab 填入 · Esc 关闭</small>
             </div>
             {slashItems.length === 0 ? (
-              <div className="slash-menu__empty">没有匹配「{draft}」的命令或已启用文风 Skill。</div>
+              <div className="slash-menu__empty">没有匹配「{draft}」的命令，或当前模式没有适用的启用 Skill。</div>
             ) : (
               <div className="slash-menu__list">
                 {slashItems.map((item, index) => {
@@ -395,7 +397,7 @@ export function Chat({
                       onClick={() => applySlash(item)}
                     >
                       <span className={`slash-item__badge${item.kind === 'skill' ? ' slash-item__badge--skill' : ''}`}>
-                        {item.kind === 'skill' ? '文风' : '命令'}
+                        {item.kind === 'skill' ? 'Skill' : '命令'}
                       </span>
                       <span className="slash-item__body">
                         <span className="slash-item__title">

@@ -5,10 +5,11 @@ import { newId } from '../core/ids.js';
 import { applyGoalCommand, goalCanAutoContinue, goalRoundPrompt, parseGoalCommand } from '../core/goal.js';
 import { parsePlanCommand } from '../core/plan.js';
 import {
-  buildSkillRequestPrompt,
-  findEnabledStyleSkill,
-  isSkillCommandLike,
-  parseSkillRequest,
+  buildSkillInvocationPrompt,
+  describeSkillInvocationRejection,
+  isLegacySkillSyntax,
+  parseSkillInvocation,
+  resolveSkillInvocation,
 } from '../core/slash-commands.js';
 import {
   attachmentRefOf,
@@ -47,7 +48,7 @@ import type {
 import { summarizeSessionUsage } from '../core/usage.js';
 import { createIdbRepository, openHarnessDatabase } from '../store/db.js';
 import { resolvePlatformFetch } from '../platform/fetch.js';
-import { seedBuiltinStyleSkills } from '../core/style-skills.js';
+import { seedBuiltinSkills } from '../core/skills.js';
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -180,7 +181,7 @@ export function useHarness() {
         if (disposed) return;
         const repo = createIdbRepository(db);
         repoRef.current = repo;
-        await seedBuiltinStyleSkills(repo);
+      await seedBuiltinSkills(repo);
         if (disposed) return;
         const [list, storedSettings, storedWorks, storedCatalog, storedPreferences] = await Promise.all([
           repo.listSessions(),
@@ -714,31 +715,6 @@ export function useHarness() {
       const current = currentSession;
       if (repo === null || current === null || running) return false;
       const trimmed = text.trim();
-      const skillRequest = parseSkillRequest(trimmed);
-      if (skillRequest !== null) {
-        const found = findEnabledStyleSkill(await repo.listStyleSkills(), skillRequest.name);
-        if (found.skill === null) {
-          await appendCommandNotice(
-            current.id,
-            found.disabled
-              ? `文风 Skill「${skillRequest.name}」已停用；请先在设置 →「文风 Skills」启用。可用：${found.available === '' ? '无' : found.available}`
-              : `找不到已启用的文风 Skill「${skillRequest.name}」。可用：${found.available === '' ? '无' : found.available}`,
-          );
-          return false;
-        }
-        setError(null);
-        setCanRetry(false);
-        return executeTurn(buildSkillRequestPrompt(found.skill, skillRequest.rest), false, {
-          pendingAttachments: attachments,
-        });
-      }
-      if (isSkillCommandLike(trimmed)) {
-        await appendCommandNotice(
-          current.id,
-          '用法：/skill <名称或标题> <请求>，例如 /skill gulong 写一段雨夜长街。输入 / 可用菜单选择已启用的文风 Skill。',
-        );
-        return false;
-      }
       const goalCommand = parseGoalCommand(trimmed);
       const planCommand = parsePlanCommand(trimmed);
       const isCompact = trimmed === '/compact';
@@ -811,6 +787,27 @@ export function useHarness() {
       if (isCompact) {
         await compactContext();
         return true;
+      }
+      if (isLegacySkillSyntax(trimmed)) {
+        await appendCommandNotice(
+          current.id,
+          '请直接用 Skill 的命令调用，例如 /gulong 写一段雨夜长街（不再使用 /skill 前缀）；输入 / 可查看命令与当前模式可用的 Skills。',
+        );
+        return false;
+      }
+      const invocation = parseSkillInvocation(trimmed);
+      if (invocation !== null) {
+        const resolution = resolveSkillInvocation(await repo.listSkills(), invocation.command, current.mode);
+        if (resolution.skill === null) {
+          await appendCommandNotice(current.id, describeSkillInvocationRejection(invocation.command, resolution, current.mode));
+          return false;
+        }
+        setError(null);
+        setCanRetry(false);
+        return executeTurn(buildSkillInvocationPrompt(resolution.skill, invocation.rest), false, {
+          pendingAttachments: attachments,
+          userMetadata: { displayText: trimmed, invokedSkill: resolution.skill.name },
+        });
       }
       return executeTurn(text, false, { pendingAttachments: attachments });
     },

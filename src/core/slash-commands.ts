@@ -1,15 +1,22 @@
-import type { StyleSkill } from './types.js';
+import type { Skill } from './types.js';
+import { isReservedSkillCommand, renderSkillContent } from './skills.js';
+import {
+  sessionModeLabel,
+  SESSION_MODE_LABELS,
+  skillAppliesToSessionMode,
+  type SessionMode,
+} from './session-mode.js';
 
 export type SlashItemKind = 'command' | 'skill';
 
 export interface SlashItem {
   id: string;
   kind: SlashItemKind;
-  /** 输入框里应显示的 token：命令如 /goal，Skill 如 /skill gulong。 */
+  /** 输入框里显示的 token：系统命令如 /goal；Skill 为 /<name>（如 /gulong）。 */
   token: string;
-  /** 主标签：命令即 token；Skill 为中文标题。 */
+  /** 主标签：命令即 token；Skill 为标题。 */
   label: string;
-  /** 副说明（命令做什么 / Skill 的 name 与适用说明）。 */
+  /** 副说明（命令做什么 / Skill 适用说明）。 */
   hint: string;
   /** 选中后插入输入框的完整文本（带尾随空格便于继续输入请求）。 */
   insertText: string;
@@ -89,9 +96,15 @@ function clip(text: string, maxChars: number): string {
 
 /**
  * 输入框“/”补全：query 为当前无空白草稿（必须以 / 开头）。
- * 命令按 token 前缀/包含匹配；文风 Skill 在 `/`、`/skill` 或 name/title 关键词时出现。
+ * - 系统命令按 token 前缀/包含匹配；
+ * - Skill 使用其自己的命令 `/name`（DSH 交互，不是 /skill name），只列启用且适用当前模式的；
+ *   支持按 name 前缀或中文标题匹配。
  */
-export function filterSlashItems(query: string, skills: readonly StyleSkill[]): SlashItem[] {
+export function filterSlashItems(
+  query: string,
+  skills: readonly Skill[],
+  mode: SessionMode | null = null,
+): SlashItem[] {
   if (!query.startsWith('/')) return [];
   const normalized = query.toLowerCase();
   const search = normalized.slice(1);
@@ -107,82 +120,110 @@ export function filterSlashItems(query: string, skills: readonly StyleSkill[]): 
       items.push(command);
     }
   }
-  const showSkills =
-    normalized === '/' ||
-    search === 'skill' ||
-    '/skill'.startsWith(search) ||
-    (search !== '' && search !== 'skill' && !search.startsWith('skill '));
-  if (showSkills) {
-    for (const skill of skills) {
-      if (!skill.enabled) continue;
-      const name = skill.name.toLowerCase();
-      const title = skill.title.toLowerCase();
-      const matches =
-        normalized === '/' ||
-        search === 'skill' ||
-        '/skill'.startsWith(search) ||
-        name.startsWith(search) ||
-        title.includes(search) ||
-        name.includes(search);
-      if (!matches) continue;
+  for (const skill of skills) {
+    if (!skill.enabled || !skillAppliesToSessionMode(skill.modes, mode)) continue;
+    const name = skill.name.toLowerCase();
+    const title = skill.title.toLowerCase();
+    if (normalized === '/' || name.startsWith(search) || title.includes(search) || name.includes(search)) {
       items.push({
         id: `skill:${skill.name}`,
         kind: 'skill',
-        token: `/skill ${skill.name}`,
+        token: `/${skill.name}`,
         label: skill.title,
-        hint: `${skill.name} · ${clip(skill.description, 72)}`,
-        insertText: `/skill ${skill.name} `,
+        hint: clip(skill.description, 86),
+        insertText: `/${skill.name} `,
       });
     }
   }
   return items;
 }
 
-export interface SkillRequest {
-  /** 用户写下的名称或标题。 */
-  name: string;
-  /** 其余请求文本（可为空）。 */
+export interface SkillInvocation {
+  /** 斜杠后的 Skill 命令（不含 /，小写）；名称即 Skill.name。 */
+  command: string;
+  /** 命令后的其余请求文本（可为空）。 */
   rest: string;
 }
 
-/** 解析客户端斜杠命令 `/skill <名称> [请求]`；不是该命令返回 null。 */
-export function parseSkillRequest(text: string): SkillRequest | null {
-  const match = /^\/skill\s+(\S+)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+/** 解析 `/xxx [请求]`：xxx 为 Skill 命令；系统命令与旧 `/skill xxx` 不在此处理。 */
+export function parseSkillInvocation(text: string): SkillInvocation | null {
+  const match = /^\/([a-z][a-z0-9-]{0,39})(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (match === null) return null;
-  return { name: match[1]!.trim(), rest: (match[2] ?? '').trim() };
+  const command = match[1]!.toLowerCase();
+  if (isReservedSkillCommand(command)) return null;
+  return { command, rest: (match[2] ?? '').trim() };
 }
 
-export function isSkillCommandLike(text: string): boolean {
+/** 旧版 `/skill <name>` 写法：给出迁移提示，不再作为加载命令。 */
+export function isLegacySkillSyntax(text: string): boolean {
   return /^\/skill(?:\s|$)/i.test(text.trim());
 }
 
-export function findEnabledStyleSkill(
-  skills: readonly StyleSkill[],
-  nameOrTitle: string,
-): { skill: StyleSkill | null; disabled: boolean; available: string } {
-  const wanted = nameOrTitle.trim();
-  const lower = wanted.toLowerCase();
-  const enabled = skills.filter((skill) => skill.enabled);
-  const found =
-    enabled.find((skill) => skill.name === lower || skill.name === wanted) ??
-    enabled.find((skill) => skill.title === wanted);
-  if (found !== undefined) return { skill: found, disabled: false, available: enabled.map((skill) => skill.name).join('、') };
-  const disabled = skills.some(
-    (skill) => !skill.enabled && (skill.name === lower || skill.name === wanted || skill.title === wanted),
-  );
-  return { skill: null, disabled, available: enabled.map((skill) => skill.name).join('、') };
+export interface SkillInvocationResolution {
+  skill: Skill | null;
+  /** 命令命中某个 Skill（但可能停用或当前模式不适用）。 */
+  matched: boolean;
+  disabled: boolean;
+  wrongMode: boolean;
+  /** 命中的 Skill 的适用模式（若存在）。 */
+  modes: SessionMode[];
+  /** 当前会话模式可用的启用 Skill 命令列表。 */
+  available: string;
+}
+
+/** 根据 /命令、启停、适用模式解析用户显式调用。命令匹配严格按 Skill.name（不区分大小写）。 */
+export function resolveSkillInvocation(
+  skills: readonly Skill[],
+  command: string,
+  mode: SessionMode | null,
+): SkillInvocationResolution {
+  const wanted = command.trim().toLowerCase();
+  const available = skills
+    .filter((skill) => skill.enabled && skillAppliesToSessionMode(skill.modes, mode))
+    .map((skill) => skill.name)
+    .join('、');
+  const found = skills.find((skill) => skill.name.toLowerCase() === wanted) ?? null;
+  if (found === null) {
+    return { skill: null, matched: false, disabled: false, wrongMode: false, modes: [], available };
+  }
+  if (!found.enabled) {
+    return { skill: null, matched: true, disabled: true, wrongMode: false, modes: found.modes, available };
+  }
+  if (!skillAppliesToSessionMode(found.modes, mode)) {
+    return { skill: null, matched: true, disabled: false, wrongMode: true, modes: found.modes, available };
+  }
+  return { skill: found, matched: true, disabled: false, wrongMode: false, modes: found.modes, available };
+}
+
+export function describeSkillInvocationRejection(
+  command: string,
+  resolution: SkillInvocationResolution,
+  mode: SessionMode | null,
+): string {
+  if (resolution.disabled) {
+    return `Skill /${command} 已停用；请先在设置 →「Skills」启用。当前模式可用：${resolution.available === '' ? '无' : resolution.available}`;
+  }
+  if (resolution.wrongMode) {
+    const modesText = resolution.modes.map((item) => SESSION_MODE_LABELS[item]).join('、');
+    return `Skill /${command} 不适用于当前模式（${sessionModeLabel(mode)}）；它仅适用于：${modesText}。当前模式可用：${resolution.available === '' ? '无' : resolution.available}`;
+  }
+  return `找不到 Skill /${command}。当前模式可用：${resolution.available === '' ? '无' : resolution.available}`;
 }
 
 /**
- * 把作者点选的文风 Skill 转成明确请求：先让模型用既有 load_style_skill 工具加载精确 name，
- * 再完成作者原请求；不直接把 Skill 正文塞进用户消息，仍遵守 DSH 式按需加载。
+ * 用户显式 `/xxx` 调用时直接加载正文：把 Skill 的 <skill_content> 内联到 user 消息（模型直接按指引执行，
+ * 不再多一步“提示模型去调 load_skill”）；界面气泡/复制/标题通过 metadata.displayText 显示简洁的 `/xxx 请求`。
  */
-export function buildSkillRequestPrompt(skill: Pick<StyleSkill, 'name' | 'title'>, rest: string): string {
-  const task = rest.trim() === '' ? '请确认已加载这个文风 Skill，并说明接下来写作时会如何运用它的语感与节奏。' : rest.trim();
+export function buildSkillInvocationPrompt(skill: Skill, rest: string): string {
+  const task =
+    rest.trim() === ''
+      ? '请确认已加载这个 Skill，并说明接下来会如何按它执行。'
+      : rest.trim();
   return [
-    `【作者指定文风 Skill：${skill.title}（${skill.name}）】`,
-    `请先调用 load_style_skill，传入精确 name="${skill.name}" 加载完整指引，再按该 Skill 完成以下请求：`,
+    `【作者通过 /${skill.name} 显式加载了 Skill：${skill.title}】`,
+    renderSkillContent(skill),
     '',
+    '请按上面 Skill 的指引完成以下请求：',
     task,
   ].join('\n');
 }

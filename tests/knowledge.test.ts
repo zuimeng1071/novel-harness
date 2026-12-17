@@ -25,16 +25,18 @@ import {
 } from '../src/core/foreshadows.js';
 import { knowledgeAccessForMode } from '../src/core/knowledge-tools.js';
 import {
-  BUILTIN_STYLE_SKILLS,
-  parseStyleSkillImport,
-  renderStyleSkillCatalog,
-  renderStyleSkillContent,
-  seedBuiltinStyleSkills,
-  slugifyStyleSkillName,
-} from '../src/core/style-skills.js';
+  BUILTIN_SKILLS,
+  parseSkillImport,
+  renderSkillCatalog,
+  renderSkillContent,
+  seedBuiltinSkills,
+  slugifySkillName,
+  validateSkillInput,
+} from '../src/core/skills.js';
+import { SessionMode, SESSION_MODES } from '../src/core/session-mode.js';
 import { buildSystemPrompt, buildTurnContext } from '../src/core/prompts.js';
 import { createMemoryRepository } from '../src/store/memory.js';
-import type { Foreshadow, StyleSkill, Work, WorkEntity } from '../src/core/types.js';
+import type { Foreshadow, Skill, Work, WorkEntity } from '../src/core/types.js';
 
 const now = 1_700_000_000_000;
 
@@ -68,7 +70,7 @@ function hook(overrides: Partial<Foreshadow> = {}): Foreshadow {
   };
 }
 
-function styleSkill(overrides: Partial<StyleSkill> = {}): StyleSkill {
+function styleSkill(overrides: Partial<Skill> = {}): Skill {
   return {
     id: 'builtin-gulong',
     name: 'gulong',
@@ -77,6 +79,7 @@ function styleSkill(overrides: Partial<StyleSkill> = {}): StyleSkill {
     content: '# 文风 Skill：古龙风\n## 原创示例\n夜。长街。',
     enabled: true,
     builtin: true,
+    modes: [SessionMode.Short, SessionMode.Long],
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -89,31 +92,26 @@ describe('knowledge tool access per mode', () => {
       entities: 'none',
       foreshadows: 'none',
       resolveForeshadows: false,
-      style: false,
     });
     expect(knowledgeAccessForMode('framework')).toEqual({
       entities: 'write',
       foreshadows: 'write',
       resolveForeshadows: false,
-      style: false,
     });
     expect(knowledgeAccessForMode('short')).toEqual({
       entities: 'read',
       foreshadows: 'write',
       resolveForeshadows: true,
-      style: true,
     });
     expect(knowledgeAccessForMode('long')).toEqual({
       entities: 'write',
       foreshadows: 'write',
       resolveForeshadows: true,
-      style: true,
     });
     expect(knowledgeAccessForMode(null)).toEqual({
       entities: 'write',
       foreshadows: 'write',
       resolveForeshadows: true,
-      style: true,
     });
   });
 });
@@ -235,9 +233,9 @@ describe('foreshadow validation and rendering', () => {
   });
 });
 
-describe('style skills: one style one DSH-style skill', () => {
+describe('skills: generalized DSH-style skills (not only style)', () => {
   it('ships built-in presets including 末日、种田、修仙、古龙 with unique kebab names', () => {
-    expect(BUILTIN_STYLE_SKILLS.map((skill) => skill.name)).toEqual([
+    expect(BUILTIN_SKILLS.map((skill) => skill.name)).toEqual([
       'apocalypse',
       'farming',
       'cultivation',
@@ -245,7 +243,7 @@ describe('style skills: one style one DSH-style skill', () => {
       'suspense',
       'slice-of-life',
     ]);
-    expect(BUILTIN_STYLE_SKILLS.map((skill) => skill.title)).toEqual([
+    expect(BUILTIN_SKILLS.map((skill) => skill.title)).toEqual([
       '末日废土',
       '种田经营',
       '修仙问道',
@@ -253,7 +251,7 @@ describe('style skills: one style one DSH-style skill', () => {
       '悬疑冷峻',
       '都市烟火',
     ]);
-    for (const skill of BUILTIN_STYLE_SKILLS) {
+    for (const skill of BUILTIN_SKILLS) {
       expect(skill.builtin).toBe(true);
       expect(skill.enabled).toBe(true);
       expect(skill.id).toBe(`builtin-${skill.name}`);
@@ -261,26 +259,27 @@ describe('style skills: one style one DSH-style skill', () => {
       expect(skill.content).toContain(`# 文风 Skill：${skill.title}`);
       expect(skill.content).toContain('## 原创示例');
       expect(skill.name).toMatch(/^[a-z][a-z0-9-]*$/);
+      expect(skill.modes).toEqual([SessionMode.Short, SessionMode.Long]);
     }
-    expect(BUILTIN_STYLE_SKILLS.find((skill) => skill.name === 'gulong')?.content).toContain('短句');
-    expect(BUILTIN_STYLE_SKILLS.find((skill) => skill.name === 'farming')?.content).toContain('烟火气');
-    expect(BUILTIN_STYLE_SKILLS.find((skill) => skill.name === 'apocalypse')?.content).toContain('资源');
+    expect(BUILTIN_SKILLS.find((skill) => skill.name === 'gulong')?.content).toContain('短句');
+    expect(BUILTIN_SKILLS.find((skill) => skill.name === 'farming')?.content).toContain('烟火气');
+    expect(BUILTIN_SKILLS.find((skill) => skill.name === 'apocalypse')?.content).toContain('资源');
   });
 
   it('slugifies names and seeds builtins while preserving enable toggles and custom skills', async () => {
-    expect(slugifyStyleSkillName('Rainy Noir')).toBe('rainy-noir');
-    expect(slugifyStyleSkillName('123 Night')).toBe('style-123-night');
-    expect(slugifyStyleSkillName('纯中文标题')).toBe('');
+    expect(slugifySkillName('Rainy Noir')).toBe('rainy-noir');
+    expect(slugifySkillName('123 Night')).toBe('skill-123-night');
+    expect(slugifySkillName('纯中文标题')).toBe('');
     const repo = createMemoryRepository();
-    await seedBuiltinStyleSkills(repo);
-    await seedBuiltinStyleSkills(repo);
-    let skills = await repo.listStyleSkills();
-    expect(skills).toHaveLength(BUILTIN_STYLE_SKILLS.length);
-    expect(skills.map((skill) => skill.name)).toEqual(BUILTIN_STYLE_SKILLS.map((skill) => skill.name));
+    await seedBuiltinSkills(repo);
+    await seedBuiltinSkills(repo);
+    let skills = await repo.listSkills();
+    expect(skills).toHaveLength(BUILTIN_SKILLS.length);
+    expect(skills.map((skill) => skill.name)).toEqual(BUILTIN_SKILLS.map((skill) => skill.name));
 
     const apocalypse = skills.find((skill) => skill.name === 'apocalypse')!;
-    await repo.putStyleSkill({ ...apocalypse, enabled: false, content: 'old content' });
-    await repo.putStyleSkill({
+    await repo.putSkill({ ...apocalypse, enabled: false, content: '作者改过的内容' });
+    await repo.putSkill({
       id: 'style-custom-1',
       name: 'my-noir',
       title: '自定义冷雨',
@@ -288,20 +287,22 @@ describe('style skills: one style one DSH-style skill', () => {
       content: '# 自定义指引',
       enabled: true,
       builtin: false,
+      modes: [SessionMode.Short],
       createdAt: now + 10,
       updatedAt: now + 10,
     });
-    await seedBuiltinStyleSkills(repo);
-    skills = await repo.listStyleSkills();
-    expect(skills).toHaveLength(BUILTIN_STYLE_SKILLS.length + 1);
+    await seedBuiltinSkills(repo);
+    skills = await repo.listSkills();
+    expect(skills).toHaveLength(BUILTIN_SKILLS.length + 1);
     const refreshed = skills.find((skill) => skill.name === 'apocalypse')!;
     expect(refreshed.enabled).toBe(false);
-    expect(refreshed.content).toBe(BUILTIN_STYLE_SKILLS[0]!.content);
+    expect(refreshed.content).toBe('作者改过的内容');
     expect(skills.some((skill) => skill.name === 'my-noir' && !skill.builtin)).toBe(true);
+    expect(skills.find((skill) => skill.name === 'my-noir')?.modes).toEqual([SessionMode.Short]);
   });
 
   it('imports new full Skill JSON, old sample JSON and Markdown/TXT samples as skills', () => {
-    const full = parseStyleSkillImport(
+    const full = parseSkillImport(
       JSON.stringify({
         schemaVersion: 2,
         skills: [
@@ -323,18 +324,19 @@ describe('style skills: one style one DSH-style skill', () => {
       description: '适合雨夜悬疑',
       content: '# 指引\n短句与留白。',
       enabled: true,
+      modes: [...SESSION_MODES],
     });
-    expect(full.skills[1]!.name).toMatch(/^style-[a-z0-9]+$/);
+    expect(full.skills[1]!.name).toMatch(/^skill-[a-z0-9]+$/);
     expect(full.skills[1]!.content).toBe('# 指引\n自定义正文。');
     expect(full.skills[2]!.name).toBe('gulong-2');
-    const reserved = parseStyleSkillImport(
+    const reserved = parseSkillImport(
       JSON.stringify([{ name: 'noir-rain', title: '另一个雨夜', content: '# 指引\n另一份。' }]),
       { reservedNames: ['noir-rain'] },
     );
     expect(reserved.ok).toBe(true);
     if (reserved.ok) expect(reserved.skills[0]!.name).toBe('noir-rain-2');
 
-    const legacy = parseStyleSkillImport(
+    const legacy = parseSkillImport(
       JSON.stringify({
         schemaVersion: 1,
         samples: [
@@ -354,8 +356,9 @@ describe('style skills: one style one DSH-style skill', () => {
     expect(legacy.skills[0]!.content).toContain('不要照抄其中的情节、人物、原句或意象组合');
     expect(legacy.skills[0]!.content).toContain('雨打在窗棂上。');
     expect(legacy.skills[1]!.enabled).toBe(false);
+    expect(legacy.skills[0]!.modes).toEqual([SessionMode.Short, SessionMode.Long]);
 
-    const markdown = parseStyleSkillImport('# 雨夜\n雨打在窗棂上。\n\n---\n\n# 集市\n集市天不亮就醒了。', {
+    const markdown = parseSkillImport('# 雨夜\n雨打在窗棂上。\n\n---\n\n# 集市\n集市天不亮就醒了。', {
       filename: 'style-import.md',
     });
     expect(markdown.ok).toBe(true);
@@ -363,47 +366,154 @@ describe('style skills: one style one DSH-style skill', () => {
       expect(markdown.skills.map((skill) => skill.title)).toEqual(['雨夜', '集市']);
       expect(markdown.skills[0]!.content).toContain('雨打在窗棂上。');
       expect(markdown.skills[0]!.content).toContain('不要照抄');
+      expect(markdown.skills[0]!.modes).toEqual([SessionMode.Short, SessionMode.Long]);
     }
-    const plain = parseStyleSkillImport('一段没有标题的样本。', { filename: '我的文风.txt' });
+    const plain = parseSkillImport('一段没有标题的样本。', { filename: '我的文风.txt' });
     expect(plain.ok).toBe(true);
     if (plain.ok) expect(plain.skills[0]!.title).toBe('我的文风');
-    expect(parseStyleSkillImport('{bad json').ok).toBe(false);
-    expect(parseStyleSkillImport('{"foo":1}').ok).toBe(false);
-    expect(parseStyleSkillImport('   ').ok).toBe(false);
-    expect(parseStyleSkillImport('只'.repeat(12_001), { filename: 'long.txt' }).ok).toBe(false);
+    expect(parseSkillImport('{bad json').ok).toBe(false);
+    expect(parseSkillImport('{"foo":1}').ok).toBe(false);
+    expect(parseSkillImport('   ').ok).toBe(false);
+    expect(parseSkillImport('只'.repeat(12_001), { filename: 'long.txt' }).ok).toBe(false);
     const many = Array.from({ length: 51 }, (_, index) => ({ title: `风格 ${index}`, content: `指引 ${index}` }));
-    expect(parseStyleSkillImport(JSON.stringify({ skills: many })).ok).toBe(false);
+    expect(parseSkillImport(JSON.stringify({ skills: many })).ok).toBe(false);
+
+    const frontmatter = parseSkillImport(
+      '---\nname: de-ai\ntitle: 去 AI 味\ndescription: 删掉模型套话与机械排比\nmodes: [short, long]\nenabled: true\n---\n# 去 AI 味\n\n## 步骤\n1. 删除空泛升华。\n',
+      { filename: 'de-ai.SKILL.md' },
+    );
+    expect(frontmatter.ok).toBe(true);
+    if (frontmatter.ok) {
+      expect(frontmatter.skills[0]).toMatchObject({
+        name: 'de-ai',
+        title: '去 AI 味',
+        description: '删掉模型套话与机械排比',
+        enabled: true,
+        modes: [SessionMode.Short, SessionMode.Long],
+      });
+      expect(frontmatter.skills[0]!.content).toContain('## 步骤');
+    }
+    const frontmatterDefaultModes = parseSkillImport(
+      '---\nname: outline-check\n---\n# 大纲检查\n逐条核对卷纲与章纲。',
+      { filename: 'outline-check.md' },
+    );
+    expect(frontmatterDefaultModes.ok).toBe(true);
+    if (frontmatterDefaultModes.ok) {
+      expect(frontmatterDefaultModes.skills[0]!.modes).toEqual([...SESSION_MODES]);
+      expect(frontmatterDefaultModes.skills[0]!.description).toContain('逐条核对卷纲');
+    }
+    const reservedCommand = parseSkillImport(
+      JSON.stringify({ skills: [{ name: 'goal', title: '目标助手', content: '# 目标助手' }] }),
+    );
+    expect(reservedCommand.ok).toBe(true);
+    if (reservedCommand.ok) expect(reservedCommand.skills[0]!.name).toBe('goal-2');
+  });
+
+  it('validates editor-submitted skills: command uniqueness/reserved names, modes and markdown body', () => {
+    const existing = [styleSkill({ id: 'builtin-gulong', name: 'gulong' })];
+    const valid = validateSkillInput(
+      {
+        name: 'De-AI',
+        title: ' 去 AI 味 ',
+        description: '删除套话',
+        content: '  # 去 AI 味\n\n- 删除机械排比  ',
+        enabled: true,
+        modes: [SessionMode.Long, SessionMode.Short, 'bogus'],
+      },
+      { existing },
+    );
+    expect(valid).toEqual({
+      ok: true,
+      value: {
+        name: 'de-ai',
+        title: '去 AI 味',
+        description: '删除套话',
+        content: '# 去 AI 味\n\n- 删除机械排比',
+        enabled: true,
+        modes: [SessionMode.Short, SessionMode.Long],
+      },
+    });
+    const reserved = validateSkillInput(
+      { name: 'goal', title: '目标', description: '', content: '# x', enabled: true, modes: [SessionMode.Long] },
+      { existing },
+    );
+    expect(reserved).toMatchObject({ ok: false, field: 'name' });
+    if (!reserved.ok) expect(reserved.message).toContain('系统命令');
+    const duplicate = validateSkillInput(
+      { name: 'GULONG', title: '古龙', description: '', content: '# x', enabled: true, modes: [SessionMode.Long] },
+      { existing },
+    );
+    expect(duplicate).toMatchObject({ ok: false, field: 'name' });
+    const editingSelf = validateSkillInput(
+      { name: 'gulong', title: '古龙风改', description: '', content: '# x', enabled: true, modes: [SessionMode.Long] },
+      { existing, editingId: 'builtin-gulong' },
+    );
+    expect(editingSelf.ok).toBe(true);
+    const invalidName = validateSkillInput(
+      { name: 'Bad Name', title: '标题', description: '', content: '# x', enabled: true, modes: [SessionMode.Long] },
+      { existing },
+    );
+    expect(invalidName).toMatchObject({ ok: false, field: 'name' });
+    const noModes = validateSkillInput(
+      { name: 'foo', title: '标题', description: '', content: '# x', enabled: true, modes: [] },
+      { existing },
+    );
+    expect(noModes).toMatchObject({ ok: false, field: 'modes' });
+    const emptyContent = validateSkillInput(
+      { name: 'foo', title: '标题', description: '', content: '   ', enabled: true, modes: [SessionMode.Long] },
+      { existing },
+    );
+    expect(emptyContent).toMatchObject({ ok: false, field: 'content' });
+    const emptyTitle = validateSkillInput(
+      { name: 'foo', title: '  ', description: '', content: '# x', enabled: true, modes: [SessionMode.Long] },
+      { existing },
+    );
+    expect(emptyTitle).toMatchObject({ ok: false, field: 'title' });
+    const longDescription = validateSkillInput(
+      { name: 'foo', title: '标题', description: '说'.repeat(181), content: '# x', enabled: true, modes: [SessionMode.Long] },
+      { existing },
+    );
+    expect(longDescription).toMatchObject({ ok: false, field: 'description' });
   });
 
   it('renders a catalog without skill bodies and wraps loaded content as <skill_content>', () => {
     const enabled = styleSkill({ id: 'builtin-apocalypse', name: 'apocalypse', title: '末日废土', description: '冷硬废土生存。' });
     const custom = styleSkill({ id: 'style-1', name: 'rain-noir', title: '雨夜冷峻', description: '雨夜悬疑。', builtin: false });
     const disabled = styleSkill({ id: 'style-2', name: 'disabled-style', title: '停用风格', enabled: false, builtin: false });
-    const catalog = renderStyleSkillCatalog([enabled, custom, disabled]);
-    expect(catalog).toContain('<available_style_skills>');
+    const ideaOnly = styleSkill({ id: 'skill-3', name: 'idea-boost', title: '脑洞扩写', description: '只适用于脑洞。', builtin: false, modes: [SessionMode.Idea] });
+    const catalog = renderSkillCatalog([enabled, custom, disabled, ideaOnly], { mode: SessionMode.Long });
+    expect(catalog).toContain('<available_skills>');
     expect(catalog).toContain('- apocalypse — 末日废土：冷硬废土生存。');
     expect(catalog).toContain('- rain-noir — 雨夜冷峻：雨夜悬疑。');
     expect(catalog).not.toContain('disabled-style');
-    expect(catalog).toContain('load_style_skill');
+    expect(catalog).not.toContain('idea-boost');
+    expect(catalog).toContain('load_skill');
     expect(catalog).toContain('不要只凭下面的描述猜测内容');
     expect(catalog).not.toContain('原创示例');
-    expect(renderStyleSkillCatalog([disabled])).toBe('');
-    const loaded = renderStyleSkillContent(custom);
+    expect(renderSkillCatalog([disabled], { mode: SessionMode.Long })).toBe('');
+    const ideaCatalog = renderSkillCatalog([enabled, ideaOnly], { mode: SessionMode.Idea });
+    expect(ideaCatalog).toContain('- idea-boost — 脑洞扩写：只适用于脑洞。');
+    expect(ideaCatalog).not.toContain('apocalypse');
+    const generalCatalog = renderSkillCatalog([enabled, ideaOnly], { mode: null });
+    expect(generalCatalog).toContain('- apocalypse');
+    expect(generalCatalog).toContain('- idea-boost');
+    const loaded = renderSkillContent(custom);
     expect(loaded).toContain('<skill_content name="rain-noir" title="雨夜冷峻">');
     expect(loaded).toContain(custom.content);
-    expect(loaded).toContain('不要照抄其中的示例原句或情节');
+    expect(loaded).toContain('以上是 Skill 指引');
+    expect(loaded).toContain('不要照抄其中的原句或情节');
     expect(loaded).toContain('</skill_content>');
   });
 });
 
-describe('turn context injects knowledge indexes and style catalog', () => {
+describe('turn context injects knowledge indexes and skills catalog', () => {
   const work: Work = { id: 'work-1', title: '长夜行', createdAt: now, updatedAt: now };
-  it('adds entity index, open foreshadow index and style catalog before current task', () => {
+  it('adds entity index, open foreshadow index and mode-filtered skills catalog before current task', () => {
     const system = buildSystemPrompt('long');
-    expect(system).toContain('故事设定、伏笔与文风 Skills');
+    expect(system).toContain('故事设定、伏笔与 Skills');
     expect(system).toContain('save_entity');
     expect(system).toContain('resolve_foreshadow');
-    expect(system).toContain('load_style_skill');
+    expect(system).toContain('load_skill');
     const context = buildTurnContext({
       works: [work],
       work,
@@ -412,18 +522,20 @@ describe('turn context injects knowledge indexes and style catalog', () => {
       entities: [entity()],
       foreshadows: [hook()],
       latestChapter: 6,
-      styleSkills: [styleSkill()],
+      skills: [styleSkill()],
     });
     expect(context).toContain('<story_entities>');
     expect(context).toContain('[人物] 林青');
     expect(context).toContain('<foreshadows>');
     expect(context).toContain('久未回收');
-    expect(context).toContain('<available_style_skills>');
+    expect(context).toContain('<available_skills>');
     expect(context).toContain('- gulong — 古龙风：冷冽短句、留白与机锋对话。');
-    expect(context).toContain('load_style_skill');
+    expect(context).toContain('load_skill');
     expect(context).not.toContain('原创示例');
-    expect(context.indexOf('<story_entities>')).toBeLessThan(context.indexOf('<available_style_skills>'));
-    expect(context.indexOf('<available_style_skills>')).toBeLessThan(context.indexOf('<current_task>'));
+    expect(context.indexOf('<story_entities>')).toBeLessThan(context.indexOf('<available_skills>'));
+    expect(context.indexOf('<available_skills>')).toBeLessThan(context.indexOf('<current_task>'));
     expect(context).toContain('</current_task>');
+    const ideaContext = buildTurnContext({ works: [work], work, documents: [], mode: SessionMode.Idea, skills: [styleSkill()] });
+    expect(ideaContext).not.toContain('<available_skills>');
   });
 });

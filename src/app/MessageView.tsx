@@ -230,6 +230,9 @@ function ProcessBlock({
 }
 
 function textOfUserMessage(message: ChatMessage): string {
+  if (typeof message.metadata?.displayText === 'string' && message.metadata.displayText.trim() !== '') {
+    return message.metadata.displayText.trim();
+  }
   return messageTextOf(message);
 }
 

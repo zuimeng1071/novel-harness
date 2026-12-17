@@ -98,13 +98,13 @@ export function App() {
               onExitPlan={h.exitPlanMode}
               onApprovePlan={h.approvePlan}
               repo={h.repo}
+              mode={session.mode}
               emptyContent={<Welcome onPickMode={(mode) => void h.chooseMode(mode)} />}
             />
 
             {h.repo !== null && (
               <WorkspacePanel
                 open={h.workspaceOpen}
-                session={session}
                 workspaceId={session.workspaceId}
                 workTitle={h.works.find((work) => work.id === session.workspaceId)?.title ?? ''}
                 documents={h.documents}

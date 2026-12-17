@@ -23,8 +23,8 @@ React UI (src/app) ──useHarness──> core/agent.runAgentTurn ──AI SDK 
 ```
 src/
   core/
-    types.ts             Session（goal/planMode/planReview/todos）/ Work / WorkEntity / Foreshadow / StyleSkill / StoredMessage / StoredAttachment / ModelSettings
-    repository.ts        仓储接口（会话、消息、作品、文档、附件、设定卡、伏笔、文风 Skills、旧设置、模型目录、生成偏好）
+    types.ts             Session（goal/planMode/planReview/todos）/ Work / WorkEntity / Foreshadow / Skill（name/title/description/content/enabled/builtin/modes）/ StoredMessage（metadata.displayText/invokedSkill）/ StoredAttachment / ModelSettings
+    repository.ts        仓储接口（会话、消息、作品、文档、附件、设定卡、伏笔、全局 Skills `listSkills/putSkill/deleteSkill`、旧设置、模型目录、生成偏好）
     ids.ts               id 生成
     modes.ts             四种技能提示词与 MODE_OPTIONS
     prompts.ts           buildSystemPrompt（稳定前缀）+ buildTurnContext（作品要求/索引/知识/文风目录/任务卡）
@@ -49,14 +49,16 @@ src/
     control-tools.ts     get_goal/create_goal/update_goal、exit_plan_mode、todo_write、subagent、附件工具
     entities.ts          设定卡类型标签/校验/别名清洗/冲突检测/索引与摘要渲染
     foreshadows.ts       伏笔内容与回收校验、最新章节推导、久未回收判定、上下文与摘要渲染
-    style-skills.ts      文风 Skill 模型、6 个预设、目录渲染、<skill_content> 渲染、导入解析与预设播种
-    knowledge-tools.ts   按模式裁剪的 7 个故事知识工具（list/get/save_entity、list/save/resolve_foreshadow、load_style_skill）
-    slash-commands.ts    `/` 菜单条目与过滤、`/skill <名称或标题> [请求]` 解析、启用 Skill 解析与加载提示构造
+    session-mode.ts      创作模式唯一枚举（SessionMode 常量+类型、SESSION_MODES/LABELS、normalizeSkillModes、skillAppliesToSessionMode）
+    skills.ts            通用 Skill 模型、6 个文风预设、validateSkillInput、目录/<skill_content>、Frontmatter/JSON 导入、只补缺失的预设播种
+    markdown-edit.ts     轻量 Md 编辑器纯文本选区变换（粗体/标题/列表/引用/代码/链接/分隔线）
+    knowledge-tools.ts   7 个故事知识工具（设定/伏笔按模式裁剪；load_skill 始终暴露并校验 enabled+适用模式）
+    slash-commands.ts    `/` 菜单（系统命令 + 当前模式启用 Skill 的 /<命令>）、parse/resolveSkillInvocation、拒绝文案、显式加载内联 prompt、旧 /skill 迁移检测
     export.ts            整本导出 txt/md/json + 纯 TS OOXML DOCX（store ZIP + CRC-32），文件名清洗与格式清单
     subagent.ts          小说特化只读子智能体：四种角色、独立上下文、并行任务、最多 6 步
     agent.ts             runAgentTurn：持久化用户消息 → 压缩 → 组上下文 → streamText 工具循环 → 存 assistant
   store/
-    db.ts                IndexedDB `novel-harness` v6，idb 封装（含 modelCatalog、attachments、entities、foreshadows、styleSkills）
+    db.ts                IndexedDB `novel-harness` v7，idb 封装（含 modelCatalog、attachments、entities、foreshadows、skills；v6→v7 迁移旧 styleSkills）
     memory.ts            测试/演示用内存仓储 + 设置归一化
   platform/
     fetch.ts             resolvePlatformFetch：Electron 桥 / Android 桥 / 浏览器 fetch
@@ -68,11 +70,11 @@ src/
     clipboard.ts         系统剪贴板写入（navigator.clipboard + execCommand 兜底）
     message-copy.ts      从消息部件提取可复制文本（只取 text，排除推理/工具/压缩提示）
     MessageCopyButton.tsx 消息「复制」按钮与短暂成功/失败反馈
-    useHarness.ts        应用状态与动作：加载（含预设文风 Skill 播种）、发送（含 `/skill` 拦截转换）、停止、重试、压缩、绑定作品、设置
+    useHarness.ts        应用状态与动作：加载（seedBuiltinSkills 只补缺失）、发送（系统命令后解析 /<command>：显式内联 Skill 或回执保留草稿）、停止、重试、压缩、绑定作品、设置
                          + /goal /plan 命令、goal 自动续行驱动、plan 审阅批准、附件持久化
     Sidebar.tsx          会话列表 / 新建 / 重命名 / 删除
     Welcome.tsx          四模式欢迎卡
-    Chat.tsx             消息流、composer（文本附件选择/待发送 chips + `/` 命令/文风 Skill 选单）、任务状态条、计划审阅卡、停止/发送、错误卡、重试按钮
+    Chat.tsx             消息流、composer（文本附件 + `/` 命令/当前模式适用 Skill 选单，token 即 /<命令>）、任务状态条、计划审阅卡、停止/发送、错误卡
     TaskStatusBar.tsx    计划模式条、目标条（暂停/继续/清除）、todo 清单
     PlanReviewPanel.tsx  计划原文审阅、反馈输入、继续规划/批准并执行/收起
     MessageView.tsx      用户气泡/附件 chips、goal round 分隔条、assistant 执行过程/思考/工具步骤、产物直达条、命令/压缩提示
@@ -80,9 +82,10 @@ src/
     WorkspaceSwitcher.tsx 顶栏作品绑定菜单（切换/新建/解绑/打开文档）
     WorkspacePanel.tsx   书籍面板：文档 Tab（列表 + Markdown 编辑/预览）/ 设定实体 Tab（类型 chip、? 说明、Tap 展开 + Markdown 预览切换）/ 伏笔 Tab（状态筛选、? 说明、Tap 展开）；头部导出下拉 txt/md/docx/json
     InfoTip.tsx          `?` SVG 说明按钮 + portal fixed 浮层（点击外部/Esc/resize 关闭，不触发 label 聚焦）
-    SettingsDialog.tsx   设置弹层（齿轮入口）：模型与连接/参数/文风 Skills 三个 Tab、思考强度、测试连接、获取模型列表
+    SettingsDialog.tsx   设置弹层（齿轮入口）：模型与连接/参数/Skills 三个 Tab、思考强度、测试连接、获取模型列表
     SettingsParameters.tsx 参数 Tab：自动压缩、上下文窗口、最大步骤、自动重试次数
-    StyleSkillsSettings.tsx 文风 Skills Tab：预设与自定义 Skill 列表、启停/删除、正文预览、导入文件
+    SkillsSettings.tsx   Skills Tab：列表（/命令、预设/自定义、模式 badges、启停、编辑、自定义删除）、轻量 Md 编辑器（工具条+实时预览+模式多选+校验）、导入
+    WorkspacePanel.tsx   书籍面板（文档 Markdown 编辑/预览、设定实体/伏笔、四格式导出；导出标题只取作品/文章标题）
                          （指引默认 Markdown 渲染，可切原文；标题说明用 InfoTip）
     UsageBar.tsx         底部会话用量条（桌面完整/手机精简）
     icons.tsx            内联 SVG 图标集
@@ -105,7 +108,7 @@ tests/                   Vitest：core、agent、model-catalog、retrying-fetch�
 docs/                    research / product / architecture
 ```
 
-## 数据模型（IndexedDB v6）
+## 数据模型（IndexedDB v7）
 
 数据库名 `novel-harness`，stores：
 
@@ -120,10 +123,10 @@ docs/                    research / product / architecture
 | `attachments` | `id` | `StoredAttachment { id, sessionId, name, mime, bytes, chars, text, createdAt }`；index `by-session(sessionId)`；v4 新增 |
 | `entities` | `id` | `WorkEntity { id, workId, kind, name, aliases, summary, details, createdAt, updatedAt }`；index `by-work(workId)`；v6 新增 |
 | `foreshadows` | `id` | `Foreshadow { id, workId, content, plantedChapter, status, resolvedChapter, resolution, createdAt, updatedAt }`；index `by-work(workId)`；v6 新增 |
-| `styleSkills` | `id` | `StyleSkill { id, name, title, description, content, enabled, builtin, createdAt, updatedAt }`；全局，v6 新增 |
+| `skills` | `id` | `Skill { id, name, title, description, content, enabled, builtin, modes: SessionMode[], createdAt, updatedAt }`；全局，v7 新增（旧 `styleSkills` 记录迁入后不再读写） |
 
 ```ts
-type SessionMode = 'idea' | 'framework' | 'short' | 'long'
+import { SessionMode } from './session-mode.js' // idea / framework / short / long；const object + union type 同文件枚举
 
 interface Session {
   id: string; title: string; mode: SessionMode | null;
@@ -163,7 +166,7 @@ interface StoredAttachment extends AttachmentRef { sessionId: string; text: stri
 type EntityKind = 'character' | 'location' | 'faction' | 'item' | 'power' | 'other'
 interface WorkEntity { id: string; workId: string; kind: EntityKind; name: string; aliases: string[]; summary: string; details: string; createdAt: number; updatedAt: number }
 interface Foreshadow { id: string; workId: string; content: string; plantedChapter: number | null; status: 'open' | 'resolved'; resolvedChapter: number | null; resolution: string; createdAt: number; updatedAt: number }
-interface StyleSkill { id: string; name: string; title: string; description: string; content: string; enabled: boolean; builtin: boolean; createdAt: number; updatedAt: number }
+interface Skill { id: string; name: string; title: string; description: string; content: string; enabled: boolean; builtin: boolean; modes: SessionMode[]; createdAt: number; updatedAt: number }
 interface ModelSettings { baseUrl: string; apiKey: string; model: string; headersJson: string; reasoningEffort?: ReasoningEffort }
 
 // IndexedDB v3 `modelCatalog`：连接与模型分层，active 指向当前生效的一对
@@ -191,8 +194,8 @@ interface TurnUsageTelemetry {
 - **v1 → v2 迁移**：v1 每个会话自动有 `workspaceId = ws-...`。升级时把每个会话的工作区迁成 `works` 记录（id 不变），会话仍指向同一 id，旧文档的 `[workspaceId, path]` 无需搬动；新会话默认 `workspaceId: null`。
 - **v2 → v3 迁移**：只新增 `modelCatalog` store；旧扁平 `settings` 在初始化时转换（`catalogFromLegacySettings`）。未改动的默认设置生成 DeepSeek 快捷连接（含示例模型）；改过的设置生成自定义/推断厂商的一条连接 + 原模型，随后写入 `modelCatalog`。此后 UI 只读写目录，`settings` 仅作迁移来源保留。
 - **v3 → v4 迁移**：新增 `attachments` store 与 `by-session` 索引；`sessions` 的 goal/planMode/planReview/todos 与消息新 metadata 都可选，旧数据原样可读，无需数据搬运。
-- **v4 → v6 迁移**（同一版内未发布 v5）：`upgrade` 逐项检查并补建 `entities`、`foreshadows`（均 `by-work` 索引）与 `styleSkills`；`useHarness` 首次初始化调用 `seedBuiltinStyleSkills(repo)` 写入/同步 6 个预设并保留已有启停状态。旧数据无需搬运。测试开发过程中曾出现的旧 `styleSamples` store 在 v6 不引用，保留无害。
-- **删除会话**删除该会话的消息和附件（不删作品/实体/伏笔/文风 Skills）。`deleteWork` 会删作品及其文档、设定卡与伏笔并解绑引用它的会话（当前 UI 未暴露删除作品，仓储/内存实现已有）；全局 `styleSkills` 不随作品删除。
+- **v4 → v7 迁移**：v4→v6 补建 `entities`、`foreshadows`（均 `by-work` 索引）与旧 `styleSkills`；**v6→v7** 新建 `skills`（keyPath `id`），升级事务读取旧 `styleSkills` 全部记录，`normalizeStoredSkill({...row, modes: row.modes ?? []})`（内置缺失回退 `[short,long]`，自定义回退四模式）后写入并保留 id/name/title/description/content/enabled/builtin/createdAt/updatedAt；旧 store 保留但不再读写。`seedBuiltinSkills` 启动只补缺失预设 id，不覆盖作者编辑；`knowledge-persistence.test.ts` 用临时 IndexedDB 验证 v6 行迁入与编辑保留。
+- **删除会话**删除该会话的消息和附件（不删作品/实体/伏笔/Skills）。`deleteWork` 会删作品及其文档、设定卡与伏笔并解绑引用它的会话（当前 UI 未暴露删除作品，仓储/内存实现已有）；全局 `skills` 不随作品删除。
 - API Key 原样存在本机 `settings`（不加密、不写日志、不进导出）。作品/消息等全部是本机 IndexedDB；无服务端。
 - `modelCatalog` 里的 API Key 同样只在本机 IndexedDB（明文、不写日志、不进导出）；自定义请求头中显式 `Authorization` 优先于连接上的 API Key。
 - `settings` 的 `preferences` key 在首次打开且缺失时读取默认值并回写；模型目录 profile 缺 `reasoningEffort` 时规范化为 `default`。
@@ -202,7 +205,7 @@ interface TurnUsageTelemetry {
 - **预设**（`provider-presets.ts`）：11 个 OpenAI 兼容模板，按顺序 DeepSeek 官方（默认）、OpenAI 官方、OpenRouter、OpenCode Console（`https://opencode.ai/inference/openai/v1`）、OpenCode Go（`https://opencode.ai/inference/go/openai/v1`）、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关。模板只含地址、示例模型名、Key 占位提示和说明，不含任何密钥；`inferProviderPresetId` 供旧设置迁移与兜底使用。OpenCode Console 按量付费，免费模型仅 OpenCode 客户端内可用；Go 订阅要求每请求带会话亲和头。
 - **目录**（`model-catalog.ts`）：`normalizeModelCatalog` 清洗 id/空值/重复模型、去重并保证 active 指向有效连接+模型；`resolveActiveModel` 产出 agent/compaction 使用的 `ModelSettings`；`ensureActiveModelSelection` 在删除当前模型/连接后回退到第一条有模型连接。app 的 `useHarness` 持有 `catalog` 派生 `settings` 与 `activeConnectionName`，`saveCatalog` 持久化后再解析；`Sidebar` 底部显示「连接名 / 模型 ID」。
 - **已配置判定**（`isActiveModelConfigured`）：`resolveActiveModel` 非空，并且模板允许空 Key（Ollama/LM Studio/自定义）或当前连接的 API Key 非空；`useHarness` 的 `needsModelConfig = !modelConfigured` 驱动提醒、发送/压缩入口和侧栏状态点。默认 DeepSeek 连接 Key 为空即视为未配置，避免客户端发出必然 401 的请求。
-- **设置弹层**（`SettingsDialog.tsx`）：打开时深拷贝 catalog 与 preferences 为草稿（取消不污染当前状态）；左下角齿轮 SVG 打开，标题「设置」，三个 Tab「模型与连接」「参数」「文风 Skills」共享底部固定保存/取消；出错时按归属切回对应 Tab；标题/字段解释文案收进 `InfoTip` 的 `?` 图标。模型与连接里新建连接先选预设，再填连接名/URL/Key/自定义头；模型区可点击切换当前、移除、手动添加、从网关拉取后搜索添加（已存在则切为当前）；当前模型下方用统一 `EnumSelect` 选择思考强度（作为该 model profile 字段保存）。保存前校验连接名称、URL 协议、请求头 JSON、参数为范围内整数，并保证当前有模型；参数 Tab 的校验提示由 `validateGenerationPreferences` 生成。设置弹层通过 `field-with-action` 眼睛图标 SVG 切换 Key 明文/密码显示。
+- **设置弹层**（`SettingsDialog.tsx`）：打开时深拷贝 catalog 与 preferences 为草稿（取消不污染当前状态）；左下角齿轮 SVG 打开，标题「设置」，三个 Tab「模型与连接」「参数」「Skills」共享底部固定保存/取消；出错时按归属切回对应 Tab；标题/字段解释文案收进 `InfoTip` 的 `?` 图标。模型与连接里新建连接先选预设，再填连接名/URL/Key/自定义头；模型区可点击切换当前、移除、手动添加、从网关拉取后搜索添加（已存在则切为当前）；当前模型下方用统一 `EnumSelect` 选择思考强度（作为该 model profile 字段保存）。保存前校验连接名称、URL 协议、请求头 JSON、参数为范围内整数，并保证当前有模型；参数 Tab 的校验提示由 `validateGenerationPreferences` 生成。设置弹层通过 `field-with-action` 眼睛图标 SVG 切换 Key 明文/密码显示。
 - **思考强度**（`reasoning.ts`）：`REASONING_EFFORTS = default/off/minimal/low/medium/high/xhigh/max`（参考 DSH 的通用档位命名；DSH 按模型声明可选子集，本项目无远端模型能力目录，所以展示统一超集，由 `reasoningWireFor(baseUrl, effort)` 按网关折叠：DeepSeek 官方映射 `thinking.type` + `reasoning_effort=low|high|max`，其他 OpenAI 兼容映射 `reasoning_effort=none|minimal|...|max`；`default` 不发字段）。`createHarnessModel` 把映射函数挂到 provider 的 `transformRequestBody`，聊天与摘要请求都自动生效；`cachedTokensFromUsage` / `reasoningTokensFromUsage` 从归一字段和 raw usage 兜底取缓存/推理 token。
 - **会话亲和**（`session-affinity.ts`）：prompt cache 是上游后端本地/按路由的；需要粘性路由的平台用同一会话 key 固定后端。`sessionAffinityKindFor(baseUrl)` 只识别 `opencode.ai`（含子域）、`openrouter.ai`、`api.x.ai`、`api.openai.com`。`sessionAffinityKey(id)` 去空白、≤64 字符原样保留，超长用 FNV-1a 生成确定性 `pck_<h1>_<h2>`；一次性键为 `oneshot-<uuid>`。`sessionAffinityHeaders`：OpenCode → `x-opencode-session`，OpenRouter → `x-session-id`，xAI → `x-grok-conv-id`，OpenAI 不在头里；`applySessionAffinityToBody` 仅给 OpenAI 官方 Chat Completions 加 `prompt_cache_key`（尊重已有值）。`mergeSessionAffinityHeaders` 让用户自定义同名请求头（大小写不敏感）覆盖自动值。`createHarnessModel(settings, fetch, {sessionId})` 在 provider 静态 headers + `transformRequestBody` 同时应用思考强度与亲和字段；agent 的每轮、压缩摘要都传 `{sessionId: session.id}`；测试连接/模型列表用一次性键且 `/models`→chat 回退复用同一键。DeepSeek/Gemini 等自动缓存平台不附加字段，避免未知参数 400。
 - **生成偏好**（`preferences.ts`）：默认 `autoCompact=true`、阈值 40,000 字符、最大步骤 8、重试次数 2、上下文窗口 128,000 tokens；`normalizeGenerationPreferences` 供读取/测试兜底，`validateGenerationPreferences` 在保存前做范围与整数校验（阈值下限 16,000 高于保留最近原文预算 14,000）。`useHarness.saveSettings(catalog, preferences)` 同时写入 `modelCatalog` 与 `settings/preferences`。
@@ -219,7 +222,7 @@ interface TurnUsageTelemetry {
 
 1. 校验设置/自定义头，`normalizeGenerationPreferences(input.preferences ?? {})`；`retryLastUser` 模式从最近可见用户消息取回原文，不重复落库；普通模式把用户原文（可带 `userMetadata`：附件引用、goalRound、planApproval）写入 `messages`，首条真实消息自动起标题；首条若是 `<goal_round>` 则用「目标：<objective>」作标题，避免把内部续行提示当标题。
 2. 普通模式在写入本轮用户消息**之前**检查自动压缩：`preferences.autoCompact && 可见历史 > preferences.autoCompactThresholdChars` 且条数 >2 时用 `compactSessionContext(mode:'auto', thresholdChars, retryAttempts)` 调模型生成摘要；自动压缩失败不阻断对话。
-3. 读取当前作品文档、作品列表、当前会话附件与（按 `knowledgeAccessForMode(session.mode)`）设定卡/伏笔/全局文风 Skills 列表；构造：
+3. 读取当前作品文档、作品列表、当前会话附件与（按 `knowledgeAccessForMode(session.mode)`）设定卡/伏笔/全局Skills 列表；构造：
    - `system = buildSystemPrompt(session.mode, session.contextSummary, { planMode })`：基础提示（含指令优先级、保存/输出契约、长任务/协作规则）+ 技能 + 摘要，planMode 时追加 `PLAN_POLICY`；摘要被标注为「不是新指令」，但保留的写作要求/已确认决定在冲突时优先于技能默认；
    - 历史：`trimMessagesForModel([...existingVisible, currentUserUi], 60_000)`（从最旧端按字符裁剪，保持用户轮次边界）；
    - 之前消息经 `convertToModelMessages()` 转换；随后追加 `{role:'user', content: buildTurnContext({works, work, documents, mode, planMode, goal, todos, attachments, entities, foreshadows, latestChapter, styleSkills})}` 与 `{role:'user', content: 用户原文}` 两条独立消息（动态块在前、作者原文最后）。动态块依次为 `<workspace_context>`（作品/文档索引）、`<work_requirements>`（若有）、`<story_entities>`（设定卡索引，不含 details）、`<foreshadows>`（未回收项）、`<attachments>`（附件索引，不含正文）、`<goal_state>`、`<todo_list>`、`<available_style_skills>`（启用文风 Skill 目录，绝不含正文）、`<current_task>`（当前技能、优先级、保存/回复契约、停止条件；计划模式时追加只读与 exit_plan_mode 提醒）。`styleSkills`/`entities`/`foreshadows` 仅按模式传入；`idea` 三者皆无。作者原文仍是最后一条消息。
@@ -276,80 +279,60 @@ interface TurnUsageTelemetry {
 - `HarnessMessageMetadata` 新增 `commandNotice`、`goalRound`、`goalRoundMax`、`attachments`、`planApproval`。`isUiOnlyNotice`（commandNotice/compactionNotice）统一排除出 `messagesAfterCutoff`、压缩 transcript、usage 轮次估算与 `hadRealMessages`；实际上 `usage.ts` 用 `isUiOnlyNotice` 跳过 assistant 提示，但 `user` goal-round 消息会照常计轮/估算。
 - `Session` 新字段全部可选，旧数据/旧消息可读；`UpdateSessionPatch` 用 `in` 判断支持显式清空（goal/planReview 置 null）。
 
-## 故事知识与文风 Skills 子系统（2026-12-17）
+## 故事知识、通用 Skills 与交互（2026-12-17 第三轮）
 
-### 设定卡（`core/entities.ts` + `save_entity` 等）
+### 通用 Skills（`core/skills.ts` + `core/session-mode.ts` + `load_skill`）
 
-- 类型 `WorkEntity`（见数据模型）；`ENTITY_KINDS` 与中文标签、限制：名称 ≤60、摘要 ≤160、详情 ≤12,000、别名 ≤8 个且每个 ≤24 字、单作品 ≤120 张。`validateEntityFields` 清洗名称/摘要空白、规范化 CRLF、别名支持字符串或数组并按 `,，、;；/|` 拆分、大小写不敏感去重并剔除与正式名相同项；`findEntityConflict` 在名称与别名集合间做冲突检查（忽略正在更新的 entityId）。`renderEntityIndex` 按 kind 顺序输出 `<story_entities>`（最多 24 条/1,600 字，超出提示 list_entities，明确不含详情）；`renderEntityDigest` 给 `get_story_context` 用（约 4,800 字上限，含详情）。
-- `createKnowledgeTools` 生成 `list_entities`、`get_entity`（按 id 或精确名称/别名，多条命中要求 id）、`save_entity`：新建需 kind+name；更新传 entityId，未传字段沿用旧值；创建达上限、冲突、未绑定作品、计划模式均返回 `无法执行：…`（不抛错，避免中断 tool loop）；成功后返回 id 供后续引用。
-- `repo.listEntities/getEntity/putEntity/deleteEntity`：IndexedDB `entities` store `by-work` 索引 + 归属校验；内存实现同契约。`deleteWork` 在事务中一并清理该作品 entities；`deleteSession` 不动它们。`get_story_context` 现在读取文档 + 实体 + 伏笔，按原顺序拼接后追加 `## 结构化设定卡` 与 `## 伏笔看板`。
+- **模式枚举单一真相源** `core/session-mode.ts`：`SessionMode = { Idea: 'idea', Framework: 'framework', Short: 'short', Long: 'long' } as const` + 同名 union type、`SESSION_MODES` 固定顺序（脑洞/框架/短篇/长篇）、`SESSION_MODE_LABELS`、`isSessionMode`、`normalizeSessionMode`、`sessionModeLabel`、`normalizeSkillModes(value, fallback)`（数组/逗号顿号中文标签/`[a, b]` 去重并按枚举顺序）、`skillAppliesToSessionMode(modes, mode)`（`mode === null` 通用会话所有启用 Skill 可用）。`types.ts` 重导出枚举与常量，`modes.ts` 的四种创作模式选项从 `SESSION_MODES` 派生，Skill / 菜单 / 工具不再各写一份字面量。
+- **`Skill` 数据模型**：`id`、`name`（唯一 kebab-case，`/^[a-z][a-z0-9-]{0,39}$/`，**既是 `/命令` 也是 `load_skill(name)` 参数**）、`title`（≤40）、`description`（≤180，默认 `作者自定义 Skill：<title>。`）、`content`（Markdown ≤16,000）、`enabled`、`builtin`、`modes: SessionMode[]`（至少一项）、`createdAt/updatedAt`。`StyleSkill` 仅保留类型兼容别名。
+- **预置与播种**：`BUILTIN_SKILLS` 六个文风预设（`apocalypse/farming/cultivation/gulong/suspense/slice-of-life`），`modes=[short,long]`；`seedBuiltinSkills(repo)` 只对缺失的内置 `id` 写入预设，**发现 id 已存在就不动**（作者改过正文/标题/模式/启停均保留）；自定义与导入的 Skill 也保留。
+- **校验** `validateSkillInput(input, {existing, editingId?})`：规范化命令小写 trim、检查非空/格式/长度/保留系统命令 `goal/plan/compact/skill`/与 `existing` 重名（排除 `editingId` 自身）；标题非空 ≤40；说明清理换行与空白 ≤180（空则默认文案）；正文 CRLF→LF trim 非空 ≤16,000；`modes` 经 `normalizeSkillModes(..., [])` 至少一项；返回 `{ok:true, value}` 或 `{ok:false, field, message}`（`field: name|title|description|content|modes`）。
+- **目录与加载**：`renderSkillCatalog(skills, {mode, maxChars})` 只列 `enabled && skillAppliesToSessionMode(modes, mode ?? null)` 的条目 `- name — title：description`（description 截断 160，约 1,600 字上限），输出 `<available_skills>`，明确说明「不是完整指引」：其它契合时用 `load_skill(name)` 加载，通常 1 个最多 2 个，作者点名或要求优先。`renderSkillContent(skill)` 输出 `<skill_content name="…" title="…">` + 完整 Markdown + 通用边界（按其中方法/流程/约束完成；示例禁抄；作者本轮要求、已确认设定与作品写作要求优先）。`buildTurnContext` 接收 `skills` 与 `mode`，每轮实时渲染目录；`runAgentTurn` 即使 `idea/framework` 也读取全局 skills 交给目录过滤（只有适用该模式的才出现）。
+- **`load_skill` 工具（`knowledge-tools.ts`）**：永远出现在工具面（包括脑洞/框架/只读子智能体）；`name` 精确匹配启用 Skill 的 `name`（大小写不敏感），校验适用模式后再 `renderSkillContent`。未找到分三种拒绝：停用「已在设置中停用…当前模式可用：…」；存在但不适用「无法执行：Skill「name」（title）不适用于当前模式（label）；它仅适用于：…当前模式可用：…」；未知「找不到 Skill「x」…」。工具标签「加载 Skill」。旧 `load_style_skill` / `style` 权限字段删除。
+- **模式矩阵**：`knowledgeAccessForMode` 只管设定/伏笔工具与上下文注入，如下表；`load_skill` 始终可用，每轮目录/菜单/显式调用按 Skill.modes 过滤。子智能体 `readOnly:true` + 真实 `session.mode` 创建 knowledge tools，工具集含 `load_skill` 但仅只读；`readOnly` 下设定/伏笔写拒绝，`load_skill` 正常。
 
-### 伏笔（`core/foreshadows.ts` + `save_foreshadow`/`resolve_foreshadow`）
-
-- 类型 `Foreshadow`；限制 content ≤300、resolution ≤300（回收必填、清洗首尾与空白）；`FORESHADOW_STALE_AFTER_CHAPTERS=5`；`latestChapterFromDocuments` 复用 `listChapterDocs` 的最大章号；`isForeshadowStale` 只在 open 且 plantedChapter 非空且 `latest - planted >= 5` 时为真。`formatForeshadowLine` 输出 id/状态/埋设/回收说明；`renderOpenForeshadows` 仅注入 open 项（最多 16 条/约 1,000 字，按埋设章升序）；`renderForeshadowDigest` 给 get_story_context 汇总 open 全部（截断）与最近 12 条已回收。
-- `list_foreshadows(status?)` 默认 open，返回计数、最新章与格式化行；`save_foreshadow` 新建需 content，更新只能改 open 项（可改 content/plantedChapter，未传保留），不触碰 status/resolved 字段；`resolve_foreshadow(foreshadowId, resolution, resolvedChapter?)` 只接受 open，`resolvedChapter` 缺省用最新已保存章（无章节则 null），设置 status/resolvedChapter/resolution/updatedAt；重复回收、找不到、已回收再保存、未绑定、计划模式均返回 `无法执行：…`。工具 schema 的 planted/resolved chapter 为 1–9999 整数（zod），业务校验再次保护。
-- 持久化：`foreshadows` store `by-work` 索引，归属校验与 `deleteWork` 级联；内存实现同。
-
-### 文风 Skills（`core/style-skills.ts` + `load_style_skill`）
-
-- `StyleSkill` 数据模型（全局 `styleSkills` store，v6）；`BUILTIN_STYLE_SKILLS` 6 个预设（`apocalypse` 末日废土、`farming` 种田经营、`cultivation` 修仙问道、`gulong` 古龙风、`suspense` 悬疑冷峻、`slice-of-life` 都市烟火），每个含 title/description/原创 content（约 500–700 字，含语感、节奏、句法、人物/对话、避免与原创示例）；id 为 `builtin-<name>`，createdAt 基准+序号以保持顺序。`seedBuiltinStyleSkills(repo)` 在 `useHarness` 初始化时调用：补建缺失预设、刷新自带的 name/title/description/content、保留用户 `enabled` 与 createdAt；不删除/覆盖自定义 skills。
-- **DSH 自动目录 + 显式加载**：`renderStyleSkillCatalog(skills)` 只渲染 enabled 的 `- name — title：description`（description 截断 160，合计约 1,600 字），附规则「不要凭描述猜内容，需要时用 load_style_skill 加载，通常 1 个最多 2 个，作者要求优先」；`buildTurnContext` 以 `<available_style_skills>` 注入。模型调用 `load_style_skill({name})`（精确 name，辅以大小写/title 容错）后，工具从 repo 查 enabled skill 并返回 `<skill_content name="..." title="...">\n{完整 content}\n---\n加载说明</skill_content>`；结果作为普通 tool message 留在历史，下轮不必重复加载；目录本身不含正文，`load_style_skill` 前模型上下文中不出现 content/示例。找不到/已停用返回 `无法执行：…` 并列出 enabled names。无可用 skill 时目录为空串（不注入空块）。
-- 模式：`knowledgeAccessForMode`（见下表）决定是否提供 `load_style_skill` 与是否把 styleSkills 传入 turn context；后端构建上下文时 `agent.ts` 仅当 access.style 才读取 `repo.listStyleSkills()`；subagent 以 `readOnly: true, mode:'long'` 创建知识工具（可只读 list/get、list_foreshadows、load_style_skill），并在共享 `buildTurnContext` 里获得目录与只读设定/伏笔索引。
-- 导入（`parseStyleSkillImport(text, {filename, reservedNames})`）：
-  - 完整 Skill JSON：`{ skills: [{name?, title, description?, content, enabled?}] }` 或数组；内容原样作为指引（≤16,000 字），title/description 截断上限，name 缺省从 title 生成 `style-<fnv>`，`slugifyStyleSkillName` 规范 kebab-case；预留内置名/已存在名，重名追加 `-2`、`-3`…
-  - 旧文风库 JSON：`{ samples: [{name, tag, content, enabled?}] }` 或样本数组；每条通过 `buildSampleSkillContent` 包装为自定义样段 Skill（含「只参考语感…不要照抄情节/原句」「作者要求优先」与样段），description 含 tag。
-  - Markdown/TXT：按独立 `---` 行切段，首行 `# 标题` 作 title（去掉标题行），否则用文件名（多段加序号）；每段按样段 Skill 包装。空/超限样本跳过，单次最多 50 条，无效 JSON/无有效样本返回中文错误。
-  - `StyleSkillsSettings.tsx`：设置第三 Tab「文风 Skills」，`repo.listStyleSkills` 读取，默认/自定义徽标、启停 switch（即时 `putStyleSkill`）、仅自定义有删除（确认后 `deleteStyleSkill`）、`<details>` 展开完整指引、文件选择导入（≤2MB/文件，多文件逐个解析并累加 reservedNames）。导入成功提示数量与跳过数，失败显示原因。
-- **简化/限制**：无 DSH 的用户 `/name` 显式调用、外部目录热更新、per-skill 版本管理；预设不可编辑/删除；未对真实模型验证文风效果。`styles.css` 中旧 `.style-sample*` 规则保留但新组件使用 `.style-skill*`。
-
-### 模式矩阵与工具面
-
-| `SessionMode` | entities | foreshadows | resolveForeshadows | style | 注入索引/目录 |
+| 模式 | 设定工具 | 伏笔工具 | 设定/伏笔上下文 | `load_skill` | 每轮目录/菜单 |
 |---|---|---|---|---|---|
-| `idea` | none | none | false | false | 无 |
-| `framework` | write | write | false | false | entities + foreshadows |
-| `short` | read | write | true | true | entities + foreshadows + style catalog |
-| `long` | write | write | true | true | entities + foreshadows + style catalog |
-| `null` 通用 | write | write | true | true | entities + foreshadows + style catalog |
+| 脑洞 `idea` | 无 | 无 | 不注入 | 始终提供 | 仅适用 `idea` 的启用 Skill |
+| 框架 `framework` | `list/get/save_entity` | `list/save_foreshadow` | 索引 + 未回收 | 始终提供 | 仅适用 `framework` 的启用 Skill |
+| 短篇 `short` | `list/get_entity`（只读） | `list/save/resolve_foreshadow` | 索引 + 未回收 | 始终提供 | 适用 `short` 的启用 Skill（内置默认） |
+| 长篇 `long` | 全部 | 全部 | 索引 + 未回收 | 始终提供 | 适用 `long` 的启用 Skill（内置默认） |
+| 通用 `null` | 全部 | 全部 | 索引 + 未回收 | 始终提供 | 全部启用 Skill（不论 modes） |
 
-`createKnowledgeTools` 用条件展开只返回该模式拥有的工具；`readOnly` 将 entities/foreshadows 降为 read 并禁用写/回收，供 subagent 使用。正常轮次 `tools` 总数为 8 写作 + 8 任务/协作 + 模式对应的 0–7 个知识工具。`WRITING_TOOL_LABELS` 增加 7 个中文标签；`MessageView` 对以 `无法执行：` 开头的工具结果标橙、状态「未执行」。
+### 导入（`parseSkillImport(text, {filename, reservedNames})`）
 
-### 书籍页面（`WorkspacePanel.tsx` + CSS）
+- 保留集合 = 内置预设名 + 系统命令 + 现有 Skill 名；名称 slug 化（`slugifySkillName`，中文标题回退 `skill-<fnv6>`），重复/保留加 `-2/-3…`，单次最多 50 个。
+- **JSON**：`{skills:[...]}` 或数组；条目 `name|command?`、`title`、`description?`、`content`、`enabled?`（默认 true）、`modes?`（缺省 `[...SESSION_MODES]`）；空正文/无效跳过并计数 `skipped`；兼容旧 `schemaVersion: 2`。
+- **旧样段 JSON**：`{samples:[...]}` 或样本数组（`name/tag/content`）逐条包装为自定义文风 Skill（`modes=[short,long]`，description 含 `tag · 作者导入的文风样段 Skill`，正文含「不要照抄」边界）。旧 `schemaVersion:1` 可读。
+- **Markdown/TXT 带 YAML frontmatter**（首行 `---` 到下一 `---`）：仅简单 `key: value`，识别 `name|command`、`title`、`description`、`modes`（数组或逗号/顿号字符串）、`enabled`（false/0/no/off/disabled）→ **单个通用 Skill**；`modes` 缺省 `[...SESSION_MODES]`；title 缺省取正文 `#` 标题/name/文件名去扩展；description 缺省取首段或默认；正文为 frontmatter 后内容（空或超限报错）。不解析嵌套 YAML。
+- **无 frontmatter 的 Markdown/TXT**：按独立 `---` 分片，`# 标题` 为 title，每片包装为自定义文风样段 Skill（`modes=[short,long]`），兼容旧样段导入。
 
-- 原作品面板保留 `documents` 编辑逻辑与返回层级；头部改为 `BOOKS / 书籍 + 作品名`，新增 `.workspace-tabs` 三个 tab（`文档/设定实体/伏笔`，带计数；伏笔计数为全部条数，久未回收数量另以 `.workspace-tabs__warn` 在桌面显示，手机隐藏避免挤压）。切换作品时 tab/筛选/展开重置。
-- 面板打开或换书时异步 `Promise.all([repo.listEntities(workspaceId), repo.listForeshadows(workspaceId)])`，加载中/错误/未绑定有空态；数据只读展示（模型写入后重开面板刷新）。设定：`.filter-chips` 以 `aria-pressed` 过滤（全部 + 6 类 + 计数），`.entity-card` 整行是 `<button aria-expanded aria-controls>`，展开显示 `.entity-card__detail`（别名 chip、details 的 `white-space: pre-wrap`、id/更新日期）；类别切换会收起展开项。伏笔：状态过滤 chip（待回收/已回收/全部），`.hook-card` 同样按钮展开，显示内容、埋设章、久未回收（如触发）、已回收说明与 id；顶部提示当前最新章与 5 章规则。
-- 响应式：全局新样式在 `styles.css` 末尾，自带宽 ≤820px 媒体查询（Tab 三等分、chip min-height 34、卡片 toggle min-height 48、实体/伏笔详情较小 padding）；桌面侧栏宽 min(760px, 94vw)，手机宽 100vw。所有 id/文本用 React 文本节点渲染，无 dangerouslySetInnerHTML。
+### 输入框 `/` 菜单与显式 `/<命令>`（`core/slash-commands.ts` + `useHarness` + `Chat`）
+
+- **菜单条目**：`filterSlashItems(query, skills, mode)` 返回系统命令（8 项：`/goal`、`/goal resume`、`/goal pause`、`/goal edit`、`/goal clear`、`/plan`、`/plan off`、`/compact`）与 `enabled && skillAppliesToSessionMode(modes, mode ?? null)` 的 Skill；Skill token=`/<name>`、insertText=`/<name> `、label=title、hint=description（截断 86），**不再生成 `/skill <name>`**。命令按 token 前缀/包含；Skill 按 name 前缀/包含或 title 包含（中文标题直接可用）。`Chat` 接收 `mode` prop（由 `App` 从当前会话传入），打开 `/` 时读取 `listSkills`，每次渲染按 `mode` 过滤；系统命令 badge 为「命令」，Skill 为「Skill」。键盘导航、防失焦 mousedown、listbox 无障碍与手机滚动沿用。
+- **发送优先级**：`sendMessage` 先识别 `/compact`、`/goal…`、`/plan…` 并走原逻辑；随后若 `isLegacySkillSyntax('/skill …')` 给出迁移回执「请直接用 Skill 的命令调用，例如 /gulong …（不再使用 /skill 前缀）…」并保留草稿（不送模型）。再 `parseSkillInvocation(trimmed)`：`^\/([a-z][a-z0-9-]{0,39})(?:\s+([\s\S]*))?$`（忽略大小写，排除保留系统命令），`resolveSkillInvocation(skills, command, mode)` 按 `skill.name` 严格匹配，返回 `{skill, matched, disabled, wrongMode, modes, available}`；失败调用 `describeSkillInvocationRejection` 追加本会话 `commandNotice`（停用/不适用当前模式并列出适用模式/未知，附当前模式可用命令），返回 false **草稿保留**；未知 `/foo` 同样回执，不再当作普通文本发模型。
+- **显式命中**：`buildSkillInvocationPrompt(skill, rest)` 生成包含 `【作者通过 /<name> 显式加载了 Skill：<title>】`、完整 `renderSkillContent(skill)`（`<skill_content …>` 正文）与作者剩余请求（空则请求确认并说明按 Skill 如何执行）的 user 文本，直接 `executeTurn`；模型**不需要也不能被要求再先调用一次 `load_skill`**。`executeTurn` 的 `userMetadata` 传 `{ displayText: trimmed, invokedSkill: skill.name }`，完整文本仍作为 user 消息正文存库/送模型；`messageTextOf/copyableTextOf` 对 user 消息优先 `metadata.displayText`，`MessageView` 气泡与复制按钮、自动标题均用 `displayText`，所以界面只显示简洁 `/gulong …`；工具历史/上下文仍含完整 `<skill_content>`。附件可随显式调用发送。
+
+### 轻量 Markdown 编辑器（`app/SkillsSettings.tsx` + `core/markdown-edit.ts` + `styles.css`）
+
+- **纯文本工具** `applyMarkdownEdit(value, start, end, action)` 无 DOM 依赖、可单测：`bold` 包 `**…**`；`code` 行内/跨行围栏；`heading` 对触及行加 `## ` 并清旧 #；`list`/`quote` 对选区各非空行加 `- ` / `> `（已有标记不重复）；`link` 插入 `[文本](https://)` 并选中 url；`divider` 插入 `\n\n---\n`；返回 `{value, selectionStart, selectionEnd}`。组件保存 `mdTextareaRef`，工具栏 `onMouseDown preventDefault` 防止 textarea 失焦，点击后用 `requestAnimationFrame` 恢复选区。
+- **组件状态**：`editor: {id|null, name, title, description, content, enabled, modes}`；「新建 Skill」默认 `enabled=true`、`modes=[...SESSION_MODES]`、Markdown starter；「编辑」（所有 Skill，含预置）复制原字段与 id；取消/关闭清 editor 与 editorProblem。保存调用 `validateSkillInput({...}, {existing: skills, editingId})`：失败 `setEditorProblem({field,message})` 就地在字段下方 `role=alert` 显示且不关闭；成功保留原 `id/createdAt/builtin`（新建用 `newId('skill')`、`builtin:false`、now），`updatedAt=now`，`repo.putSkill`，刷新列表并 notice。
+- **界面**：桌面字段两列（命令前缀 `/`、标题；适用说明通栏；适用模式多选 chips `aria-pressed` + 启用 switch；正文 Markdown textarea + 右侧 `markdown-body` 实时预览两列），手机（≤820px）全单列、textarea 170–260px / preview 120–220px。工具栏 7 按钮：粗体/标题/列表/引用/代码/链接/分隔线；预览经 `marked` + DOMPurify（`markdown.ts`，与实体/文档一致）；字数 `Array.from(content).length / 16,000`。重要 CSS：编辑器输入样式必须排除 `input[type=checkbox]`，否则会覆盖 `.switch` 宽高/内边距（本轮已修复）。
+- **列表与导入**：`repo.listSkills()` 取数，内置按 `BUILTIN_SKILLS` 顺序在前、自定义按 createdAt/id；每条显示 `/<name>`、预设/自定义 badge、启用状态、适用模式小徽标、`<details>` 查看指引（默认 Markdown 预览/可切原文）、编辑铅笔、仅自定义有删除按钮（confirm 后 `deleteSkill`）；开关 `putSkill` 保原字段仅翻 enabled；标题旁 InfoTip 与按钮「新建 Skill / 导入 Skill」，文件 input 支持多文件（≤2MB/个），导入按 `parseSkillImport` 写 `repo.putSkill` 并累计 notice/skipped/error。
+
+### 导出标题、InfoTip、Markdown 预览、竖屏与手机文档（保留并修正）
+
+- **导出标题** `core/export.ts` 的 `resolveExportTitle(workTitle, documents)`：返回 `workTitle.trim()` → 否则 `documents[0]?.title.trim()` → 否则 `'未命名作品'`；**不接收 session 标题**。`WorkspacePanel` 不再接收 `session` prop，导出调用 `buildExportFile(format, resolveExportTitle(workTitle, documents), documents)`，TXT/MD/JSON/DOCX 内容标题与文件名统一。导出下拉仍在书籍头部（`aria-haspopup=menu`）：导出 txt/md/docx/json；Electron 点击触发下载、Android 走原生保存/下载；测试验证 Electron `长夜行.txt`、Android `雨夜行.txt` 内容首行《雨夜行》，不再用「写第一章…」会话标题。
+- **InfoTip `?` 与 Markdown 预览保留**：设置/模型/参数/Skills/书籍实体与伏笔说明继续收进 portal 浮层；文档/实体/查看 Skill 指引可切 Markdown/原文；编辑器实时预览独立。说明浮层不夺输入焦点。
+- **竖屏与手机文档布局保留**：`AndroidManifest.xml` 的 `MainActivity` 为 portrait；手机文档 Tab 顶部横向文档条 + 全宽编辑/预览；Skills 设置与编辑器在 360px 无横向溢出。
 
 ### 测试与验证对应
 
-- `tests/knowledge.test.ts`：模式访问矩阵；实体校验/别名/冲突/索引/摘要；伏笔校验/最新章/久未回收/上下文与摘要；6 个预设内容与唯一名；`seedBuiltinStyleSkills` 保留启停并刷新内置；完整/旧/ Markdown 导入与重名后缀/大小限制；目录不含正文 + `<skill_content>` 包装；`buildTurnContext` 索引/目录/顺序。
-- `tests/story-tools.test.ts`：工具面按模式；真实 AI SDK 请求体捕获 `save_entity` 创建/更新保留字段/冲突拒绝、`save_foreshadow`→`list_foreshadows`→`resolve_foreshadow`、下一轮 `<story_entities>`/`<foreshadows>`、短篇目录只含元数据直到 `load_style_skill(gulong)` 后出现正文、`get_story_context` 增补摘要、计划模式/未绑定拒绝；`tests/task-tools.test.ts` 子智能体只读工具集断言新增知识只读工具且无写工具；`tests/knowledge-persistence.test.ts` 内存 + IndexedDB v6（`db.version === 6`）作品隔离/误删保护/`deleteWork` 级联/全局文风 Skills；`tests/prompt-context.test.ts` 既有契约不变。
-- 人工/自动化真机验证见 README 与下文。
-
-## 交互补丁（2026-12-17 第二轮）
-
-### 输入框 `/` 菜单与 `/skill`
-
-- **纯逻辑 `core/slash-commands.ts`**：`SLASH_COMMANDS` 定义 8 个命令条目 `{id, kind:'command', token, label, hint, insertText}`（`/goal`、`/goal resume`、`/goal pause`、`/goal edit`、`/goal clear`、`/plan`、`/plan off`、`/compact`）；`filterSlashItems(query, skills)` 接收以 `/` 开头且无空白的草稿，命令按 token 前缀/包含，Skill 在 `/`、`/skill`、name 前缀、title 包含时列出，且只列 `enabled`；Skill 条目 `{kind:'skill', token:'/skill <name>', label:<title>, hint:<description>, insertText:'/skill <name> '}`。`parseSkillRequest` 解析 `/skill <名称或标题> [请求]`，`findEnabledStyleSkill` 按 name（大小写不敏感）/标题找启用项并区分 disabled/unknown/available，`buildSkillRequestPrompt` 生成要求模型先 `load_style_skill(name="…")` 的明确用户文本（不直接嵌入 Skill 正文）。
-- **`Chat.tsx`**：`repo` prop 供打开菜单时 `listStyleSkills()` 过滤启用项；状态 `slashSkills / slashIndex / slashDismissedFor`。`slashActive = !running && !sending && draft.startsWith('/') && !/\s/.test(draft) && draft !== slashDismissedFor`，`slashItems` 仅此时计算。Effect 按 `slashActive` 读库（避免每次渲染重复查询）；键盘捕获 ArrowDown/ArrowUp 循环、Enter/Tab `applySlash`、Esc 设 `slashDismissedFor` 并停止冒泡；`applySlash` 写插入文本、清 dismiss、rAF 聚焦并把光标移到末尾/重算高度。输入变化若离开被 dismiss 值则清除 dismiss。面板渲染在 `.composer` 之前、`composer-wrap` 内，`role=listbox/option`、选中态 `aria-selected`，输入框带 `aria-autocomplete=list` / `aria-controls` / `aria-activedescendant` / `aria-expanded`；点选项 `onMouseDown preventDefault` 保焦点。CSS `.slash-menu` / `.slash-item` 桌面 248px、手机 216px 内部滚动，手机选项最小高 44px、hint 两行截断。
-- **`useHarness.sendMessage`**：在识别 `/goal`、`/plan` 之前先处理 `/skill`：`parseSkillRequest` 命中则读 `listStyleSkills()`，`findEnabledStyleSkill` 失败追加命令回执并返回 false（草稿保留）；成功则 `setError(null)` / `setCanRetry(false)` 并 `executeTurn(buildSkillRequestPrompt(skill, rest), false, { pendingAttachments: attachments })`。`isSkillCommandLike` 但 parse 失败（缺参数）给出用法回执返回 false。成功/失败之后的 `/skill` 用户消息会带明确指令文案出现在气泡，模型仍须调用 `load_style_skill`；停用 Skill 不进入菜单。
-
-### `?` 说明浮层与可选 Markdown 预览
-
-- **`InfoTip.tsx` + `IconHelp`**：props `label`/`children`/`className`；按钮 `aria-label="查看说明：…"`、`aria-expanded`、`aria-controls`，mousedown/click preventDefault+stopPropagation 防止 `<label>` 激活输入框。打开时按按钮 `getBoundingClientRect` 计算 `position:fixed` 浮层（宽 `min(300, innerWidth-24)`，居中夹紧左右 12px；下方空间 ≥220px 则放下方否则放上方），经 `createPortal(..., document.body)` 渲染，z-index 160；`pointerdown` 捕获外部点击、键盘 Escape、window resize 关闭。CSS `.info-tip__trigger` 22px（手机 24px）圆形、`.info-tip__popover` 12px 文案/1.7 行高、`max-height:min(46vh,300px)` 滚动。
-- **应用位置**：`SettingsDialog` 标题/连接标题/Base URL/API Key/自定义请求头/思考强度；`SettingsParameters` 上下文节、自动压缩、阈值、窗口、单轮与重试节、最大步骤、重试次数；`StyleSkillsSettings` 标题；`WorkspacePanel` 实体/伏笔工具栏；`WorkspaceSwitcher` 菜单标题。被移除的 `.field__hint`、`.settings-sidebar__hint`、`.model-tuning__hint`、`.param-section__head p`、`.settings-note`、`.style-library__hint`、`.knowledge-board__intro` 等不再可见（旧 CSS 中部分规则残留）。预设描述/欢迎卡/空状态/占位符仍是可见文案。
-- **Markdown 切换**：`WorkspacePanel` 文档 Tab `docPreview` 状态（默认 false，换文档/作品/新建/删除时重置），状态行按钮 `.doc-preview-toggle` 切 `textarea` 与 `.doc-editor__preview.markdown-body`（`renderMarkdown(draft)`）；实体详情 `entityMarkdown`（默认 true）渲染 `.entity-card__details--markdown.markdown-body`，可切 `.entity-card__details--raw` 原文；`StyleSkillsSettings` 用 `rawSkillIds: Set` per-skill，详情内默认渲染 `.style-skill__content--markdown.markdown-body`、可切 `<pre>` 原文。全部经 marked + DOMPurify，CSS 对 `.entity-card__details--markdown` 和 `.style-skill__content--markdown` 覆写字号/标题边距/list/段落空白，避免套用聊天 15.5px 字号撑破卡片。
-
-### 导出下拉（TXT / Markdown / DOCX / JSON）
-
-- **`core/export.ts`（无新依赖）**：`EXPORT_FORMATS` 定义四格式 `{id,label,extension,mime}`（label 为 `导出 txt` 等）；`exportFileStem` 替换 `[\\/:*?"<>|]` 并 trim/回退 `novel-harness`。`buildTxtExport`（`《title》` + 各文档 `===== 标题（path） =====` + trim 内容）；`buildMdExport`（`# title` + `<!-- path -->` + 正文 + `---`）；`buildJsonExport`（`{ title, exportedAt, documents }`）；`buildExportFile(format,title,docs,now)` 统一返回 `{fileName,mime,bytes}`（文本用 `TextEncoder`）。
-- **DOCX**：`buildDocxExport` 生成最小 OOXML 包——`[Content_Types].xml`、`_rels/.rels`、`docProps/core.xml`、`docProps/app.xml`、`word/document.xml`、`word/_rels/document.xml.rels`。`buildDocumentXml` 把书名写为 20pt 粗体、每篇 `标题（path）` 14pt 粗体，`#`/`##`/`###+` 转 16/14/12pt 粗体，`- ` 等项目符转 `•`，空行 `<w:p/>`，全部文本经 XML 转义并过滤非法控制字符；`w:sectPr` 含 A4 页面与 1 英寸页边距。`buildStoredZip` 手写 store（method 0）ZIP：本地文件头/中央目录/EOCD，UTF-8 flag 0x0800，DOS 时间，标准 CRC-32 表（`crc32` 导出供测试），不压缩。`python-docx` 可完整打开并读取 19 段；Word 未在本机实测，但结构为标准 OOXML。
-- **`WorkspacePanel`**：头部 `.workspace-export` 含触发按钮与 `role=menu` 浮层；`exportOpen` 由 pointerdown 外部/Escape 关闭，点击 menuitem 调 `exportFile(format)`：`buildExportFile(format, workTitle || session.title, documents)` → `downloadBytes`。`downloadBytes` 在 Android 原生桥 `window.__novelFiles.saveFile(filename, mime, base64Of(bytes))` 同步写入系统 Downloads 并 `alert('已导出到：...')`，Web/Electron 走 Blob + `<a download>` + object URL 延时 revoke。移除旧的 `exportBundle`/`downloadText`。菜单 CSS 绝对定位右对齐、手机项最小高 44px。
-
-### 竖屏锁定与手机文档布局
-
-- `android/app/src/main/AndroidManifest.xml` 的 `MainActivity` 增加 `android:screenOrientation="portrait"`（不改 `configChanges`/启动模式/导出）。真机把 `settings put system user_rotation 1` 后 WebView 仍 `360×800`、`ROTATION_0`、`portrait-primary`。
-- `styles.css` 末尾 `@media (max-width: 820px)` 覆写文档 Tab：`.workspace__body { flex-direction: column; }`；`.doc-list` 变为高 ≤124px 的顶部条，`.doc-list__top` 恢复横排、`.doc-list__items` 横向滚动、`.doc-item` 自适应宽并隐藏 path、`.doc-editor` 全宽、meta 可换行、status 左对齐、preview padding 收紧。修复 360px 窄屏下原生列 128px 挤压导致编辑区仅 181px 与预览按钮裁切；桌面 >820px 布局不变。
+- `tests/knowledge.test.ts`：模式访问矩阵（无 style 字段）；设定/伏笔校验/渲染；6 预设与 `modes=[short,long]`；`seedBuiltinSkills` 不覆盖作者编辑但补缺失；`parseSkillImport` 完整 JSON/旧 sample/无 frontmatter 兼容/带 frontmatter 单个通用 Skill/默认四模式/重名保留/中文标题回退 `skill-*`/旧样段 [short,long]；`validateSkillInput` 全字段与保留命令/重名/自编辑/modes 空；`renderSkillCatalog` 模式过滤 + `<available_skills>`/`load_skill`；`renderSkillContent` 通用边界；`buildTurnContext({skills, mode})` 注入/脑洞为空。
+- `tests/story-tools.test.ts`：工具矩阵脑洞只剩 `load_skill`、框架/短篇/长篇/通用/只读含 `load_skill`；真实 AI SDK 请求体确认 `load_skill(gulong)` 后才出现 `<skill_content>`、上下文 `<available_skills>` 非 `<available_style_skills>`；短篇/脑洞上下文与工具面；子智能体只读含 `load_skill`（`tests/task-tools.test.ts`）。
+- `tests/knowledge-persistence.test.ts`：内存与 IndexedDB v7，`listSkills/putSkill/deleteSkill` 全局隔离与 `deleteWork` 不删；**v6 styleSkills → v7 skills 迁移测试**（旧内置/自定义保留编辑、fields/modes 回填、时间排序）；`tests/message-copy.test.ts` 显式 Skill 复制 `displayText`。
+- `tests/slash-export.test.ts`：`SessionMode` 与 `normalizeSkillModes` 多选；菜单根列命令 + 适用启用 skill、脑洞/通用/停用过滤、`/<name>` token、无 `/skill`；按 `/前缀`/中文标题过滤；`parseSkillInvocation`/`isLegacySkillSyntax`/`resolveSkillInvocation`（大小写/停用/模式不适用/未知/通用）；拒绝文案；显式 prompt 内联完整正文与请求；`resolveExportTitle` 文章标题优先/首文档回退/未命名；四种导出格式/文件名/MIME/TXT/MD/JSON/DOCX OOXML/CRC；`applyMarkdownEdit` 各工具条变换与选区。
+- **验证**：`pnpm typecheck`、`pnpm test`（19 文件 / 143 用例）、`pnpm build`、Android 构建均通过；Electron 与 Lenovo L71091 真机验证记录见 README「验证状态」；真实模型未测，限制见 README/产品文档。
 
 ## 上下文压缩与缓存布局
 
@@ -447,7 +430,7 @@ interface TurnUsageTelemetry {
 
 ## 测试与验证
 
-- `pnpm test`：136 个 Vitest 用例（19 个文件，以实际运行结果为准）：
+- `pnpm test`：143 个 Vitest 用例（19 个文件，以实际运行结果为准）：
   - `core.test.ts`：路径安全、字数、章节路径、故事上下文、历史裁剪、写章开头重复标题剥离且保留正文、内存/IndexedDB 仓储（作品/会话/文档解耦与删除语义）、设置归一化。
   - `agent.test.ts`：自定义头解析、纯文本回复/标题/落库、工具写章+tool result（含去掉开头重复标题）、401 无空 assistant、多轮工具历史回放、停止保留部分、自动重试状态与 metadata。
   - `retrying-fetch.test.ts`：5xx/429 重试后成功、4xx 不重试、网络错误用尽、取消等待。
@@ -458,10 +441,10 @@ interface TurnUsageTelemetry {
   - `goal-plan.test.ts`：`/goal` 控制词精确匹配与字面目标；create/edit/pause/resume/clear 生命周期、未完成不能重复创建、revision 递增、cap 上限、轮数耗尽拒绝恢复、blocked 恢复清原因；`goalRoundPrompt` 证据/3 轮门槛；`/plan` 精确 off 与目标校验；todo 整表空/重复/超限/单进行中；附件名称/二进制/大小校验与码点 read。
   - `task-tools.test.ts`（真实 AI SDK 请求体捕获 + 假 fetch）：`create_goal`→`get_goal`→`update_goal(complete)` 的精确 revision；自动 goal 轮拒绝 pause/create 并把拒绝文本发回模型；`todo_write` 落库并进入下一轮 `<todo_list>`；附件仅以索引出现在上下文、`read_attachment` 分片返回且不把全文放进上下文；计划模式写工具返回「无法执行」、`exit_plan_mode` 存 planReview、非法计划标题拒绝；`subagent` 独立只读工具集（无写/递归工具）、读取文档后并行报告返回主模型。
   - `task-persistence.test.ts`：内存与 IndexedDB 持久化 goal/planMode/planReview/todos、附件隔离/列表无正文/get 正文，以及删除会话级联清理附件。
-  - `knowledge.test.ts`：故事知识模式矩阵；设定/伏笔校验、别名/冲突、久未回收、上下文只放未回收项与摘要截断；6 个文风预设（末日废土/种田经营/修仙问道/古龙风/悬疑冷峻/都市烟火）、`seedBuiltinStyleSkills` 保留启停并刷新定义、完整 Skill JSON/旧 sample JSON/Markdown 导入与名称唯一化、目录不含正文、`<skill_content>` 渲染；`buildTurnContext` 注入索引与目录。
-  - `story-tools.test.ts`：真实 AI SDK 请求体捕获 `save_entity` 创建/更新/冲突拒绝、`save_foreshadow`→`list_foreshadows`→`resolve_foreshadow`、下一轮索引注入、短篇目录只含元数据并在 `load_style_skill(gulong)` 后才出现正文、`get_story_context` 摘要含设定/伏笔、计划模式与未绑定拒绝。
-  - `knowledge-persistence.test.ts`：内存与 IndexedDB v6（`db.version===6`）实体/伏笔按作品隔离、归属错误不误删、`deleteWork` 级联删除设定/伏笔、全局文风 Skills 保留；旧 styleSamples store 不再引用。
-  - `slash-export.test.ts`：`/` 根菜单 8 命令 + 启用 Skill（停用排除）、按前缀/title/`/skill`/中文标题过滤、`/skill` 解析与大小写/标题匹配、停用/未知/可用列表、加载提示构造且不嵌入正文；四种导出格式顺序/文件名/MIME、TXT/MD/JSON 内容、DOCX 存储 ZIP 的本地/中央/EOCD 签名与关键部件、XML 转义与标题/列表转换、CRC-32 标准向量（`123456789 → 0xCBF43926`）。
+  - `knowledge.test.ts`：模式矩阵（无 style 字段）；设定/伏笔校验/渲染；6 预设 modes [short,long]；`seedBuiltinSkills` 不覆盖作者编辑；通用 Skill JSON/旧样段/Markdown 分片/frontmatter 单 Skill 导入、保留名/重名/中文标题回退；`validateSkillInput` 全字段/保留命令/重名/自编辑/空 modes；`renderSkillCatalog` 模式过滤、`<available_skills>`/`load_skill`、通用 `<skill_content>`；`buildTurnContext({skills,mode})` 注入与脑洞空目录。
+  - `story-tools.test.ts`：真实 AI SDK 请求体捕获工具面（脑洞仅 `load_skill`，框架/短篇/长篇/通用/只读均含 `load_skill`）、短篇目录只含元数据并在 `load_skill(gulong)` 后出现 `<skill_content>`（通用边界）、`save_entity`/`save_foreshadow`/`resolve_foreshadow`、`<story_entities>`/`<foreshadows>`/`<available_skills>` 注入、`get_story_context` 摘要、计划模式与未绑定拒绝。
+  - `knowledge-persistence.test.ts`：内存与 IndexedDB v7（`db.version===7`）实体/伏笔隔离、错 workId 不误删、`deleteWork` 级联且保留全局 Skills；**v6 `styleSkills`→v7 `skills` 迁移**（旧内置/自定义字段保留，内置补 [short,long]、自定义补四模式，createdAt 排序）；`slash-export.test.ts` 覆盖 `SessionMode`/`normalizeSkillModes`、`/` 菜单 `/<命令>` 与模式/停用/前缀/中文标题过滤、旧 `/skill` 识别、解析/模式校验/拒绝文案、显式 prompt 内联正文与请求、`resolveExportTitle` 标题回退与四格式导出、`applyMarkdownEdit` 工具条变换；`message-copy.test.ts` 覆盖显式 Skill 复制 `displayText`。
+  - `slash-export.test.ts`：见上条（第三轮已重写为 `/<命令>`、`resolveExportTitle`、Markdown 变换与四格式/DOCX/CRC 测试）。
   - `model-catalog.test.ts`：11 个快捷模板（含 OpenCode Console/Go 地址）与默认 DeepSeek；目录规范化/连接模型隔离/active 回退；默认与自定义旧设置迁移；每模型思考强度归一；空 Key 未配置判定（含本地模板例外）；内存与 IndexedDB 持久化；请求头优先级；`/models` 解析排序与测试连接、404 chat 回退、原生桥 HTTP 错误映射、401 不掩盖、网络/非 JSON 错误。
   - `reasoning-preferences.test.ts`：通用思考强度超集与标签；DeepSeek/通用网关档位映射、default 不发字段；真实 `streamText` 请求体；偏好归一化/范围与整数校验；内存与 IndexedDB 持久化；`maxSteps`/`maxRetries`/`autoCompact`+阈值实际作用于 agent；`retryAttempts` 透传。
   - `usage.test.ts`：多步 usage 聚合（缓存/推理 token、耗时、TPS、上下文）；流式真实 usage 写入 metadata 并请求 `include_usage`；会话汇总、字符估算兜底、压缩提示/失败消息排除、格式化。
@@ -472,8 +455,9 @@ interface TurnUsageTelemetry {
   - Android 真机（Lenovo L71091，Android 12，targetSdk 35，360×800 CSS）：通过 `adb` 安装 debug APK、`adb forward` 到 WebView CDP、`adb reverse` 到 PC mock；验证了作品/写章/作品面板、`/compact`、AbortSignal 垫片、503 首包前自动重试与手动重试；edge-to-edge 下 `host.getInsets` 返回 top=36/bottom=40，`--safe-*` 生效、状态栏/导航栏图标深色可见、侧栏/设置弹层均在安全区内；真实 LatinIME 键盘弹起时 host 报告 keyboard=303 CSS px、窗口 innerHeight 仍为 800、composer、紧凑用量条与设置弹层都位于键盘上方；模型设置测试连接经原生桥成功（42ms/3 模型），保存 `mock-writer` 后刷新/冷启动保持；本轮设置两 Tab、参数单列、模型思考强度保存并实际请求 `effort=high`、用量条 `8 轮 8 步 · 2k tok · 上下文 1%`、未配置提醒（166×27px）快捷跳设置与草稿保留、空草稿 composer 恢复 56px 单行均验证；早先 360×724 视口下欢迎页 2×2 与输入区常驻也通过。返回键真机实测：模式下拉/侧栏/作品面板/设置分别只收当前层；设置内重试下拉先于弹层关闭（两次返回：下拉→设置）；LatinIME keyboard=303 时返回先收键盘（→0）且应用保持前台；主页面第一次返回 Toast「再按一次返回退出」，等 2 秒后再按仍只提示，随后立即第二次返回进入系统桌面（`finishAndRemoveTask`，`topResumedActivity=com.zui.launcher`）。
   - 本轮消息复制 / 提示词契约：Electron 真窗口悬停显隐与真实鼠标点击均验证；点击助手「复制」后系统剪贴板与最终回复逐字一致、点击用户「复制」得到原文，按钮显示「已复制」；Android 真机（解锁并前台）点按用户复制后聚焦输入框 `KEYCODE_PASTE` 得到原文，点按助手复制后粘贴只得到最终回复文本（不含推理/工具/状态）；手机按钮 58×32 常驻。单元测试捕获真实 AI SDK 请求体，确认 system 优先级与输出契约、动态块顺序（`<workspace_context>` → 可选 `<work_requirements>` → `<current_task>` → 作者原文）、作品要求/文风截断、压缩摘要四节账本与写章标题剥离。**这些提示词/上下文改动的真实模型质量收益尚未验证**（无真实凭据）。
   - 本轮 DSH 式长任务：Electron 真窗 `/goal` 后 mock 日志 `goalRound=true` 且模型 `update_goal(complete)`，任务条「目标 · 已完成 1/256 轮」、会话标题为「目标：连续写完《雨夜行》第一卷并更新连续性笔记」；`/goal` 状态、`/goal clear` 生效；`/plan <任务>` 日志 `plan=true` 并显示计划审阅卡（继续规划带反馈会再次提交计划，批准并执行后卡与任务条消失、approval 轮日志 `plan=false`），`/plan`、`/plan off` 只切模式不发模型请求；`todo_write` 后任务清单条显示；选择 `sample-attachment.md` 后发送，用户气泡 chip 126 字、首轮请求体带 `<attachments>`。Android 真机（Lenovo L71091，解锁并前台）一致验证 goal 自动完成、plan 审阅卡 336×304 CSS px 无横向溢出、todo 清单 336×116、系统 DocumentsUI 实际选择「下载」中的 `sample-attachment.md` 并发送，mock 请求日志 `attach=true`。子智能体仍只有假模型自动化覆盖。
-  - 本轮故事知识与文风 Skills：Electron 真窗 `BIBLE_TEST` 后 4 张设定卡（人物/地点/物品/势力）+ 1 条待回收伏笔落库，下一轮日志 `entities=true foreshadows=true styleCatalog=true`；书籍面板筛选/展开、`RESOLVE_TEST` 经 `list_foreshadows`→`resolve_foreshadow` 回收与已回收筛选均验证。设置「文风 Skills」展示 6 个预设与导入的 2 个自定义 Skill；`STYLE_TEST` 首请求 `styleCatalog=true loadedSkill=false`，调用 `load_style_skill(gulong)` 后第二请求 `loadedSkill=true`。Android 真机真实点按书籍 Tab/人物 chip/实体卡展开、无横向溢出；系统 DocumentsUI 真实选择 `style-import.md` 导入 2 个自定义 Skill，新三 Tab 等宽无溢出；旧数据升级后保留。最终 APK SHA256 `75dd1e343281261c8ae2476347cc5e485c0b5fbeada23f84e417a1deae9067ce`。
-  - 交互修复第二轮：Electron 输入 `/` 弹出 16 项（8 命令 + 8 启用 Skill），ArrowDown/Enter 与点击「古龙风」填入 `/skill gulong `，补请求发送后 mock 1 个工具步骤并回按需加载结果；字段 `?` 点击不抢输入焦点，弹层可关闭；文档/实体/文风指引 Markdown 预览与切原文验证；导出下拉四项 Blob 捕获验证名称与控制字节，docx 另经 python-docx 打开。Android 真机：竖屏锁定（强制 `user_rotation=1` 仍 `360×800 / ROTATION_0`）；`/` 面板 336×250、真实点按 skill 并发送成功；`?` 说明浮层真实点按落在视口内、点外部关闭；实体 Markdown 预览与原文切换；文档 Tab 重排为顶部文档条 + 全宽编辑/预览（预览 336px）；导出菜单真实点按四格式，系统 Downloads 实际落盘 `雨夜行.docx`(4941B，python-docx 读取 19 段、标题加粗)、`.txt`(926B)、`.md`(894B)、`.json`(1199B)，逐个原生 alert 路径后清理。最终 APK `output/novel-harness-v0.1.0-20261217-2203.apk`，SHA256 `6316bce82197051552a94ae0833d5a112e0074a9549b8605bf3f9ce9c91270db`。
+  - 历史第二轮记录：`BIBLE_TEST` 4 设定卡+1 伏笔与 `RESOLVE_TEST` 回收；当时设置页「文风 Skills」展示 6 预设+2 自定义与 `STYLE_TEST` 首轮 `styleCatalog=true loadedSkill=false` 验证；第三轮已改为通用 Skills、`skillsCatalog`/`load_skill` 与可编辑/模式多选。
+  - 历史第二轮记录（已由第三轮取代）：Electron `/` 曾为 16 项与 `/skill gulong ` 写法；字段 `?`/Markdown 预览/导出四格式/Android 竖屏与手机文档布局保留。当前 `/` 为 `/<命令>` 与模式过滤，见下方第三轮记录。
+  - 第三轮（2026-12-17，Electron + Android L71091）：v6→v7 自动迁移保留 8 Skill（内置 [短篇,长篇]、旧自定义四模式）；Skills 设置/轻量 Md 编辑器（新建 idea-jam 仅脑洞、工具条标题 `##` 实时 h2、保留 `/goal` 系统命令就地报错、frontmatter 导入 outline-check 单条 [框架,长篇]、编辑追加模式、删除测试项）；Electron `/` 8 命令+10 Skill 全部 `/xxx`，显式 `/gulong` 直接内联正文（mock `loadedSkill=true`，无额外工具步），气泡/复制简洁；切脑洞隐藏内置、`/gulong` 回执保留草稿、`/idea-jam` 可加载，恢复通用。Android 真机 `/` 8 命令+9 Skill、真实点按 `/gulong` 与框架模式 `/outline-check` 直接加载；DocumentsUI 真导入 frontmatter Skill、编辑器单列无溢出、编辑保存后删测试项；导出文件名与内容用文章标题（Electron 长夜行.txt；Android 雨夜行.txt 首行《雨夜行》），测试文件已删。最终 APK `output/novel-harness-v0.1.0-20261217-2256.apk` SHA256 `42dba050a9e80b59f6f4a593a769ed5c3365a69ce571882646b2905c03d897f4`。
 - **限制**：全部模型证据来自本地 mock OpenAI 兼容服务；没有用真实 DeepSeek/OpenAI 等厂商端点验证（无可用凭据），因此真实网关兼容性、真实上下文窗口/缓存命中与输出质量仍未验证。Electron 二进制在本机网络下载失败，当前开发环境使用手动复制的 Electron 45 二进制，不在 git 中。
 - 会话亲和是真实出站请求协议测试（注入 fetch 的 AI SDK `streamText`/`generateText` 捕获 headers/body），不是真实平台账号的缓存命中实测；OpenCode/OpenRouter/xAI/OpenAI 的线上账户需要作者填 Key 后观察底部命中率是否上升。真实网关若拒绝 `prompt_cache_key`（仅官方 OpenAI 域名发送）或需要额外供应商头，可用自定义请求头覆盖。
 
@@ -481,8 +465,8 @@ interface TurnUsageTelemetry {
 
 - 真实模型 smoke（需要安全注入网关凭据，不写仓库）；跨会话/按天用量图表与成本看板（当前仅当前会话底部用量条 + 消息 metadata）；不支持 `stream_options.include_usage` 的网关兼容性探测；
 - DSH 式长任务简化/未做：goal 无 evaluator/token 预算，失败/中断置 paused；plan 无多会话 artifact 侧栏与独立沙箱（主写工具硬拒绝、计划存 session.planReview）；todo 无过期提醒；subagent 同步、单层、只读、共用模型（无后台子会话/完成通知/跨会话消息，子智能体用量不入底部条）；附件仅文本类（最多 5 个、单文件 4MB/100 万字，无 PDF/DOCX/图片 OCR，不能单独删除已发送附件）；
-- 故事知识与文风 Skills 简化/未做：设定卡为自由 Markdown 详情而非旧项目结构化字段/实体关系图/时间线；伏笔仅记录埋设/回收章与说明，无自动抽取/自动结算；文风 Skill 仅设置页列表/启停/预览/导入（无在线编辑器；用户显式调用用客户端 `/skill <名> [请求]` 转换提示模型加载，无 DSH `/name` 语法、无实时目录热更新、无按 Skill 独立模型）；预设文风效果与模型是否会恰当选择/加载未用真实模型验证；书籍页实体/伏笔只读（无手工增删改/搜索/分页）；旧 `style-sample*` CSS 规则暂未清理；
-- 本轮交互/导出简化/未做：DOCX 只是最小 OOXML（粗体标题/段落/列表，无图片/页眉页脚/复杂 Word 样式），未用 Microsoft Word/LibreOffice 实测（仅 python-docx 解析）；Electron 端导出由浏览器下载触发系统保存对话框，自动化只验证 Blob 生成未操作原生对话框；Android 竖屏锁定适用于所有屏幕尺寸；`/skill` 用户气泡显示带加载指令的明确文本；说明浮层只覆盖主要解释段落，预设描述/空状态/占位符仍直接显示；
+- 故事知识与通用 Skills 简化/未做：设定卡为自由 Markdown 详情（无结构化字段/关系图/时间线）；伏笔仅埋设/回收章与说明（无自动抽取/结算）；书籍页设定/伏笔只读；Skills 为全局（无按作品覆盖/外部目录 watcher/版本管理/按 Skill 独立模型）；`modes` 多选控制适用模式，通用会话全部启用可用；显式 `/<命令>` 一次内联一个 Skill 正文（≤16k，无参数语法/一次多个）；frontmatter 仅简单 key:value；预设可编辑不可删、无恢复默认；轻量 Md 编辑器仅工具条+实时预览（无图片上传/富文本/协同）；真实模型下 Skill 触发准确性/流程收益未测；旧 `style-sample*` CSS 规则暂未清理；
+- 交互/导出简化/未做：DOCX 只是最小 OOXML（粗体标题/段落/列表，无图片/页眉页脚/复杂 Word 样式），未用 Word/LibreOffice 实测（仅 python-docx 解析）；Electron 导出走浏览器下载/系统保存对话框，自动化只验证 Blob/下载文件名未操作原生对话框；Android 竖屏锁定对所有屏幕尺寸生效；InfoTip 只覆盖主要解释段落，预设描述/空状态/占位符仍直接显示；导出标题只取作品/文档标题（无独立文章标题编辑 UI）；
 - 作品重命名/删除 UI（仓储已支持 `updateWork`/`deleteWork`）、作品导入/合并；
 - zip 导出（当前书籍导出整本 txt/md/docx/json，无单篇导出）、云同步、多设备冲突解决；
 - 向量检索、自动摘要后台任务、风格/一致性自动审校（仍按产品边界不做强制质量闸）；真实模型下的提示词/上下文质量收益 A/B 尚未验证（当前无真实凭据）；

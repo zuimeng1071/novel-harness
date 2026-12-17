@@ -34,7 +34,7 @@ import {
 import { resolvePlatformFetch } from '../platform/fetch.js';
 import { EnumSelect } from './Select.js';
 import { SettingsParameters } from './SettingsParameters.js';
-import { StyleSkillsSettings } from './StyleSkillsSettings.js';
+import { SkillsSettings } from './SkillsSettings.js';
 import { InfoTip } from './InfoTip.js';
 import { BACK_PRIORITY_SETTINGS, useBackLayer } from './back-navigation.js';
 import {
@@ -63,13 +63,13 @@ interface SettingsDialogProps {
 
 type TestState = { status: 'idle' | 'running' | 'success' | 'error'; message: string };
 type ModelField = 'name' | 'baseUrl' | 'apiKey' | 'headersJson';
-type SettingsTab = 'models' | 'parameters' | 'style';
+type SettingsTab = 'models' | 'parameters' | 'skills';
 
 const IDLE_TEST: TestState = { status: 'idle', message: '' };
 const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'models', label: '模型与连接' },
   { id: 'parameters', label: '参数' },
-  { id: 'style', label: '文风 Skills' },
+  { id: 'skills', label: 'Skills' },
 ];
 
 function messageOf(error: unknown): string {
@@ -845,7 +845,7 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
             <div className="modal__eyebrow">HARNESS SETTINGS</div>
             <h2 id="settings-title" className="settings-dialog__title-row">
               设置
-              <InfoTip label="设置说明">模型连接、思考强度、对话参数与文风 Skills。所有配置保存在本机 IndexedDB；左下角模型入口也可打开本面板。</InfoTip>
+              <InfoTip label="设置说明">模型连接、思考强度、对话参数与全局 Skills（不止文风；按模式适用、可用 /命令 显式调用或由模型按需加载）。所有配置保存在本机 IndexedDB；左下角模型入口也可打开本面板。</InfoTip>
             </h2>
           </div>
           <button type="button" className="icon-button icon-button--light" aria-label="关闭设置" onClick={onClose}>
@@ -941,11 +941,11 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
         ) : (
           <div
             className="settings-style-scroll"
-            id="settings-panel-style"
+            id="settings-panel-skills"
             role="tabpanel"
-            aria-labelledby="settings-tab-style"
+            aria-labelledby="settings-tab-skills"
           >
-            <StyleSkillsSettings repo={repo} />
+            <SkillsSettings repo={repo} />
           </div>
         )}
 

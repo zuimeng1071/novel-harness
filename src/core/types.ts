@@ -1,8 +1,10 @@
 import type { UIMessage } from 'ai';
 import type { ReasoningEffort } from './reasoning.js';
+import type { SessionMode } from './session-mode.js';
 
-/** 四种创作技能。会话初始为 null（通用），选了模式后只影响系统提示，不锁工具。 */
-export type SessionMode = 'idea' | 'framework' | 'short' | 'long';
+/** 四种创作模式枚举（唯一真相源在 session-mode.ts）。会话初始为 null（通用）。 */
+export { SessionMode } from './session-mode.js';
+export { SESSION_MODES, SESSION_MODE_LABELS, SESSION_MODE_VALUES } from './session-mode.js';
 
 export interface Session {
   id: string;
@@ -112,24 +114,31 @@ export interface Foreshadow {
 }
 
 /**
- * 全局文风 Skill：一种文风一个技能（参考 DSH skill 机制）。
- * 每轮只自动注入启用的目录（name + title + description）；模型按需调用 load_style_skill 加载完整 content。
+ * 全局 Skill（不止文风，参考 DSH skill 机制）：
+ * name 既是唯一命令（输入框 /name 显式调用），也是模型 load_skill(name) 的精确标识；
+ * modes 多选适用创作模式（SessionMode 枚举；通用会话 null 可使用全部启用 Skill）。
+ * 每轮只自动注入当前模式适用的启用目录（name + title + description），正文在显式调用或 load_skill 后才进入上下文。
  */
-export interface StyleSkill {
+export interface Skill {
   id: string;
-  /** DSH 风格 kebab-case skill 名称，模型加载时使用的精确标识。 */
+  /** DSH 风格 kebab-case 命令/名称，例如 gulong、de-ai；输入 /name 或 load_skill(name) 使用。 */
   name: string;
-  /** 展示名，例如「末日」「古龙风」。 */
+  /** 展示名，例如「古龙风」「去 AI 味」。 */
   title: string;
   /** 目录里的适用说明（只写什么时候用，不泄露完整指引）。 */
   description: string;
-  /** 完整文风指引，模型显式加载后才进入上下文。 */
+  /** 完整 Markdown 指引，模型显式加载后才进入上下文。 */
   content: string;
   enabled: boolean;
   builtin: boolean;
+  /** 多选适用模式；非空，顺序按 SESSION_MODES。 */
+  modes: SessionMode[];
   createdAt: number;
   updatedAt: number;
 }
+
+/** 兼容别名：旧版仅文风的 calling code 可继续使用。 */
+export type StyleSkill = Skill;
 
 export interface HarnessMessageMetadata {
   status?: 'done' | 'interrupted' | 'error';
@@ -147,6 +156,10 @@ export interface HarnessMessageMetadata {
   attachments?: AttachmentRef[];
   /** 作者批准计划后发出的执行指令。 */
   planApproval?: boolean;
+  /** 用户斜杠显式加载 Skill 时，气泡/复制/标题显示的简洁文本（如 `/gulong 写一段…`）。 */
+  displayText?: string;
+  /** 用户斜杠显式加载的 Skill name（仅作 UI/日志标记，正文已内联进该 user 消息）。 */
+  invokedSkill?: string;
   /** 本轮实际模型调用的用量/步数/耗时（由 AI SDK 报告；失败未落库则没有）。 */
   usage?: TurnUsageTelemetry;
 }
@@ -199,6 +212,3 @@ export const DEFAULT_MODEL_SETTINGS: ModelSettings = {
   model: 'deepseek-chat',
   headersJson: '',
 };
-
-/** 空会话时展示的模式列表。 */
-export const SESSION_MODE_VALUES: readonly SessionMode[] = ['idea', 'framework', 'short', 'long'];

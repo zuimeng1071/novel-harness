@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { runAgentTurn } from '../src/core/agent.js';
 import { createKnowledgeTools } from '../src/core/knowledge-tools.js';
 import { createMemoryRepository } from '../src/store/memory.js';
-import type { Foreshadow, ModelSettings, StyleSkill, WorkEntity } from '../src/core/types.js';
+import { SessionMode } from '../src/core/session-mode.js';
+import type { Foreshadow, ModelSettings, Skill, WorkEntity } from '../src/core/types.js';
 
 const encoder = new TextEncoder();
 const settings: ModelSettings = {
@@ -95,7 +96,7 @@ const KNOWLEDGE_TOOL_NAMES = [
   'list_foreshadows',
   'save_foreshadow',
   'resolve_foreshadow',
-  'load_style_skill',
+  'load_skill',
 ];
 
 function knowledgeToolNamesOf(body: Record<string, unknown>): string[] {
@@ -132,7 +133,7 @@ function hook(overrides: Partial<Foreshadow> = {}): Foreshadow {
   };
 }
 
-function styleSkill(overrides: Partial<StyleSkill> = {}): StyleSkill {
+function styleSkill(overrides: Partial<Skill> = {}): Skill {
   return {
     id: 'style-gulong',
     name: 'gulong',
@@ -141,6 +142,7 @@ function styleSkill(overrides: Partial<StyleSkill> = {}): StyleSkill {
     content: '# 文风 Skill：古龙风\n## 原创示例\n夜。长街。雨还没落。',
     enabled: true,
     builtin: false,
+    modes: [SessionMode.Short, SessionMode.Long],
     createdAt: 100,
     updatedAt: 100,
     ...overrides,
@@ -155,11 +157,12 @@ describe('knowledge tool surface by mode', () => {
     const keysOf = (mode: Parameters<typeof createKnowledgeTools>[0]['mode'], readOnly = false) =>
       Object.keys(createKnowledgeTools({ repo, sessionId: session.id, binding, mode, readOnly })).sort();
 
-    expect(keysOf('idea')).toEqual([]);
+    expect(keysOf('idea')).toEqual(['load_skill']);
     expect(keysOf('framework')).toEqual([
       'get_entity',
       'list_entities',
       'list_foreshadows',
+      'load_skill',
       'save_entity',
       'save_foreshadow',
     ]);
@@ -167,7 +170,7 @@ describe('knowledge tool surface by mode', () => {
       'get_entity',
       'list_entities',
       'list_foreshadows',
-      'load_style_skill',
+      'load_skill',
       'resolve_foreshadow',
       'save_foreshadow',
     ]);
@@ -175,14 +178,14 @@ describe('knowledge tool surface by mode', () => {
       'get_entity',
       'list_entities',
       'list_foreshadows',
-      'load_style_skill',
+      'load_skill',
       'resolve_foreshadow',
       'save_entity',
       'save_foreshadow',
     ];
     expect(keysOf('long')).toEqual(full);
     expect(keysOf(null)).toEqual(full);
-    expect(keysOf('long', true)).toEqual(['get_entity', 'list_entities', 'list_foreshadows', 'load_style_skill']);
+    expect(keysOf('long', true)).toEqual(['get_entity', 'list_entities', 'list_foreshadows', 'load_skill']);
   });
 });
 
@@ -240,7 +243,7 @@ describe('knowledge tools inside real agent turns', () => {
       'get_entity',
       'list_entities',
       'list_foreshadows',
-      'load_style_skill',
+      'load_skill',
       'resolve_foreshadow',
       'save_entity',
       'save_foreshadow',
@@ -384,8 +387,8 @@ describe('knowledge tools inside real agent turns', () => {
     });
     await repo.putEntity(entity({ workId: work.id }));
     await repo.putForeshadow(hook({ workId: work.id }));
-    await repo.putStyleSkill(styleSkill());
-    await repo.putStyleSkill(
+    await repo.putSkill(styleSkill());
+    await repo.putSkill(
       styleSkill({
         id: 'style-apocalypse',
         name: 'apocalypse',
@@ -405,11 +408,11 @@ describe('knowledge tools inside real agent turns', () => {
       settings,
       fetchImpl: ideaTurn.fetchImpl,
     });
-    expect(knowledgeToolNamesOf(ideaTurn.bodies[0]!)).toEqual([]);
+    expect(knowledgeToolNamesOf(ideaTurn.bodies[0]!)).toEqual(['load_skill']);
     const ideaContext = userContentOf(ideaTurn.bodies[0]!);
     expect(ideaContext).not.toContain('<story_entities>');
     expect(ideaContext).not.toContain('<foreshadows>');
-    expect(ideaContext).not.toContain('<available_style_skills>');
+    expect(ideaContext).not.toContain('<available_skills>');
 
     // 框架：可写设定与伏笔、可读文风库但无回收工具、无 style 工具/上下文。
     const frameworkSession = await repo.createSession({ mode: 'framework', workspaceId: work.id });
@@ -425,18 +428,19 @@ describe('knowledge tools inside real agent turns', () => {
       'get_entity',
       'list_entities',
       'list_foreshadows',
+      'load_skill',
       'save_entity',
       'save_foreshadow',
     ]);
     const frameworkContext = userContentOf(frameworkTurn.bodies[0]!);
     expect(frameworkContext).toContain('<story_entities>');
     expect(frameworkContext).toContain('<foreshadows>');
-    expect(frameworkContext).not.toContain('<available_style_skills>');
+    expect(frameworkContext).not.toContain('<available_skills>');
 
-    // 短篇：设定只读、可写/回收伏笔、附启用文风目录；模型按需调用 load_style_skill 加载正文。
+    // 短篇：设定只读、可写/回收伏笔、附启用文风目录；模型按需调用 load_skill 加载正文。
     const shortSession = await repo.createSession({ mode: 'short', workspaceId: work.id });
     const shortTurn = scriptedFetch([
-      toolCallStream('load_style_skill', { name: 'gulong' }),
+      toolCallStream('load_skill', { name: 'gulong' }),
       textStream('写一段雨夜独白。'),
     ]);
     const result = await runAgentTurn({
@@ -452,14 +456,14 @@ describe('knowledge tools inside real agent turns', () => {
       'get_entity',
       'list_entities',
       'list_foreshadows',
-      'load_style_skill',
+      'load_skill',
       'resolve_foreshadow',
       'save_foreshadow',
     ]);
     const shortContext = userContentOf(shortTurn.bodies[0]!);
-    expect(shortContext).toContain('<available_style_skills>');
+    expect(shortContext).toContain('<available_skills>');
     expect(shortContext).toContain('- gulong — 古龙风：冷冽短句、留白与机锋对白。');
-    expect(shortContext).toContain('load_style_skill');
+    expect(shortContext).toContain('load_skill');
     expect(shortContext).not.toContain('夜。长街。雨还没落。');
     expect(shortContext).not.toContain('apocalypse');
     expect(shortContext).toContain('<story_entities>');
@@ -468,7 +472,7 @@ describe('knowledge tools inside real agent turns', () => {
     expect(toolResultRequest).toContain('skill_content');
     expect(toolResultRequest).toContain('# 文风 Skill：古龙风');
     expect(toolResultRequest).toContain('夜。长街。雨还没落。');
-    expect(toolResultRequest).toContain('不要照抄其中的示例原句或情节');
+    expect(toolResultRequest).toContain('以上是 Skill 指引');
   });
 
   it('includes structured entities and foreshadow digest in get_story_context', async () => {

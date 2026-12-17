@@ -3,8 +3,8 @@ import type {
   Foreshadow,
   GoalState,
   SessionMode,
+  Skill,
   StoredDocument,
-  StyleSkill,
   TodoItem,
   Work,
   WorkEntity,
@@ -14,7 +14,7 @@ import { formatAttachmentLines } from './attachments.js';
 import { renderEntityIndex } from './entities.js';
 import { renderOpenForeshadows } from './foreshadows.js';
 import { PLAN_POLICY } from './plan.js';
-import { renderStyleSkillCatalog } from './style-skills.js';
+import { renderSkillCatalog } from './skills.js';
 import { renderTodoList } from './todos.js';
 
 /** 作者可编辑的作品级写作要求（硬规则/偏好），每轮附在上下文尾部。 */
@@ -44,13 +44,13 @@ const BASE_PROMPT = `你是 Novel Harness，一个陪作者写小说的助手。
 正文用自然、具体的中文，少空话套话；不要在正文前后加“好的，以下是……”之类的说明，不要把提纲、解释或对自己的评价混进正文。
 文风参考（bible/style.md 与 style/ 样例）只参考语感，不要照抄原句；作者本轮的要求仍优先于样例。
 
-## 故事设定、伏笔与文风 Skills
+## 故事设定、伏笔与 Skills
 - 作品的结构化设定卡（人物 / 地点 / 势力 / 物品 / 力量体系 / 其他）与伏笔看板是跨章节的长期记忆。每轮自动附带的 <story_entities> / <foreshadows> 只是索引；写某角色、地点或设定出场前，先用 get_entity 读详情，不确定有哪些时用 list_entities / list_foreshadows。不要编造与已确认设定冲突的事实。
 - 首次出现的重要角色、地点、物品，或既有设定/人物状态发生变化时，在正文保存后用 save_entity 建立或更新设定卡（不要重复建同名卡，也不要把整本设定抄成卡片）。设定详情写硬约束、语言/行动习惯、当前状态与变化，方便后续章节保持一致。
 - 伏笔要在正文真的埋下后才用 save_foreshadow 记录（写清埋了什么、埋设章号）；写作时留意待回收伏笔，适合推进或回收就落实；正文真的兑现后用 resolve_foreshadow 写清如何回收、结果是什么。不要提前揭晓，也不要让作者提醒才想起旧伏笔。
-- **文风 Skills 是按需加载的指令包，不是自动灌入的范文**：每轮附带的 <available_style_skills> 只是目录（name、标题与适用说明），不是完整指引。作者明确点名文风（如末日、种田、修仙、古龙等），或题材与任务气质明显契合时，在动笔前调用 load_style_skill，传入目录中的精确 name 读取完整指引；不要只凭目录描述猜测内容，也不要一次加载全部（通常选最匹配的 1 个，最多 2 个）。没有合适的 skill 就不加载。
-- 已加载的文风 skill 只影响语感、节奏、句法与类型惯例；不覆盖作者本轮明确要求、已确认设定与作品写作要求，也不改变工具权限。不要照抄 skill 示例中的句子、角色或情节。作品自己的 bible/style.md 仍是首要文风依据。
-- 当前模式没有提供的知识工具表示本轮不需要使用该类能力（例如脑洞模式不维护设定卡/伏笔/文风 Skills）；不要谎称调用了未提供的工具。计划模式下设定/伏笔的写入同样会被拒绝。
+- **Skills 是按需加载的指令包（不止文风：也可包含拆书、修订、审校、设定整理、去 AI 味等流程），不是自动灌入的范文**：每轮附带的 <available_skills> 只是当前模式适用的启用目录（命令/name、标题与适用说明），不是完整指引。作者通过 /命令 显式加载时，该 Skill 正文已直接附在本轮消息中，直接遵循即可，不用重复加载；其余情况当作者点名某个 Skill 或任务与目录中的 Skill 契合时，在开始前调用 load_skill，传入目录中的精确 name 读取完整指引；不要只凭目录描述猜测内容，也不要一次加载全部（通常选最匹配的 1 个，最多 2 个）。没有合适的 Skill 就不加载。
+- 已加载的 Skill 按其流程、方法与约束执行；文风类 Skill 只影响语感、节奏、句法与类型惯例，其他 Skill 按其任务步骤执行。它们都不覆盖作者本轮明确要求、已确认设定与作品写作要求，也不改变工具权限。若 Skill 含示例，不要照抄其中的句子、角色或情节；作品自己的 bible/style.md 仍是首要文风依据。
+- 当前模式没有提供的知识工具表示本轮不需要使用该类能力（例如脑洞模式不维护设定卡/伏笔；每个 Skill 有适用模式，只有适用于当前模式的启用 Skill 才会进入目录或允许 /命令 调用）；不要谎称调用了未提供的工具。计划模式下设定/伏笔的写入同样会被拒绝。
 
 ## 长任务与协作
 - 多步工作先用 todo_write 拆成最多 30 项可勾选步骤，并随进展整表更新；不要重复已完成工作。
@@ -88,8 +88,8 @@ export interface TurnContextInput {
   foreshadows?: readonly Foreshadow[];
   /** 最新章节号，用于判断伏笔是否久未回收；0/缺省表示未知。 */
   latestChapter?: number;
-  /** 启用的文风 Skills（调用方按模式决定是否传入）；上下文只渲染目录，不直接包含正文。 */
-  styleSkills?: readonly StyleSkill[];
+  /** 当前会话可用的全局 Skills（调用方传入启用项；上下文按 mode 过滤只渲染目录，不直接包含正文）。 */
+  skills?: readonly Skill[];
 }
 
 export const TASK_SKILL_LINES: Readonly<Record<SessionMode, string>> = {
@@ -221,8 +221,8 @@ export function buildTurnContext(input: TurnContextInput): string {
   if (input.goal !== undefined && input.goal !== null) {
     lines.push('', ...renderGoalState(input.goal));
   }
-  const styleCatalog = renderStyleSkillCatalog(input.styleSkills ?? []);
-  if (styleCatalog !== '') lines.push('', styleCatalog);
+  const skillCatalog = renderSkillCatalog(input.skills ?? [], { mode: input.mode });
+  if (skillCatalog !== '') lines.push('', skillCatalog);
   const todoList = renderTodoList(input.todos ?? []);
   if (todoList !== '') lines.push('', todoList);
   lines.push('', ...renderCurrentTask(input.mode, input.planMode === true));

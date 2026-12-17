@@ -1,15 +1,32 @@
 import type { HarnessRepository } from './repository.js';
-import type { StyleSkill } from './types.js';
+import {
+  normalizeSkillModes,
+  SessionMode,
+  SESSION_MODES,
+  skillAppliesToSessionMode,
+} from './session-mode.js';
+import type { Skill } from './types.js';
 
-export const STYLE_SKILL_NAME_MAX_CHARS = 40;
-export const STYLE_SKILL_TITLE_MAX_CHARS = 40;
-export const STYLE_SKILL_DESCRIPTION_MAX_CHARS = 180;
-export const STYLE_SKILL_CONTENT_MAX_CHARS = 16_000;
-export const STYLE_SAMPLE_CONTENT_MAX_CHARS = 12_000;
-export const STYLE_SKILL_IMPORT_MAX = 50;
-export const STYLE_SKILL_CONTEXT_DESCRIPTION_MAX_CHARS = 160;
+export const SKILL_NAME_MAX_CHARS = 40;
+export const SKILL_TITLE_MAX_CHARS = 40;
+export const SKILL_DESCRIPTION_MAX_CHARS = 180;
+export const SKILL_CONTENT_MAX_CHARS = 16_000;
+export const SKILL_SAMPLE_CONTENT_MAX_CHARS = 12_000;
+export const SKILL_IMPORT_MAX = 50;
+export const SKILL_CONTEXT_DESCRIPTION_MAX_CHARS = 160;
 
-export const BUILTIN_STYLE_CREATED_BASE = 1_700_000_000_000;
+export const BUILTIN_SKILL_CREATED_BASE = 1_700_000_000_000;
+
+/** 系统斜杠命令占用，Skill 命令不得同名（输入 /goal、/plan、/compact 走系统命令）。 */
+export const RESERVED_SKILL_COMMANDS: readonly string[] = ['goal', 'plan', 'compact', 'skill'];
+export const SKILL_COMMAND_PATTERN = /^[a-z][a-z0-9-]*$/;
+
+/** 预设文风 Skill 的默认适用模式（保留早期“脑洞/框架不自动注入文风”的行为，编辑器可改）。 */
+export const DEFAULT_STYLE_SKILL_MODES: readonly SessionMode[] = [SessionMode.Short, SessionMode.Long];
+
+export function isReservedSkillCommand(name: string): boolean {
+  return RESERVED_SKILL_COMMANDS.includes(name.trim().toLowerCase());
+}
 
 interface BuiltinSeed {
   name: string;
@@ -169,8 +186,11 @@ const BUILTIN_SEEDS: readonly BuiltinSeed[] = [
   },
 ];
 
-/** 预设文风 Skills：默认启用；设置页可启停，删除只允许自定义 skill。 */
-export const BUILTIN_STYLE_SKILLS: readonly StyleSkill[] = BUILTIN_SEEDS.map((seed, index) => ({
+/**
+ * 预设通用 Skills（现内置 6 个文风预设）：默认启用、适用于短篇/长篇；
+ * 可在设置的轻量 Markdown 编辑器里改正文/模式/说明，删除只允许自定义 Skill。
+ */
+export const BUILTIN_SKILLS: readonly Skill[] = BUILTIN_SEEDS.map((seed, index) => ({
   id: `builtin-${seed.name}`,
   name: seed.name,
   title: seed.title,
@@ -178,21 +198,31 @@ export const BUILTIN_STYLE_SKILLS: readonly StyleSkill[] = BUILTIN_SEEDS.map((se
   content: seed.content,
   enabled: true,
   builtin: true,
-  createdAt: BUILTIN_STYLE_CREATED_BASE + index,
-  updatedAt: BUILTIN_STYLE_CREATED_BASE + index,
+  modes: [...DEFAULT_STYLE_SKILL_MODES],
+  createdAt: BUILTIN_SKILL_CREATED_BASE + index,
+  updatedAt: BUILTIN_SKILL_CREATED_BASE + index,
 }));
 
-export interface StyleSkillDraft {
+export const BUILTIN_STYLE_SKILLS = BUILTIN_SKILLS;
+
+export interface SkillDraft {
   name: string;
   title: string;
   description: string;
   content: string;
   enabled: boolean;
+  modes: SessionMode[];
 }
 
-export type StyleSkillImportResult =
-  | { ok: true; skills: StyleSkillDraft[]; skipped: number }
+export type SkillImportResult =
+  | { ok: true; skills: SkillDraft[]; skipped: number }
   | { ok: false; message: string };
+
+export type SkillField = 'name' | 'title' | 'description' | 'content' | 'modes';
+
+export type SkillValidationResult =
+  | { ok: true; value: SkillDraft }
+  | { ok: false; field: SkillField; message: string };
 
 function chars(text: string): string[] {
   return Array.from(text);
@@ -217,55 +247,99 @@ function shortHash(text: string): string {
 }
 
 /** 把任意名称/标题规范为 DSH 风格 kebab-case；纯中文标题会退化为空串。 */
-export function slugifyStyleSkillName(raw: string): string {
+export function slugifySkillName(raw: string): string {
   let slug = raw
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
   if (slug === '') return '';
-  if (!/^[a-z]/.test(slug)) slug = `style-${slug}`;
-  slug = slug.slice(0, STYLE_SKILL_NAME_MAX_CHARS).replace(/-+$/g, '');
+  if (!/^[a-z]/.test(slug)) slug = `skill-${slug}`;
+  slug = slug.slice(0, SKILL_NAME_MAX_CHARS).replace(/-+$/g, '');
   return slug;
 }
 
+export const slugifyStyleSkillName = slugifySkillName;
+
 function uniqueSkillName(base: string, fallbackSeed: string, taken: Set<string>): string {
-  let root = slugifyStyleSkillName(base);
-  if (root === '') root = `style-${shortHash(fallbackSeed)}`;
+  let root = slugifySkillName(base);
+  if (root === '') root = `skill-${shortHash(fallbackSeed)}`;
   let candidate = root;
   let suffix = 2;
-  while (taken.has(candidate)) {
+  while (taken.has(candidate) || isReservedSkillCommand(candidate)) {
     const tail = `-${suffix}`;
-    candidate = `${root.slice(0, STYLE_SKILL_NAME_MAX_CHARS - tail.length).replace(/-+$/g, '')}${tail}`;
+    candidate = `${root.slice(0, SKILL_NAME_MAX_CHARS - tail.length).replace(/-+$/g, '')}${tail}`;
     suffix += 1;
   }
   taken.add(candidate);
   return candidate;
 }
 
-/** 将预设 skills 写入仓库：缺少则补建，已存在则同步定义（保留用户启停状态）。 */
-export async function seedBuiltinStyleSkills(repo: HarnessRepository): Promise<void> {
-  const existing = await repo.listStyleSkills();
-  const byId = new Map(existing.map((skill) => [skill.id, skill]));
-  for (const preset of BUILTIN_STYLE_SKILLS) {
-    const old = byId.get(preset.id);
-    const next: StyleSkill = {
-      ...preset,
-      enabled: old?.enabled ?? true,
-      createdAt: old?.createdAt ?? preset.createdAt,
-      updatedAt: old?.updatedAt ?? preset.updatedAt,
-    };
-    if (
-      old === undefined ||
-      old.name !== next.name ||
-      old.title !== next.title ||
-      old.description !== next.description ||
-      old.content !== next.content ||
-      old.builtin !== true
-    ) {
-      await repo.putStyleSkill(next);
-    }
+/** 把仓库里的旧 Skill 记录规范为当前结构：补齐 modes、清理非法模式；保留作者编辑内容。 */
+export function normalizeStoredSkill(raw: Skill): Skill {
+  return {
+    ...raw,
+    modes: normalizeSkillModes(raw.modes, raw.builtin ? DEFAULT_STYLE_SKILL_MODES : SESSION_MODES),
+  };
+}
+
+/** 将内置预设写入仓库：只补建缺失项，不覆盖作者在设置里改过的正文/标题/模式/启停。 */
+export async function seedBuiltinSkills(repo: HarnessRepository): Promise<void> {
+  const existing = await repo.listSkills();
+  const existingIds = new Set(existing.map((skill) => skill.id));
+  for (const preset of BUILTIN_SKILLS) {
+    if (!existingIds.has(preset.id)) await repo.putSkill({ ...preset, modes: [...preset.modes] });
   }
+}
+
+export const seedBuiltinStyleSkills = seedBuiltinSkills;
+
+/**
+ * 校验设置页轻量 Markdown 编辑器提交的 Skill。
+ * 自定义 Skill 命令必须是唯一的小写 kebab-case，且不能占用系统斜杠命令。
+ */
+export function validateSkillInput(
+  input: {
+    name: string;
+    title: string;
+    description: string;
+    content: string;
+    enabled: boolean;
+    modes: readonly string[];
+  },
+  context: { existing: readonly Skill[]; editingId?: string },
+): SkillValidationResult {
+  const name = input.name.trim().toLowerCase();
+  if (name === '') return { ok: false, field: 'name', message: '请填写命令（例如 gulong，输入时用 /gulong 调用）' };
+  if (name.length > SKILL_NAME_MAX_CHARS || !SKILL_COMMAND_PATTERN.test(name)) {
+    return {
+      ok: false,
+      field: 'name',
+      message: '命令只能使用小写字母、数字与连字符，以字母开头，最多 40 个字符',
+    };
+  }
+  if (isReservedSkillCommand(name)) {
+    return { ok: false, field: 'name', message: `/${name} 是系统命令，请换一个 Skill 命令` };
+  }
+  if (context.existing.some((skill) => skill.id !== context.editingId && skill.name === name)) {
+    return { ok: false, field: 'name', message: `命令 /${name} 已被其他 Skill 使用` };
+  }
+  const title = clipChars(cleanInline(input.title), SKILL_TITLE_MAX_CHARS);
+  if (title === '') return { ok: false, field: 'title', message: '请填写 Skill 标题' };
+  const rawDescription = cleanInline(input.description);
+  if (chars(rawDescription).length > SKILL_DESCRIPTION_MAX_CHARS) {
+    return { ok: false, field: 'description', message: `适用说明最多 ${SKILL_DESCRIPTION_MAX_CHARS} 字` };
+  }
+  const content = input.content.replace(/\r\n/g, '\n').trim();
+  if (content === '') return { ok: false, field: 'content', message: '请填写 Skill 正文（Markdown）' };
+  if (chars(content).length > SKILL_CONTENT_MAX_CHARS) {
+    return { ok: false, field: 'content', message: `Skill 正文最多 ${SKILL_CONTENT_MAX_CHARS} 字` };
+  }
+  const modes = normalizeSkillModes(input.modes, []);
+  if (modes.length === 0) return { ok: false, field: 'modes', message: '至少选择一个适用模式' };
+  const description =
+    rawDescription === '' ? clipChars(`作者自定义 Skill：${title}。`, SKILL_DESCRIPTION_MAX_CHARS) : rawDescription;
+  return { ok: true, value: { name, title, description, content, enabled: input.enabled, modes } };
 }
 
 function buildSampleSkillContent(title: string, tag: string, sample: string): string {
@@ -280,42 +354,58 @@ ${sample}`;
 }
 
 function normalizeSkillDefinition(
-  raw: { name?: unknown; title?: unknown; description?: unknown; content?: unknown; enabled?: unknown },
+  raw: {
+    name?: unknown;
+    title?: unknown;
+    description?: unknown;
+    content?: unknown;
+    enabled?: unknown;
+    modes?: unknown;
+  },
   taken: Set<string>,
-): StyleSkillDraft | null {
+  defaultModes: readonly SessionMode[],
+): SkillDraft | null {
   const content = typeof raw.content === 'string' ? raw.content.replace(/\r\n/g, '\n').trim() : '';
-  if (content === '' || chars(content).length > STYLE_SKILL_CONTENT_MAX_CHARS) return null;
-  const title = clipChars(cleanInline(typeof raw.title === 'string' ? raw.title : ''), STYLE_SKILL_TITLE_MAX_CHARS);
+  if (content === '' || chars(content).length > SKILL_CONTENT_MAX_CHARS) return null;
+  const title = clipChars(cleanInline(typeof raw.title === 'string' ? raw.title : ''), SKILL_TITLE_MAX_CHARS);
   const explicitName = typeof raw.name === 'string' ? raw.name.trim() : '';
   if (title === '' && explicitName === '') return null;
-  const finalTitle = title === '' ? explicitName.slice(0, STYLE_SKILL_TITLE_MAX_CHARS) : title;
+  const finalTitle = title === '' ? explicitName.slice(0, SKILL_TITLE_MAX_CHARS) : title;
   const description = clipChars(
-    cleanInline(typeof raw.description === 'string' ? raw.description : '') || '作者导入的自定义文风 Skill。',
-    STYLE_SKILL_DESCRIPTION_MAX_CHARS,
+    cleanInline(typeof raw.description === 'string' ? raw.description : '') || '作者导入的自定义 Skill。',
+    SKILL_DESCRIPTION_MAX_CHARS,
   );
   const name = uniqueSkillName(explicitName === '' ? finalTitle : explicitName, `${finalTitle}-${content}`, taken);
-  return { name, title: finalTitle, description, content, enabled: raw.enabled !== false };
+  const modes = normalizeSkillModes(raw.modes, defaultModes);
+  return { name, title: finalTitle, description, content, enabled: raw.enabled !== false, modes };
 }
 
 function legacySampleToSkill(
   raw: { name?: unknown; tag?: unknown; content?: unknown; enabled?: unknown },
   taken: Set<string>,
   fallbackTitle: string,
-): StyleSkillDraft | null {
+): SkillDraft | null {
   const sample = typeof raw.content === 'string' ? raw.content.replace(/\r\n/g, '\n').trim() : '';
-  if (sample === '' || chars(sample).length > STYLE_SAMPLE_CONTENT_MAX_CHARS) return null;
+  if (sample === '' || chars(sample).length > SKILL_SAMPLE_CONTENT_MAX_CHARS) return null;
   const rawTitle = cleanInline(typeof raw.name === 'string' ? raw.name : '') || fallbackTitle;
-  const title = clipChars(rawTitle, STYLE_SKILL_TITLE_MAX_CHARS);
+  const title = clipChars(rawTitle, SKILL_TITLE_MAX_CHARS);
   const tag = clipChars(cleanInline(typeof raw.tag === 'string' ? raw.tag : ''), 24);
   const description = clipChars(
     tag === '' ? '作者导入的文风样段 Skill（按需加载后作为语感参照）。' : `${tag} · 作者导入的文风样段 Skill。`,
-    STYLE_SKILL_DESCRIPTION_MAX_CHARS,
+    SKILL_DESCRIPTION_MAX_CHARS,
   );
   const name = uniqueSkillName(rawTitle, `${rawTitle}-${sample}`, taken);
-  return { name, title, description, content: buildSampleSkillContent(title, tag, sample), enabled: raw.enabled !== false };
+  return {
+    name,
+    title,
+    description,
+    content: buildSampleSkillContent(title, tag, sample),
+    enabled: raw.enabled !== false,
+    modes: [...DEFAULT_STYLE_SKILL_MODES],
+  };
 }
 
-function parseJsonStyleSkills(text: string, reserved: Set<string>): StyleSkillImportResult {
+function parseJsonSkills(text: string, reserved: Set<string>): SkillImportResult {
   let payload: unknown;
   try {
     payload = JSON.parse(text);
@@ -334,12 +424,12 @@ function parseJsonStyleSkills(text: string, reserved: Set<string>): StyleSkillIm
     } else if (Array.isArray(record.samples)) {
       rawItems = record.samples;
     } else {
-      return { ok: false, message: '导入失败：缺少 skills 或 samples 数组（这不是文风 Skill 文件）' };
+      return { ok: false, message: '导入失败：缺少 skills 或 samples 数组（这不是 Skill 文件）' };
     }
   } else {
-    return { ok: false, message: '导入失败：JSON 需要是文风 Skill 数组或带 skills 字段的对象' };
+    return { ok: false, message: '导入失败：JSON 需要是 Skill 数组或带 skills 字段的对象' };
   }
-  const skills: StyleSkillDraft[] = [];
+  const skills: SkillDraft[] = [];
   let skipped = 0;
   for (const [index, item] of rawItems.entries()) {
     if (typeof item !== 'object' || item === null) {
@@ -347,31 +437,35 @@ function parseJsonStyleSkills(text: string, reserved: Set<string>): StyleSkillIm
       continue;
     }
     const row = item as Record<string, unknown>;
-    const looksLikeSkill = fullSkillFormat || 'title' in row || 'description' in row;
+    const rowName = typeof row.name === 'string' ? row.name : typeof row.command === 'string' ? row.command : undefined;
+    const looksLikeSkill =
+      fullSkillFormat || 'title' in row || 'description' in row || 'modes' in row || 'command' in row;
     const draft = looksLikeSkill
       ? normalizeSkillDefinition(
           {
-            name: row.name,
+            name: rowName,
             title: row.title,
             description: row.description,
             content: row.content,
             enabled: row.enabled,
+            modes: row.modes,
           },
           reserved,
+          SESSION_MODES,
         )
       : legacySampleToSkill(
-          { name: row.name, tag: row.tag, content: row.content, enabled: row.enabled },
+          { name: rowName, tag: row.tag, content: row.content, enabled: row.enabled },
           reserved,
           `自定义文风 ${index + 1}`,
         );
     if (draft === null) skipped += 1;
     else skills.push(draft);
   }
-  if (skills.length > STYLE_SKILL_IMPORT_MAX) {
-    return { ok: false, message: `单次最多导入 ${STYLE_SKILL_IMPORT_MAX} 个文风 Skill，请拆分文件` };
+  if (skills.length > SKILL_IMPORT_MAX) {
+    return { ok: false, message: `单次最多导入 ${SKILL_IMPORT_MAX} 个 Skill，请拆分文件` };
   }
   if (skills.length === 0) {
-    return { ok: false, message: '没有可导入的文风 Skill（需要非空正文/样段且不超过长度上限）' };
+    return { ok: false, message: '没有可导入的 Skill（需要非空正文且不超过长度上限）' };
   }
   return { ok: true, skills, skipped };
 }
@@ -382,7 +476,73 @@ function stemOf(filename: string | undefined): string {
   return base.replace(/\.[^.]+$/, '').trim();
 }
 
-function parseTextStyleSkills(text: string, filename: string | undefined, reserved: Set<string>): StyleSkillImportResult {
+interface FrontmatterBlock {
+  attrs: Record<string, string>;
+  body: string;
+}
+
+function extractFrontmatter(text: string): FrontmatterBlock | null {
+  const lines = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n');
+  if ((lines[0] ?? '').trim() !== '---') return null;
+  let closing = -1;
+  for (let index = 1; index < lines.length; index += 1) {
+    if ((lines[index] ?? '').trim() === '---') {
+      closing = index;
+      break;
+    }
+  }
+  if (closing === -1) return null;
+  const attrs: Record<string, string> = {};
+  for (const line of lines.slice(1, closing)) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    const separator = trimmed.indexOf(':');
+    if (separator <= 0) continue;
+    const key = trimmed.slice(0, separator).trim().toLowerCase();
+    const value = trimmed
+      .slice(separator + 1)
+      .trim()
+      .replace(/^['"]|['"]$/g, '');
+    attrs[key] = value;
+  }
+  return { attrs, body: lines.slice(closing + 1).join('\n').trim() };
+}
+
+function firstParagraph(body: string): string {
+  for (const line of body.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith('```')) continue;
+    return trimmed.replace(/^[-*+>]\s+/, '');
+  }
+  return '';
+}
+
+function parseFrontmatterSkill(
+  frontmatter: FrontmatterBlock,
+  filename: string | undefined,
+  reserved: Set<string>,
+): SkillImportResult {
+  const { attrs, body } = frontmatter;
+  if (body === '') return { ok: false, message: '导入失败：frontmatter 之后没有 Skill 正文' };
+  if (chars(body).length > SKILL_CONTENT_MAX_CHARS) {
+    return { ok: false, message: `Skill 正文超过 ${SKILL_CONTENT_MAX_CHARS} 字上限` };
+  }
+  const stem = stemOf(filename);
+  const heading = /^#\s+(.+?)\s*#*\s*$/m.exec(body)?.[1]?.trim() ?? '';
+  const attrName = (attrs.name ?? attrs.command ?? '').trim();
+  const title = clipChars(cleanInline(attrs.title ?? '') || cleanInline(heading) || attrName || stem || '自定义 Skill', SKILL_TITLE_MAX_CHARS);
+  const name = uniqueSkillName(attrName === '' ? stem || title : attrName, `${title}-${body}`, reserved);
+  const description = clipChars(
+    cleanInline(attrs.description ?? '') || cleanInline(firstParagraph(body)) || '作者导入的自定义 Skill。',
+    SKILL_DESCRIPTION_MAX_CHARS,
+  );
+  const enabledAttr = (attrs.enabled ?? '').trim().toLowerCase();
+  const enabled = !['false', '0', 'no', 'off', 'disabled'].includes(enabledAttr);
+  const modes = normalizeSkillModes(attrs.modes ?? attrs.mode, SESSION_MODES);
+  return { ok: true, skills: [{ name, title, description, content: body, enabled, modes }], skipped: 0 };
+}
+
+function parseTextSkills(text: string, filename: string | undefined, reserved: Set<string>): SkillImportResult {
   const stem = stemOf(filename);
   const blocks = text
     .replace(/^\uFEFF/, '')
@@ -391,7 +551,7 @@ function parseTextStyleSkills(text: string, filename: string | undefined, reserv
     .map((block) => block.trim())
     .filter((block) => block !== '');
   if (blocks.length === 0) return { ok: false, message: '导入失败：文件没有可导入的文本内容' };
-  const skills: StyleSkillDraft[] = [];
+  const skills: SkillDraft[] = [];
   let skipped = 0;
   blocks.forEach((block, index) => {
     const lines = block.split('\n');
@@ -408,55 +568,61 @@ function parseTextStyleSkills(text: string, filename: string | undefined, reserv
     if (draft === null) skipped += 1;
     else skills.push(draft);
   });
-  if (skills.length > STYLE_SKILL_IMPORT_MAX) {
-    return { ok: false, message: `单次最多导入 ${STYLE_SKILL_IMPORT_MAX} 个文风 Skill，请拆分文件` };
+  if (skills.length > SKILL_IMPORT_MAX) {
+    return { ok: false, message: `单次最多导入 ${SKILL_IMPORT_MAX} 个 Skill，请拆分文件` };
   }
   if (skills.length === 0) {
-    return { ok: false, message: '没有可导入的文风样段（空片段或超过 12,000 字的片段已跳过）' };
+    return { ok: false, message: '没有可导入的 Skill 内容（空片段或超过 12,000 字的片段已跳过）' };
   }
   return { ok: true, skills, skipped };
 }
 
 /**
- * 解析设置页导入的文风 Skill：
- * - JSON：新格式 `{ skills: [{ name?, title, description?, content }] }`（完整文风指引，原样作为 skill 正文）；
- * - JSON：旧文风库 `{ samples: [{ name, tag, content }] }` 或样本数组（每条转为自定义 skill，正文按“样段参照”包装）；
- * - Markdown/TXT：`---` 分隔片段，首行 `# 标题` 作为文风名，样段按“样段参照”包装。
- * 名称自动规范为唯一 kebab-case；预设 skill 名称始终保留，重名会加后缀。
+ * 解析设置页导入的 Skill：
+ * - JSON：`{ skills: [{ name|command?, title, description?, content, enabled?, modes? }] }` 或数组（通用 Skill，未写 modes 默认四模式）；
+ * - JSON：旧文风库 `{ samples: [{ name, tag, content }] }` 或样本数组（每条转为自定义文风 Skill，适用短篇/长篇）；
+ * - Markdown/TXT：带 YAML frontmatter（name/title/description/modes/enabled）→ 单个通用 Skill；
+ * - Markdown/TXT（无 frontmatter）：`---` 分隔片段，每个 `# 标题` 转为文风样段 Skill（兼容旧导入）。
+ * 名称自动规范为唯一 kebab-case；内置预设与系统命令名保留，重名/冲突会加后缀。
  */
-export function parseStyleSkillImport(
+export function parseSkillImport(
   text: string,
   options: { filename?: string; reservedNames?: readonly string[] } = {},
-): StyleSkillImportResult {
+): SkillImportResult {
   const clean = text.replace(/^\uFEFF/, '').trim();
   if (clean === '') return { ok: false, message: '导入失败：文件是空的' };
   const reserved = new Set<string>([
-    ...BUILTIN_STYLE_SKILLS.map((skill) => skill.name),
+    ...BUILTIN_SKILLS.map((skill) => skill.name),
+    ...RESERVED_SKILL_COMMANDS,
     ...(options.reservedNames ?? []).map((name) => name.trim().toLowerCase()).filter((name) => name !== ''),
   ]);
   const filename = options.filename ?? '';
   const looksJson = clean.startsWith('{') || clean.startsWith('[') || filename.toLowerCase().endsWith('.json');
-  return looksJson
-    ? parseJsonStyleSkills(clean.replace(/^\uFEFF/, ''), reserved)
-    : parseTextStyleSkills(clean, filename, reserved);
+  if (looksJson) return parseJsonSkills(clean, reserved);
+  const frontmatter = extractFrontmatter(clean);
+  if (frontmatter !== null) return parseFrontmatterSkill(frontmatter, filename, reserved);
+  return parseTextSkills(clean, filename, reserved);
 }
 
-/** 每轮附带的 DSH 式持久目录：只有名称/标题/适用说明，不含完整指引。 */
-export function renderStyleSkillCatalog(
-  skills: readonly StyleSkill[],
-  options: { maxChars?: number } = {},
+export const parseStyleSkillImport = parseSkillImport;
+
+/** 每轮附带的 DSH 式目录：当前模式适用的启用 Skill 名称/标题/适用说明，不含正文。 */
+export function renderSkillCatalog(
+  skills: readonly Skill[],
+  options: { mode?: SessionMode | null; maxChars?: number } = {},
 ): string {
-  const enabled = skills.filter((skill) => skill.enabled);
-  if (enabled.length === 0) return '';
+  const mode = options.mode ?? null;
+  const applicable = skills.filter((skill) => skill.enabled && skillAppliesToSessionMode(skill.modes, mode));
+  if (applicable.length === 0) return '';
   const maxChars = options.maxChars ?? 1_600;
   const lines = [
-    '<available_style_skills>',
-    '可选的文风 Skills 目录（只列名称与适用说明，不是完整指引）。需要某种文风时，在动笔前用 load_style_skill 按精确 name 加载完整指引；不要只凭下面的描述猜测内容。',
+    '<available_skills>',
+    '当前适用的 Skills 目录（只列命令/名称、标题与适用说明，不是完整指引）。作者已经用 /命令 显式加载的 Skill 正文已在本轮提供，无需重复 load_skill；其余情况当作者请求或任务气质与某个 Skill 契合时，在开始前调用 load_skill 按精确 name 加载完整指引；不要只凭下面的描述猜测内容。',
   ];
   let used = 0;
   let listed = 0;
-  for (const skill of enabled) {
-    const description = clipChars(skill.description, STYLE_SKILL_CONTEXT_DESCRIPTION_MAX_CHARS);
+  for (const skill of applicable) {
+    const description = clipChars(skill.description, SKILL_CONTEXT_DESCRIPTION_MAX_CHARS);
     const line = `- ${skill.name} — ${skill.title}：${description}`;
     const cost = chars(line).length + 1;
     if (listed > 0 && used + cost > maxChars) break;
@@ -464,21 +630,25 @@ export function renderStyleSkillCatalog(
     used += cost;
     listed += 1;
   }
-  if (enabled.length > listed) lines.push(`- ……还有 ${enabled.length - listed} 个启用的文风 Skill 未列出`);
+  if (applicable.length > listed) lines.push(`- ……还有 ${applicable.length - listed} 个启用的 Skill 未列出`);
   lines.push(
     '通常只加载与当前任务最匹配的 1 个（最多 2 个），其他情况不必加载；作者本轮明确要求、已确认设定与作品写作要求始终优先于 Skill。',
-    '</available_style_skills>',
+    '</available_skills>',
   );
   return lines.join('\n');
 }
 
-/** load_style_skill 的返回：DSH 风格 <skill_content> 块，作为普通工具历史保留。 */
-export function renderStyleSkillContent(skill: StyleSkill): string {
+export const renderStyleSkillCatalog = renderSkillCatalog;
+
+/** load_skill 与显式 /name 调用共用的 <skill_content> 块。 */
+export function renderSkillContent(skill: Pick<Skill, 'name' | 'title' | 'content'>): string {
   return [
     `<skill_content name="${skill.name}" title="${skill.title}">`,
     skill.content.trim(),
     '---',
-    '以上是文风 Skill 指引：只作本次写作的语感、节奏、句法与类型惯例参考。不要照抄其中的示例原句或情节；作者本轮要求、已确认设定与作品写作要求优先。',
+    '以上是 Skill 指引：按其中的方法、流程与约束完成当前任务。若包含示例，不要照抄其中的原句或情节；作者本轮明确要求、已确认设定与作品写作要求始终优先。',
     '</skill_content>',
   ].join('\n');
 }
+
+export const renderStyleSkillContent = renderSkillContent;

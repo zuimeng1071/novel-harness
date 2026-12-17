@@ -6,7 +6,7 @@ import type {
   Foreshadow,
   ModelSettings,
   Session,
-  StyleSkill,
+  Skill,
   StoredAttachment,
   StoredDocument,
   StoredMessage,
@@ -16,11 +16,12 @@ import type {
 import { attachmentRefOf } from '../core/attachments.js';
 import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
 import { normalizeGenerationPreferences, type GenerationPreferences } from '../core/preferences.js';
+import { normalizeStoredSkill } from '../core/skills.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { normalizeModelSettings } from './memory.js';
 
 export const DATABASE_NAME = 'novel-harness';
-const DATABASE_VERSION = 6;
+const DATABASE_VERSION = 7;
 
 interface SettingsRow {
   key: string;
@@ -73,9 +74,9 @@ interface NovelHarnessDB extends DBSchema {
     value: Foreshadow;
     indexes: { 'by-work': string };
   };
-  styleSkills: {
+  skills: {
     key: string;
-    value: StyleSkill;
+    value: Skill;
   };
 }
 
@@ -132,8 +133,26 @@ export async function openHarnessDatabase(name = DATABASE_NAME): Promise<Harness
         const store = db.createObjectStore('foreshadows', { keyPath: 'id' });
         store.createIndex('by-work', 'workId');
       }
-      if (!db.objectStoreNames.contains('styleSkills')) {
-        db.createObjectStore('styleSkills', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('skills')) {
+        db.createObjectStore('skills', { keyPath: 'id' });
+      }
+      const rawStoreNames = db.objectStoreNames as unknown as { contains(name: string): boolean };
+      if (oldVersion > 0 && oldVersion < 7 && rawStoreNames.contains('styleSkills')) {
+        // v6 → v7：旧式“文风 Skills”升级为通用 Skills（补 modes 字段，保留作者导入/编辑内容）。
+        const legacyTx = transaction as unknown as {
+          objectStore(name: string): { getAll(): Promise<Skill[]> };
+        };
+        const legacyRows = legacyTx.objectStore('styleSkills').getAll();
+        const targetStore = transaction.objectStore('skills');
+        void legacyRows
+          .then((rows) => {
+            for (const row of rows) {
+              void targetStore.put(normalizeStoredSkill({ ...row, modes: row.modes ?? [] }));
+            }
+          })
+          .catch(() => {
+            // 旧库读取失败不应阻断升级；预设会在启动时重新补建。
+          });
       }
     },
   });
@@ -360,15 +379,17 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       if (item !== undefined && item.workId === workId) await db.delete('foreshadows', foreshadowId);
     },
 
-    async listStyleSkills() {
-      const rows = await db.getAll('styleSkills');
-      return rows.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    async listSkills() {
+      const rows = await db.getAll('skills');
+      return rows
+        .map((skill) => normalizeStoredSkill(skill))
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
     },
-    async putStyleSkill(skill) {
-      await db.put('styleSkills', skill);
+    async putSkill(skill) {
+      await db.put('skills', normalizeStoredSkill(skill));
     },
-    async deleteStyleSkill(id) {
-      await db.delete('styleSkills', id);
+    async deleteSkill(id) {
+      await db.delete('skills', id);
     },
 
     async getSettings() {

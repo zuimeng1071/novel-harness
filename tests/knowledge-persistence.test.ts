@@ -1,9 +1,11 @@
 import 'fake-indexeddb/auto';
+import { openDB } from 'idb';
 import { describe, expect, it } from 'vitest';
 import { createMemoryRepository } from '../src/store/memory.js';
 import { createIdbRepository, deleteHarnessDatabase, openHarnessDatabase } from '../src/store/db.js';
 import type { HarnessRepository } from '../src/core/repository.js';
-import type { Foreshadow, StyleSkill, WorkEntity } from '../src/core/types.js';
+import { SessionMode } from '../src/core/session-mode.js';
+import type { Foreshadow, Skill, WorkEntity } from '../src/core/types.js';
 
 function entity(workId: string, id: string, name: string): WorkEntity {
   return {
@@ -33,7 +35,7 @@ function hook(workId: string, id: string, content: string): Foreshadow {
   };
 }
 
-function style(id: string, title: string, createdAt: number): StyleSkill {
+function style(id: string, title: string, createdAt: number): Skill {
   return {
     id,
     name: `skill-${id}`,
@@ -42,6 +44,7 @@ function style(id: string, title: string, createdAt: number): StyleSkill {
     content: `# 文风 Skill：${title}`,
     enabled: true,
     builtin: false,
+    modes: [SessionMode.Long, SessionMode.Short],
     createdAt,
     updatedAt: createdAt,
   };
@@ -51,7 +54,7 @@ async function makeRepos(): Promise<Array<{ name: string; repo: HarnessRepositor
   const memory = createMemoryRepository();
   const dbName = `novel-harness-knowledge-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const db = await openHarnessDatabase(dbName);
-  expect(db.version).toBe(6);
+  expect(db.version).toBe(7);
   return [
     { name: 'memory', repo: memory, cleanup: async () => memory.reset() },
     {
@@ -65,8 +68,8 @@ async function makeRepos(): Promise<Array<{ name: string; repo: HarnessRepositor
   ];
 }
 
-describe('story knowledge persistence (memory + IndexedDB v5)', () => {
-  it('stores entities/foreshadows per work, style samples globally, and cascades on deleteWork', async () => {
+describe('story knowledge persistence (memory + IndexedDB v7)', () => {
+  it('stores entities/foreshadows per work, skills globally, and cascades on deleteWork', async () => {
     const repos = await makeRepos();
     for (const { name, repo, cleanup } of repos) {
       try {
@@ -93,11 +96,12 @@ describe('story knowledge persistence (memory + IndexedDB v5)', () => {
         await repo.putForeshadow(resolved);
         expect((await repo.getForeshadow(w1.id, 'hook-1'))?.resolution, name).toBe('当众念出账册。');
 
-        await repo.putStyleSkill(style('style-2', '对话', 200));
-        await repo.putStyleSkill(style('style-1', '雨夜', 100));
-        expect((await repo.listStyleSkills()).map((item) => item.id), name).toEqual(['style-1', 'style-2']);
-        await repo.deleteStyleSkill('style-2');
-        expect((await repo.listStyleSkills()).map((item) => item.id), name).toEqual(['style-1']);
+        await repo.putSkill(style('style-2', '对话', 200));
+        await repo.putSkill(style('style-1', '雨夜', 100));
+        expect((await repo.listSkills()).map((item) => item.id), name).toEqual(['style-1', 'style-2']);
+        expect((await repo.listSkills())[0]?.modes, name).toEqual([SessionMode.Short, SessionMode.Long]);
+        await repo.deleteSkill('style-2');
+        expect((await repo.listSkills()).map((item) => item.id), name).toEqual(['style-1']);
 
         await repo.putDocument({
           workspaceId: w1.id,
@@ -114,8 +118,8 @@ describe('story knowledge persistence (memory + IndexedDB v5)', () => {
         expect(await repo.getSession(session.id), name).toMatchObject({ workspaceId: null });
         expect((await repo.getEntity(w2.id, 'ent-2'))?.name, name).toBe('周砚');
         expect((await repo.getForeshadow(w2.id, 'hook-2'))?.content, name).toBe('半块玉牌。');
-        // 文风 Skills 是全局资产，不随某一部作品删除。
-        expect((await repo.listStyleSkills()).map((item) => item.id), name).toEqual(['style-1']);
+        // Skills 是全局资产，不随某一部作品删除。
+        expect((await repo.listSkills()).map((item) => item.id), name).toEqual(['style-1']);
 
         await repo.deleteEntity(w2.id, 'ent-2');
         await repo.deleteForeshadow(w2.id, 'hook-2');
@@ -124,6 +128,60 @@ describe('story knowledge persistence (memory + IndexedDB v5)', () => {
       } finally {
         await cleanup();
       }
+    }
+  });
+
+  it('migrates v6 styleSkills rows into v7 skills with modes and keeps edited content', async () => {
+    const dbName = `novel-harness-migration-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const legacy = await openDB(dbName, 6, {
+      upgrade(db) {
+        db.createObjectStore('styleSkills', { keyPath: 'id' });
+      },
+    });
+    await legacy.put('styleSkills', {
+      id: 'builtin-gulong',
+      name: 'gulong',
+      title: '古龙风（我的改版）',
+      description: '短句',
+      content: '# 作者改过的正文',
+      enabled: false,
+      builtin: true,
+      createdAt: 1,
+      updatedAt: 2,
+    });
+    await legacy.put('styleSkills', {
+      id: 'skill-custom',
+      name: 'de-ai',
+      title: '去 AI 味',
+      description: '',
+      content: '# 去 AI 味',
+      enabled: true,
+      builtin: false,
+      createdAt: 3,
+      updatedAt: 3,
+    });
+    legacy.close();
+    const db = await openHarnessDatabase(dbName);
+    try {
+      expect(db.version).toBe(7);
+      const repo = createIdbRepository(db);
+      const skills = await repo.listSkills();
+      expect(skills.map((skill) => skill.name)).toEqual(['gulong', 'de-ai']);
+      expect(skills.find((skill) => skill.name === 'gulong')).toMatchObject({
+        title: '古龙风（我的改版）',
+        content: '# 作者改过的正文',
+        enabled: false,
+        modes: [SessionMode.Short, SessionMode.Long],
+      });
+      expect(skills.find((skill) => skill.name === 'de-ai')?.modes).toEqual([
+        SessionMode.Idea,
+        SessionMode.Framework,
+        SessionMode.Short,
+        SessionMode.Long,
+      ]);
+    } finally {
+      db.close();
+      await deleteHarnessDatabase(dbName);
     }
   });
 });

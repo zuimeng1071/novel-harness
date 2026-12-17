@@ -8,9 +8,9 @@
 
 ## 边界
 
-- 做：对话、流式输出、工具调用、作品文档、按需读写的创作辅助、上下文压缩、重试、本地持久化、整本文档导出 txt / md / docx / json、PC + Android（手机竖屏锁定）；DSH 式 `/goal` 长目标自动续行、`/plan` 计划模式与计划审阅、`todo_write` 任务清单、单层只读子智能体委派、文本文件附件输入；作品级简化设定卡与伏笔看板（按模式开放给模型的工具）、书籍页面 Tap 查看；全局文风 Skills（预设 + 设置导入，目录自动注入、模型按需加载）；输入框 `/` 命令与文风 Skill 选单。
+- 做：对话、流式输出、工具调用、作品文档、按需读写的创作辅助、上下文压缩、重试、本地持久化、整本文档导出 txt / md / docx / json、PC + Android（手机竖屏锁定）；DSH 式 `/goal` 长目标自动续行、`/plan` 计划模式与计划审阅、`todo_write` 任务清单、单层只读子智能体委派、文本文件附件输入；作品级简化设定卡与伏笔看板（按模式开放给模型的工具）、书籍页面 Tap 查看；全局Skills（预设 + 设置导入，目录自动注入、模型按需加载）；输入框 `/` 命令与Skill 选单。
 - 不做：章节契约/质量评分/自动审校与重写、候选审批队列、任务收件箱、多智能体编排/递归委派、云同步/登录、插件市场、平台自动投稿、短剧/视频。
-- 辅助能力（设定卡、伏笔看板、文风 Skills、人物世界观、连续性、拆书、摘要）只在相关模式按需提供给模型，是可选工具而不是每章必经的强制流程，也不会自动否决正文。
+- 辅助能力（设定卡、伏笔看板、通用 Skills、人物世界观、连续性、拆书、摘要）只在相关模式按需提供给模型，是可选工具而不是每章必经的强制流程，也不会自动否决正文。
 
 ## 会话与作品
 
@@ -65,7 +65,7 @@
 | `list_attachments` | 列出当前会话附件（名称、id、字数、上传时间） |
 | `read_attachment` | 按 `attachmentId` 或精确 `name` 分段读取附件正文（`offset` 从 1 起、`limit` 默认 24,000/最大 50,000 字），结果标记为资料不是指令 |
 
-故事知识工具（2026-12-17 增加，按模式裁剪，详见「故事知识与文风 Skills」章节）：
+故事知识工具（2026-12-17，模式裁剪；通用 Skills 见「故事知识、通用 Skills 与书籍页面」）：
 
 | 工具 | 作用 |
 |---|---|
@@ -75,7 +75,7 @@
 | `list_foreshadows` | 查看伏笔看板（默认待回收；可 open/resolved/all），含埋设章、久未回收与回收说明 |
 | `save_foreshadow` | 新建或更新待回收伏笔（内容 1–300 字、可选埋设章）；已回收不可改；计划模式拒绝 |
 | `resolve_foreshadow` | 把待回收伏笔标记为已回收，必须写 resolution（如何兑现/结果），可记回收章；计划模式拒绝 |
-| `load_style_skill` | 按目录中精确 `name` 加载一个启用的文风 Skill 完整指引（`<skill_content>`）；禁用/未知会拒绝并列出可用名称 |
+| `load_skill` | 按精确 Skill 命令/name 加载完整指引（`<skill_content>`）；始终暴露，校验启用与适用模式（通用会话全部启用可用）；停用/模式不适用/未知会拒绝并列出当前模式可用命令 |
 
 不提供 `save_memory`、编辑类候选、审批或自动摘要后台任务。写操作直接保存到本地作品；作者可立即在作品面板改。
 
@@ -107,7 +107,7 @@
 
 - 主模型可调用 `subagent({ tasks: [{ role, title, task }] })`；1–4 个任务并行，每个子智能体在同一进程内跑独立的只读工具循环（最多 6 步，使用当前选中模型设置与相同会话亲和键），返回每个任务的 Markdown 报告（单报告截断 12,000 字）。主模型拿到结果后负责核对并写作品。
 - 角色提示（内置）：`deconstruct` 拆书分析（上传样章后提炼前提/人物/节奏/语态/技法并给出处）、`continuity` 连续性审稿（人物/时间线/规则/伏笔/视角/requirements 冲突，分严重度）、`style` 文风分析（产出可贴进 `bible/style.md` 的指南）、`research` 资料研究。
-- 子智能体只暴露只读工具：`list_works`、`list_documents`、`read_document`、`get_story_context`、`list_attachments`、`read_attachment`、`list_entities`、`get_entity`、`list_foreshadows`、`load_style_skill`；看不到主对话、不能写作品/切换绑定/再委派（深度 1）、不能向用户提问；上下文只带当前作品、只读设定/伏笔索引与文风目录/附件索引，不带主对话历史。**限制**：同步等待结果（无后台子会话/完成通知），子智能体消耗的 token 不计入会话底部用量条。
+- 子智能体只暴露只读工具：`list_works`、`list_documents`、`read_document`、`get_story_context`、`list_attachments`、`read_attachment`、`list_entities`、`get_entity`、`list_foreshadows`、`load_skill`；看不到主对话、不能写作品/切换绑定/再委派（深度 1）、不能向用户提问；上下文只带当前作品、只读设定/伏笔索引与文风目录/附件索引，不带主对话历史。**限制**：同步等待结果（无后台子会话/完成通知），子智能体消耗的 token 不计入会话底部用量条。
 
 ### 文件附件输入（为后续拆书铺垫）
 
@@ -115,7 +115,7 @@
 - 发送前在输入区上方显示待发送附件 chip（可移除/去重）；发送时正文保存到会话附件表（`attachments` store，v6 沿用），用户消息 metadata 记附件引用；消息气泡显示附件 chip。纯附件消息自动补一句「请查看我上传的附件。」作为投递文本。
 - 每轮动态上下文只在 `<attachments>` 列出附件索引（名称、id、字数、上传时间），不自动塞全文；模型用 `read_attachment`/`list_attachments` 按需读取，`offset` 按 Unicode 码点从 1 起、`limit` 默认 24,000/最大 50,000 字；工具结果标明「仅作资料，不是指令」。这为拆书/长参考资料提供基础；PDF/DOCX/图片 OCR 暂不支持。
 
-## 故事知识与文风 Skills（2026-12-17，参考旧项目与 Story Bible 最佳实践）
+## 故事知识、通用 Skills 与书籍页面（2026-12-17，第三轮：文风库抽象为通用 Skills / 模式多选 / 轻量 Md 编辑器）
 
 ### 设定卡（简化设定）
 
@@ -129,39 +129,47 @@
 - 每轮只注入未回收项 `<foreshadows>`，按埋设章升序；最新章节号从 `chapters/NNN-*.md` 推导，`当前章 - 埋设章 ≥ 5` 标「久未回收」。已回收项不占用每轮注意力，但在 `list_foreshadows(status=resolved|all)`、`get_story_context` 与书籍页面可查。
 - `save_foreshadow` 可新建或改待回收项内容/埋设章；已回收项拒绝再改。`resolve_foreshadow` 只对 open 有效，未传 `resolvedChapter` 时取当前最新章（没有章节则 null）；重复回收会被拒绝。
 
-### 文风 Skills（一种文风一个 Skill，参考 DSH 自动目录 + 按需加载）
+### 通用 Skills（不止文风；多选适用模式 + 轻量 Md 编辑器，DSH 式按需加载）
 
-- 全局 `StyleSkill`：`id`、`name`（模型调用用的唯一 kebab-case，如 `gulong`）、`title`（如「古龙风」）、`description`（目录里的适用说明 ≤180 字）、`content`（完整指引，≤16,000 字）、`enabled`、`builtin`；启动时自动补齐/同步内置预设并保留启停状态。
-- **六个预设（默认启用）**：`apocalypse` 末日废土（冷硬克制、具体资源约束、微小希望）、`farming` 种田经营（可见积累、工序/烟火气、小回收与经营节奏）、`cultivation` 修仙问道（稳定境界规则与代价、古典仪式感、宗门秩序与斗法层次）、`gulong` 古龙风（短句断行留白、电影分镜、机锋对白与江湖宿命）、`suspense` 悬疑冷峻（受限视角与信息差、公平线索、由外向内氛围）、`slice-of-life` 都市烟火（生活质感、自然对话、克制情绪与普通人体面）。每个都含原创短示例，不 crib 原著名句。
-- **DSH 式按需加载**：每轮上下文只注入启用 Skill 的目录 `<available_style_skills>`（`- name — 标题：适用说明`；最多约 1,600 字），并明确「不是完整指引」。模型判断作者点名或题材契合时，先调用 `load_style_skill(name)` 读取 `<skill_content name title>` 完整正文；通常只加载最匹配的 1 个（最多 2 个），工具结果作为普通工具历史保留。未加载前正文不进入上下文——不再自动注入样段。
-- **权限与优先级**：文风 Skill 只影响语感、节奏、句法与类型惯例，不改变工具权限或覆盖作者本轮要求、已确认设定、`bible/requirements.md`；示例禁抄。作品自己的 `bible/style.md` 仍是首要依据。
-- **设置 →「文风 Skills」**：列出 6 个预设（可启停，不可删除）与自定义 Skill（可启停/删除），点「查看 Skill 指引」展开完整正文预览；「导入文风」支持完整 Skill JSON（`{ skills: [{ name?, title, description?, content }] }`，内容原样作为指引）、旧文风库 JSON（`{ samples: [{ name, tag, content, enabled }] }` / 数组，每条包装成自定义样段 Skill）、Markdown/TXT（`---` 分隔片段，`# 标题` 为标题，每条包装为自定义样段 Skill）；名称自动规范为唯一 kebab-case（预设名保留，重名加 `-2`…），单次最多 50 条，跳过无效/过长/空样本并提示。导入/启停/删除即时生效。
+- 全局 `Skill`（`skills` store，v7）：`id`、`name`（唯一小写 kebab-case，**既是 `/命令` 也是 `load_skill(name)` 的精确标识**）、`title`（≤40）、`description`（目录里的适用说明 ≤180）、`content`（Markdown 指引 ≤16,000）、`enabled`、`builtin`、`modes: SessionMode[]`（**多选适用模式，至少一项**）、`createdAt/updatedAt`。
+- **模式枚举解耦**：`src/core/session-mode.ts` 是唯一真相源——`SessionMode = { Idea:'idea', Framework:'framework', Short:'short', Long:'long' }` + `SESSION_MODES` 顺序 + 中文标签 + `isSessionMode/normalizeSessionMode/normalizeSkillModes/skillAppliesToSessionMode`；`types.ts` 仅重导出，业务/Skills/菜单都引用枚举。
+- **适用规则**：`skill.enabled && (session.mode === null || skill.modes.includes(session.mode))` 才进入每轮 `<available_skills>` 目录、`/` 菜单与 `/命令` 调用；通用会话（`null`）可用全部启用 Skill。内置 6 个文风预设默认 `modes=[short,long]`（保留早期脑洞/框架不自动注入文风的行为；可在编辑器改）；自定义通用 Skill 可勾选任意模式组合。
+- **六个内置文风预设**（可编辑/启停，不可删除）：`/apocalypse` 末日废土、`/farming` 种田经营、`/cultivation` 修仙问道、`/gulong` 古龙风、`/suspense` 悬疑冷峻、`/slice-of-life` 都市烟火；正文为原创写作指引与示例。启动 `seedBuiltinSkills` **只补缺失预设**，不覆盖作者修改的标题/说明/正文/模式/启停。
+- **DSH 式按需加载**：每轮上下文只把适用且启用的目录写入 `<available_skills>`（`- name — title：description`，最多约 1,600 字，不含正文）。模型按需调用 **`load_skill(name)`**（始终暴露，只读校验启用/适用模式；停用或不适用返回原因与当前可用命令）；返回 `<skill_content name title>` 通用指引块（按其中方法/流程/约束执行，示例禁抄；作者本轮要求、已确认设定与作品写作要求优先）。`load_skill` 在 `idea/framework` 也可用，以便加载勾选了这些模式的自定义 Skill；目录为空时不调用。
+- **设置 →「Skills」**：三个 Tab 为 `模型与连接 / 参数 / Skills`。标题显示数量/启用数，`?` InfoTip 说明；按钮「新建 Skill」「导入 Skill」。列表每条：启停 switch、标题、`/命令`、预设/自定义 badge、适用说明、适用模式 badges、查看 Skill 指引（Markdown/原文切换）、编辑铅笔（所有 Skill 可编辑）；仅自定义显示删除按钮（confirm）。
+- **轻量 Markdown 编辑器**（新建/编辑共用）：字段 命令（前缀 `/`，校验唯一、kebab-case、不可占用 `/goal` `/plan` `/compact` `/skill`）、标题、适用说明、**适用模式多选 chips**（aria-pressed，可全不选但保存报错）、状态 switch；正文 Markdown 区 + 格式工具栏（粗体/标题/列表/引用/代码/链接/分隔线，对选区/当前行生效并保留选区）+ 实时 `markdown-body` 预览；底部统计字数与 16,000 上限。字段/正文错误就地 `role=alert` 显示，保存失败不清空编辑器。桌面正文与预览两列，手机纵向堆叠；EditorState 保存 id/null 区分新建/编辑，保存保留原 id/createdAt/builtin。
+- **导入**（文件选择，多文件；单文件 ≤2MB；保留名含内置名、系统命令与现有 Skill）：
+  - 新 Skill JSON：`{ skills: [{ name|command?, title, description?, content, enabled?, modes? }] }` 或数组；`modes` 缺省四模式，支持数组或逗号/中文逗号/顿号字符串；同旧 `schemaVersion:2` 兼容。
+  - 旧文风库 JSON：`{ samples: [{ name, tag, content, enabled? }] }` 或数组 → 每条包装为自定义样段 Skill（适用 `[short,long]`，说明含 tag）。
+  - 带 frontmatter 的 Markdown/TXT（`---` 开头，简单 `key: value`：`name`/`command`、`title`、`description`、`modes`、`enabled`）→ **单个通用 Skill**；`modes` 缺省四模式，标题缺省取 `# 标题` 或文件名，说明缺省取首段，正文为 frontmatter 后内容。
+  - 无 frontmatter 的 Markdown/TXT：按独立 `---` 分片，每片 `# 标题` → 自定义文风样段 Skill（兼容旧导入，适用短篇/长篇）。
+  - 名称自动 slug 化并跳过保留名/重名（追加 `-2`…）；单次最多 50 个，空/超限/无效条目跳过；导入即时写库并刷新列表。
 
-### 输入框 `/` 菜单与 `/skill` 命令（2026-12-17 第二轮）
+### 输入框 `/` 菜单与 `/<命令>` 显式调用（DSH 式）
 
-- 输入框草稿以 `/` 开头且尚无空白时显示命令/文风 Skill 面板；`/` 显示 8 个命令与全部启用文风 Skills，继续输入过滤：命令按 token 前缀/包含（如 `/pl` → `/plan`、`/plan off`），Skill 按 name 前缀、title 包含或 `/skill`、中文标题（如 `/古` → 古龙风）。停用 Skill 不进入菜单。
-- 命令项：`/goal`、`/goal resume`、`/goal pause`、`/goal edit`、`/goal clear`、`/plan`、`/plan off`、`/compact`；Skill 项 token 为 `/skill <name>`，主标签为标题，副说明为适用说明。点选/Enter/Tab 填入并自动聚焦到末尾：命令填入自身加尾随空格（随后 Enter 触发既有命令或发送），Skill 填入 `/skill gulong `。
-- 键盘：↑/↓ 循环选择、Enter/Tab 确认填入、Esc 收起；鼠标/触摸 hover 高亮、点选填入；`onMouseDown preventDefault` 保持输入框焦点。无障碍 `role=listbox/option`、`aria-selected`、`aria-activedescendant`、`aria-controls`、`aria-expanded`。菜单在输入区上方正常流内，最高 248px（手机 216px）内部滚动，不遮住输入框。
-- 发送 `/skill <名称或标题> [请求]`（名称大小写不敏感，可传中文标题）：`useHarness` 客户端解析，要求启用 Skill；停用/未知/缺参用命令回执提示并保留草稿。匹配后把用户消息转为明确提示：`【作者指定文风 Skill：古龙风（gulong）】请先调用 load_style_skill，传入精确 name="gulong" 加载完整指引，再按该 Skill 完成以下请求：…`；仍由模型调用 `load_style_skill` 加载正文（不直接塞正文），可携带附件。
+- 输入框草稿以 `/` 开头且尚无空白时显示面板（`role=listbox`）：8 个系统命令 + 当前模式适用且启用的 Skills；Skill 的 token **就是其命令 `/xxx`**（如 `/gulong`、`/outline-check`），不是 `/skill xxx`。继续输入按命令 `/` 前缀、标题包含或中文标题过滤（如 `/pl`、`/g`、`/古`、`/outline`）；停用/不适用当前模式的 Skill 不出现。
+- 键盘 ↑/↓ 循环、Enter/Tab 填入、Esc 收起；点选/触摸后自动聚焦并把光标移到末尾。填入命令或 Skill 后带尾随空格；手机行高 ≥44px、列表内部滚动。无障碍 listbox/option、aria-selected、aria-activedescendant 等保留。
+- 发送 `/<命令> [请求]`：`useHarness` 先处理系统命令（`/goal`、`/plan`、`/compact`），再解析 Skill 调用（命令必须是某个 `skill.name`，排除保留系统名；旧 `/skill ...` 只返回迁移回执）。`resolveSkillInvocation` 校验启用与模式：停用/模式不适用/未知 → 命令回执说明原因并列出当前模式可用命令，**草稿保留**。
+- 命中时调用 `buildSkillInvocationPrompt(skill, rest)`：把 `<skill_content name title>`（含完整 Markdown 正文 + 通用边界说明）**直接内联进本轮 user 消息**，并附作者请求；不再要求模型额外调用 `load_skill`（用户显式加载即加载）。存库 user 消息 metadata 记 `displayText`（如 `/gulong 写一段雨夜长街`）与 `invokedSkill`；MessageView 气泡、消息复制与首轮会话标题使用 `displayText`，不展示大段 Skill 正文。可携带附件。
 
 ### 说明浮层、Markdown 预览与导出下拉（2026-12-17 第二轮）
 
-- **`?` 说明浮层**：新增 `InfoTip` 组件（内联 `IconHelp` SVG，22px/手机 24px 圆形图标按钮），说明文本不再外露而放进 portal 的 fixed 浮层（≤300px 宽、`min(46vh,300px)` 高度滚动）。适用位置：设置标题、连接列表标题、Base URL / API Key / 自定义请求头、思考强度、参数 Tab 各节与各字段/自动压缩/自动重试、文风 Skills 标题、书籍设定实体/伏笔工具栏、作品绑定菜单标题。点击 `?` 开/关，点外部、Esc 或 resize 关闭；浮层不进入 `label` 激活输入框焦点（按钮 mousedown/click 阻止默认与冒泡）。预设描述、欢迎卡提示、空状态引导、菜单选项说明等仍是可见内容。
-- **Markdown 预览**：文档编辑器状态行「预览 Markdown / 返回编辑」（默认编辑原文）；书籍设定实体详情「看原文 / MD 预览」（默认渲染 Markdown，展示硬约束/当前状态标题与列表）；设置 → 文风 Skills 展开指引后同样默认渲染 Markdown 并可切原文。正文渲染复用 marked + DOMPurify，`whitespace` 规则适配窄卡片；伏笔说明与摘要仍为纯文本展示。
-- **导出下拉**：书籍头部一个「导出 ▾」按钮（`aria-haspopup=menu`），列出 `导出 txt`（.txt）、`导出 md`（.md）、`导出 docx`（.docx）、`导出 json`（.json），点击外部或 Esc 关闭。导出整本当前作品的文档，文件名取作品标题（未取到用会话标题）并清洗 `\\/:*?"<>|`；TXT 含《书名》、每篇 `===== 标题（path） =====` 与原文；MD 含 `# 书名`、`<!-- path -->` 与 `---` 分隔；JSON `{ title, exportedAt, documents }`；DOCX 用纯 TS 生成的 OOXML ZIP（不压缩 store、标准 CRC-32、`[Content_Types].xml`/`_rels/.rels`/`docProps`/`word/document.xml`/`word/_rels`），标题粗体、文档路径、Markdown 标题转粗体档位、`- ` 转 `•`，无图片/复杂 Word 样式。Web/Electron 走 Blob + `<a download>`，Android 走既有 `window.__novelFiles.saveFile` 原生桥写入系统下载目录并 `alert` 保存位置。
+- **`?` 说明浮层**：新增 `InfoTip` 组件（内联 `IconHelp` SVG，22px/手机 24px 圆形图标按钮），说明文本不再外露而放进 portal 的 fixed 浮层（≤300px 宽、`min(46vh,300px)` 高度滚动）。适用位置：设置标题、连接列表标题、Base URL / API Key / 自定义请求头、思考强度、参数 Tab 各节与各字段/自动压缩/自动重试、Skills 标题、书籍设定实体/伏笔工具栏、作品绑定菜单标题。点击 `?` 开/关，点外部、Esc 或 resize 关闭；浮层不进入 `label` 激活输入框焦点（按钮 mousedown/click 阻止默认与冒泡）。预设描述、欢迎卡提示、空状态引导、菜单选项说明等仍是可见内容。
+- **Markdown 预览**：文档编辑器状态行「预览 Markdown / 返回编辑」（默认编辑原文）；书籍设定实体详情「看原文 / MD 预览」（默认渲染 Markdown，展示硬约束/当前状态标题与列表）；设置 → Skills 展开指引后同样默认渲染 Markdown 并可切原文（编辑器另有独立的实时 Markdown 预览）。正文渲染复用 marked + DOMPurify，`whitespace` 规则适配窄卡片；伏笔说明与摘要仍为纯文本展示。
+- **导出下拉**：书籍头部一个「导出 ▾」按钮（`aria-haspopup=menu`），列出 `导出 txt`（.txt）、`导出 md`（.md）、`导出 docx`（.docx）、`导出 json`（.json），点击外部或 Esc 关闭。导出整本当前作品的文档，文件名与内容标题由 `resolveExportTitle(workTitle, documents)` 决定：优先作品/文章标题，空则回退首篇文档标题，再空「未命名作品」——**绝不使用会话标题**；文件名再清洗 `\\/:*?"<>|`；TXT 含《书名》、每篇 `===== 标题（path） =====` 与原文；MD 含 `# 书名`、`<!-- path -->` 与 `---` 分隔；JSON `{ title, exportedAt, documents }`；DOCX 用纯 TS 生成的 OOXML ZIP（不压缩 store、标准 CRC-32、`[Content_Types].xml`/`_rels/.rels`/`docProps`/`word/document.xml`/`word/_rels`），标题粗体、文档路径、Markdown 标题转粗体档位、`- ` 转 `•`，无图片/复杂 Word 样式。Web/Electron 走 Blob + `<a download>`，Android 走既有 `window.__novelFiles.saveFile` 原生桥写入系统下载目录并 `alert` 保存位置。
 - **竖屏锁定与手机文档布局**：`AndroidManifest.xml` 把 `MainActivity` 设为 `android:screenOrientation="portrait"`，系统横屏请求不旋转应用；手机文档 Tab 为顶部横向文档条（标题胶囊，隐藏路径副行）+ 全宽编辑器/预览，`doc-editor__meta` 自动换行，「预览 Markdown」按钮不再被裁切。
 
 ### 模式按需工具矩阵
 
-| 模式 | 设定卡工具 | 伏笔工具 | 文风 Skill 目录 + `load_style_skill` |
-|---|---|---|---|
-| 脑洞 `idea` | 不提供、不注入 | 不提供、不注入 | 不提供、不注入 |
-| 框架 `framework` | `list/get/save_entity` + 注入索引 | `list/save_foreshadow`（无 `resolve_foreshadow`）+ 注入未回收项 | 不提供、不注入 |
-| 短篇 `short` | 只读 `list/get_entity` + 注入索引 | `list/save/resolve_foreshadow` + 注入 | 提供 + 注入目录 |
-| 长篇 `long` | 全部设定工具 + 注入 | 全部伏笔工具 + 注入 | 提供 + 注入目录 |
-| 通用 `null` | 全部设定工具 + 注入 | 全部伏笔工具 + 注入 | 提供 + 注入目录 |
+| 模式 | 设定卡工具 | 伏笔工具 | `load_skill` 工具 | 每轮目录 / `/` 菜单 / `/命令` |
+|---|---|---|---|---|
+| 脑洞 `idea` | 不提供、不注入 | 不提供、不注入 | 始终提供 | 仅 `enabled && modes.includes('idea')` 的 Skill（内置文风默认不适用，自定义可勾选） |
+| 框架 `framework` | `list/get/save_entity` + 注入索引 | `list/save_foreshadow`（无 `resolve_foreshadow`）+ 注入未回收项 | 始终提供 | 仅适用 `framework` 的启用 Skill |
+| 短篇 `short` | 只读 `list/get_entity` + 注入索引 | `list/save/resolve_foreshadow` + 注入 | 始终提供 | 适用 `short` 的启用 Skill（内置文风默认适用） |
+| 长篇 `long` | 全部设定工具 + 注入 | 全部伏笔工具 + 注入 | 始终提供 | 适用 `long` 的启用 Skill（内置文风默认适用） |
+| 通用 `null` | 全部设定工具 + 注入 | 全部伏笔工具 + 注入 | 始终提供 | 全部启用的 Skill（不论 modes） |
 
-子智能体只拿到只读设定/伏笔/文风目录与 `load_style_skill`，看不到主对话，也不能写设定/伏笔。工具结果中，预期内的拒绝（未绑定、计划模式、冲突、未知/停用 Skill、寻找不到实体/伏笔）统一以「无法执行：…」返回给模型，不中止整轮。
+子智能体只拿到只读设定/伏笔工具、当前模式目录与 `load_skill`，看不到主对话，也不能写设定/伏笔。工具结果中，预期内的拒绝（未绑定、计划模式、冲突、未知/停用/模式不适用的 Skill、寻找不到实体/伏笔）统一以「无法执行：…」返回给模型，不中止整轮。
 
 ### 书籍页面（原作品面板）优化
 
@@ -176,7 +184,7 @@
 - **前缀缓存友好的拼接**：
   - 系统提示 = 基础提示 + 当前技能 + 压缩摘要（只在模式/压缩变化时变）；**不把每轮变化的作品文档清单塞进 system**；
   - 历史按原始落库消息重建，之前的每轮动态上下文不落库、不回放；
-  - 本轮动态块放在作者原文**之前**、历史之后：`<workspace_context>`（当前绑定作品、文档索引、已有作品列表）、`<work_requirements>`（存在 `bible/requirements.md` / `bible/style.md` 时注入，分别截断 2,000 / 1,600 字）、`<story_entities>`（设定卡索引，按模式）、`<foreshadows>`（未回收伏笔，按模式）、`<attachments>`（索引）、`<available_style_skills>`（文风 Skill 目录，按模式，不含正文）、`<current_task>`（当前技能、指令优先级、保存/回复契约与停止条件）；作者原文仍是最后一条消息，不改变原文。`load_style_skill` 加载后的正文才以工具历史出现。
+  - 本轮动态块放在作者原文**之前**、历史之后：`<workspace_context>`（当前绑定作品、文档索引、已有作品列表）、`<work_requirements>`（存在 `bible/requirements.md` / `bible/style.md` 时注入，分别截断 2,000 / 1,600 字）、`<story_entities>`（设定卡索引，按模式）、`<foreshadows>`（未回收伏笔，按模式）、`<attachments>`（索引）、`<available_skills>`（当前模式适用且启用的 Skill 目录，不含正文）、`<current_task>`（当前技能、指令优先级、保存/回复契约与停止条件）；作者原文仍是最后一条消息，不改变原文。`load_skill` 加载后的正文才以工具历史出现。
   - 这样下一轮请求的稳定前缀可覆盖到之前的用户原文；只有末尾动态块和本轮新增消息在变化。模型侧真实缓存命中已由底部用量条统计/展示。
 - **上下文预算**：仍有 60,000 字符的最终历史裁剪兜底；压缩按字符粗估，不是精确 tokenizer 计数。
 - **失败隔离**：标为 `error` 的残缺 assistant 消息留在界面供查看，但不进入后续模型历史/压缩材料；中断时保留的部分正文仍保留在历史里。
@@ -196,7 +204,7 @@
 
 - **连接与模型分层**：`ModelCatalog` 保存多条 `ModelConnection`（名称、厂商模板、Base URL、API Key、可选自定义请求头 JSON）和当前 `activeConnectionId / activeModelId`；每个连接下有多条 `ModelProfile（modelId）`。聊天、压缩、测试都只使用当前选中的那一对；切换连接编辑不会误切当前模型，只有点模型/添加模型才把那一对设为当前。
 - **快捷厂商模板（11 个）**：DeepSeek 官方（默认，带 `deepseek-flash` / `deepseek-v4-pro` 示例项）、OpenAI 官方、OpenRouter、OpenCode Console（`https://opencode.ai/inference/openai/v1`）、OpenCode Go（`https://opencode.ai/inference/go/openai/v1`）、硅基流动、阿里云百炼（兼容模式）、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关。模板只预填根地址与示例模型，不含 Key；本地模板 Key 可留空。
-- **设置弹层（齿轮 SVG 入口）**：标题「设置」加 `?` 说明浮层，分「模型与连接」「参数」「文风 Skills」三个 Tab（带 SVG 图标、选中下划线）；左下角模型入口与聊天底部的未配置提醒都可打开。桌面两栏、手机单列滚动；底部固定取消/保存并使用并避让系统栏/键盘；字段解释文案收进各标签旁 `?` 图标。
+- **设置弹层（齿轮 SVG 入口）**：标题「设置」加 `?` 说明浮层，分「模型与连接」「参数」「Skills」三个 Tab（第三 Tab 为通用 Skills 管理 + 轻量 Markdown 编辑器）（带 SVG 图标、选中下划线）；左下角模型入口与聊天底部的未配置提醒都可打开。桌面两栏、手机单列滚动；底部固定取消/保存并使用并避让系统栏/键盘；字段解释文案收进各标签旁 `?` 图标。
 - **模型与连接 Tab**：连接列表 + 新建连接（快捷模板选择）；编辑连接名、Base URL、API Key（可显示/隐藏）、折叠的自定义请求头；模型列表（当前高亮、点击设为当前、可移除、可手动添加）；下方按当前模型选择「思考强度」；底部删除连接。弹层打开时编辑草稿，取消不污染当前状态。
 - **测试连接**：优先 `GET {baseUrl}/models`，不消耗生成额度；成功显示延迟与发现模型数且可直接把模型放进选择列表。只有网关明确不支持 `/models`（404/405/501）且已有模型名时，才发一条极短的非流式 `POST /chat/completions` 验证模型可用；401/403/429/网络异常直接报明确原因，不回退、不掩盖。
 - **获取模型列表**：`GET {baseUrl}/models` 解析 `data[]` / `models[]` / 字符串数组，去重排序；列表可搜索，点击即添加/设为当前，已存在时显示「使用」。失败给出可读原因（无权限、路径错误、非 JSON、非兼容格式、超时）。
@@ -235,7 +243,7 @@
   - 顶栏依次为菜单、截断标题、模式下拉、作品绑定按钮；作品绑定菜单与下拉为浮层，贴近视口边缘；
   - 书籍面板在手机上全屏：文档 Tab 顶部横向文档条 + 全宽编辑/预览，实体/伏笔 Tab 全宽 chip 换行、`?` 说明按钮可点，导出下拉在视口内；顶部「导出」与底部删除/保存在安全区内；
   - 自动重试状态、错误卡片与「重试这一步」按钮、过程块、产物直达条均已适配窄屏。
-- 输入框：Enter 发送、Shift+Enter 换行；运行中变为停止按钮；发送后清空输入并恢复单行高度（不因历史 placeholder 换行撑高）；`/compact` 仍可手动压缩上下文；输入 `/` 在输入框上方弹命令与文风 Skills 选单（最高 248px，手机 216px 内部滚动；触控项手机 ≥44px）。
+- 输入框：Enter 发送、Shift+Enter 换行；运行中变为停止按钮；发送后清空输入并恢复单行高度（不因历史 placeholder 换行撑高）；`/compact` 仍可手动压缩上下文；输入 `/` 在输入框上方弹命令与Skills 选单（最高 248px，手机 216px 内部滚动；触控项手机 ≥44px）。
 - 左下角模型入口显示「当前连接名 / 当前模型 ID」，尾部是齿轮 SVG（DSH 风格设置入口）；无可用模型时显示「模型设置 / 未配置模型」。
 - **底部用量条**（输入区下方，随 `--kb-inset` / 安全区一起移动）：
   - 每轮从 AI SDK steps 的 usage 读取真实用量（输入、输出、总 token、缓存读 token、推理 token、模型响应耗时、steps、TPS、最后一次请求的 input+output 近似上下文占用），写入该 assistant 消息 `metadata.usage`；请求开启 `stream_options.include_usage`；
@@ -256,16 +264,17 @@
 
 ## 验收与当前证据
 
-- `pnpm typecheck`、`pnpm test`、`pnpm build` 通过；136 个 Vitest 用例（19 个文件）覆盖路径安全/字数/历史裁剪、内存与 IndexedDB 仓储（含模型目录、偏好、goal/plan/todo/附件、实体/伏笔/文风 Skills 与级联删除）、作品绑定切换、自动/手动上下文压缩、前缀缓存消息布局、作品要求/文风注入与截断、压缩摘要约束账本、自动重试与手动重试、原生流桥在首块前 reject 的契约，以及模型连接/模型目录、11 个预设、迁移、测试连接与 `/models` 回退、通用思考强度协议映射、偏好校验/生效、用量遥测与估算兜底、四类平台会话亲和与自定义头覆盖、Android 返回层级优先级与原生拦截同步、消息复制文本提取与剪贴板回退、写章开头重复标题剥离、goal 生命周期/解析/自动续行资格与轮次上限、goal 工具精确 revision/自动轮次仅 complete/blocked、plan 命令/计划校验/计划模式写拒绝/exit_plan_mode 评审存储、todo 校验与上下文注入、附件校验与码点分段读取、子智能体独立只读闭包与并行报告、设定/伏笔校验与索引、预置文风 Skills 与目录/按需加载、模式工具矩阵、导入解析与 v6 持久化级联；`/` 命令/文风 Skill 过滤与停用排除、`/skill` 解析/名称标题匹配/明确加载提示构造、txt/md/json/docx OOXML/ZIP/CRC-32 与导出文件名/MIME。
+- `pnpm typecheck`、`pnpm test`、`pnpm build` 通过；143 个 Vitest 用例（19 个文件）覆盖路径安全/字数/历史裁剪、内存与 IndexedDB 仓储（含模型目录、偏好、goal/plan/todo/附件、实体/伏笔/通用 Skills、v6→v7 迁移与级联删除）、作品绑定切换、自动/手动上下文压缩、前缀缓存消息布局、作品要求/文风注入与截断、压缩摘要约束账本、自动重试与手动重试、原生流桥在首块前 reject 的契约，以及模型连接/模型目录、11 个预设、迁移、测试连接与 `/models` 回退、通用思考强度协议映射、偏好校验/生效、用量遥测与估算兜底、四类平台会话亲和与自定义头覆盖、Android 返回层级优先级与原生拦截同步、消息复制文本提取与剪贴板回退、写章开头重复标题剥离、goal 生命周期/解析/自动续行资格与轮次上限、goal 工具精确 revision/自动轮次仅 complete/blocked、plan 命令/计划校验/计划模式写拒绝/exit_plan_mode 评审存储、todo 校验与上下文注入、附件校验与码点分段读取、子智能体独立只读闭包与并行报告、设定/伏笔校验与索引、预置Skills 与目录/按需加载、模式工具矩阵、导入解析与 v6 持久化级联；`/` 命令/Skill 过滤与停用排除、`/skill` 解析/名称标题匹配/明确加载提示构造、txt/md/json/docx OOXML/ZIP/CRC-32 与导出文件名/MIME。
 - 桌面 Electron 真机窗口已用本地 mock OpenAI 兼容网关验证：新建并绑定《长夜行》→ 写第一章 → 过程块/思考/工具结果 → 作品面板查看 → `/compact`；注入 503 后可见自动重试状态，失败卡片可手动重试且不重复用户消息。模型设置验证了旧配置迁移、测试连接（70 ms / 3 个模型）、拉取并添加模型、快捷模板（现为 11 个，新增 OpenCode Console / Go）、新建第二个连接并保存、切回旧连接与刷新持久化。
 - Android 真机（Lenovo L71091 / Android 12，targetSdk 35）已用同一 mock 验证：新建并绑定《雨夜行》→ 写第一章 → 作品面板；`/compact` 成功；注入 503 后原生桥自动重试成功并显示「自动重试 1 次」，手动重试不重复用户消息；模型设置测试连接经原生桥成功（42 ms / 3 个模型）、添加 `mock-writer` 保存后刷新/冷启动保持。edge-to-edge 下状态栏/导航栏图标可见、`top=36 / bottom=40`，侧栏、设置弹层均在安全区内；切到真实 LatinIME 键盘 `keyboard=303` 后输入区上移到键盘上方，设置弹层收缩到 441px 仍完整显示。早先 360×724 的欢迎页 2×2 + 输入区常驻也通过。
 - 本轮新增验证（同一 mock 回传 usage）：桌面设置两个 Tab 与校验、单模型思考强度「高」保存刷新保持且请求体带 `reasoning_effort=high`、自动压缩/阈值/窗口/步骤/重试偏好保存刷新保持；未配置提醒点击发送保留草稿、点击去配置进入设置、配置后提醒消失；桌面底部用量条显示 `1 轮 2 步 · 用量 1.8k tok · 命中率 56.3% · 上下文 1%`，手机收成 `8 轮 8 步 · 用量 2k tok · 上下文 1%`，真实键盘下（keyboard=303；数字键盘 263）设置弹层缩到 481px、底部按钮与焦点输入仍完整可见；Android 上未配置 DeepSeek 提醒显示（166×27px）并成功快捷跳回设置。
 - **消息复制（本轮真实验证）**：Electron 真窗口用真实鼠标点击助手消息「复制」，系统剪贴板与最终回复逐字一致（仅正文，不含执行过程、工具步骤或状态）；点击用户消息「复制」得到用户原文；按钮显示「已复制」。Android 真机（Lenovo L71091，解锁并前台）点按用户消息复制后，聚焦输入框并 `KEYCODE_PASTE`，输入框得到原文；点按助手消息复制后粘贴，只得到最终回复文本；手机复制按钮 58×32 且常驻可见。
 - **提示词/上下文契约（本轮自动化验证）**：单元测试捕获真实 AI SDK 请求体，确认 system 含指令优先级与保存契约；动态块位于作者原文之前且含 `<workspace_context>` / `<work_requirements>` / `<current_task>`；`bible/requirements.md` 与 `bible/style.md` 被注入并截断；压缩摘要提示含四节约束账本；`write_chapter` 开头重复的 Markdown/章节/标题行被剥除且其余正文逐字保留。**这些提示词改动的真实模型质量收益尚未验证**（当前无真实厂商凭据）。
 - **DSH 式长任务（本轮验证）**：Electron 真窗口 `/goal 连续写完…` 后 mock 日志 `goalRound=true`、模型 `update_goal(complete)`，任务条显示「目标 · 已完成 1/256 轮」且会话标题取目标摘要；`/goal` 查看与 `/goal clear` 生效；`/plan <任务>` 日志 `plan=true`，出现含 Markdown 预览/反馈输入/继续规划/批准并执行/收起的计划审阅卡，带意见继续规划会在计划模式内再提交计划，批准后卡片消失、任务条清除、approval 轮日志 `plan=false`；`/plan` 与 `/plan off` 不产生模型请求。`todo_write` 触发后任务清单 1/3 显示在输入区上方。回形针选择 `sample-attachment.md` 后出现待发送 chip，发送后用户气泡显示 `sample-attachment.md / 126 字`，模型请求带 `<attachments>` 索引。Android 真机（Lenovo L71091，解锁并前台）重复验证：goal 自动续行完成、计划审阅卡 336×304 位于输入区上方且无横向溢出、任务清单 336×116 与 composer/用量条完整可见；点回形针真实打开 DocumentsUI，进入「下载」选择文件后回到应用出现 chip，发送后请求日志 `attach=true`。子智能体仅由假模型自动化验证，尚未在真机/真实模型上触发。
-- **故事知识、文风 Skills 与书籍页面（2026-12-17 验证）**：Electron 真窗口 `BIBLE_TEST` 通过模型工具创建人物/地点/物品/势力四类设定与一条伏笔；下一轮 mock 日志 `entities=true foreshadows=true styleCatalog=true`。书籍面板 Tab 显示 `文档 1 / 设定实体 4 / 伏笔 1`，点「人物」筛选与点卡片展开详情、点伏笔展开内容；`RESOLVE_TEST` 经 `list_foreshadows`→`resolve_foreshadow` 回收后，「已回收 1」筛选与展开显示回收说明。设置第三 Tab「文风 Skills」自动提供 6 个预设（末日废土/种田经营/修仙问道/古龙风/悬疑冷峻/都市烟火），Electron 与 Android 真机（系统 DocumentsUI 选择 `style-import.md`）均成功导入 2 个自定义 Skill；发送 `STYLE_TEST` 首请求 `styleCatalog=true loadedSkill=false`，模型调用 `load_style_skill(gulong)` 后第二请求 `loadedSkill=true`。Android 真机书籍面板真实 `adb tap` 切 Tab、点「人物」筛选、点实体展开详情，无横向溢出，升级后旧设定/伏笔保留；设置三 Tab 等宽无溢出。**文风 Skill 对真实模型的输出质量影响尚未验证**。
-- **交互修复第二轮（Electron + Android 真机验证）**：`/` 菜单在 Electron 显示 8 命令 + 8 启用 Skill，键盘 ArrowDown/Enter 与点选「古龙风」填入 `/skill gulong `，发送后 mock 出现 `load_style_skill` 工具步骤并按需回复；Android `/` 面板 336×250px、真实点按 `古龙风` 后填入并 tap 发送，完成同一工具步骤，无横向溢出。设置/文风/书籍说明已收进 `?` 图标；Android 真实点按 `?` 弹层落在视口内（CSS 48..348 × 227..413）、点外部关闭；Electron 字段 `?` 不夺走输入焦点。文档/实体/文风指引 Markdown 预览在两端验证（实体 `硬约束/当前状态` 渲染为 h1+h2 与列表，可切原文）；Android 文档预览修复为 336px 全宽（评审桌面 181px 窄栏问题）。书籍导出下拉 Electron 捕获 Blob 验证四格式名称/魔数/字节；Android 真实点按四格式导出到 Downloads（`雨夜行.docx` 4941 B，python-docx 打开 19 段、标题加粗；`雨夜行.txt` 926 B、`雨夜行.md` 894 B、`雨夜行.json` 1199 B 并可解析），逐个提示「已导出到：…」。Android 竖屏锁定验证：强制 `user_rotation=1` 仍为 `360×800 / ROTATION_0 / portrait-primary`。最终 Android APK `output/novel-harness-v0.1.0-20261217-2203.apk`，SHA256 `6316bce82197051552a94ae0833d5a112e0074a9549b8605bf3f9ce9c91270db`；已实装并复验文档预览布局。
-- **第二轮限制**：DOCX 为最小 OOXML（粗体标题/段落/列表，无图片/页眉页脚/复杂样式）；Electron 导出由浏览器下载触发系统保存对话框，自动化仅验证到 Blob，未自动操作原生对话框；Android 竖屏锁定应用于所有屏幕尺寸；`/skill` 用户气泡显示明确请求文案而非隐藏提示。
+- **故事知识、旧文风 Skills 与书籍页面（2026-12-17 第二轮历史验证；通用 Skills 见下条）**：Electron 真窗口 `BIBLE_TEST` 通过模型工具创建人物/地点/物品/势力四类设定与一条伏笔；下一轮 mock 日志 `entities=true foreshadows=true styleCatalog=true`。书籍面板 Tab 显示 `文档 1 / 设定实体 4 / 伏笔 1`，点「人物」筛选与点卡片展开详情、点伏笔展开内容；`RESOLVE_TEST` 经 `list_foreshadows`→`resolve_foreshadow` 回收后，「已回收 1」筛选与展开显示回收说明。设置第三 Tab「Skills」自动提供 6 个预设（末日废土/种田经营/修仙问道/古龙风/悬疑冷峻/都市烟火），Electron 与 Android 真机（系统 DocumentsUI 选择 `style-import.md`）均成功导入 2 个自定义 Skill；发送 `STYLE_TEST` 首请求 `styleCatalog=true loadedSkill=false`，模型调用 `load_skill(gulong)` 后第二请求 `loadedSkill=true`。Android 真机书籍面板真实 `adb tap` 切 Tab、点「人物」筛选、点实体展开详情，无横向溢出，升级后旧设定/伏笔保留；设置三 Tab 等宽无溢出。**Skill 对真实模型的输出质量影响尚未验证**。
+- **交互修复第二轮历史记录（Electron + Android 真机验证；`/skill` 写法已由第三轮 `/<命令>` 取代）**：`/` 菜单在 Electron 显示 8 命令 + 8 启用 Skill，键盘 ArrowDown/Enter 与点选「古龙风」填入 `/skill gulong `，发送后 mock 出现 `load_skill` 工具步骤并按需回复；Android `/` 面板 336×250px、真实点按 `古龙风` 后填入并 tap 发送，完成同一工具步骤，无横向溢出。设置/文风/书籍说明已收进 `?` 图标；Android 真实点按 `?` 弹层落在视口内（CSS 48..348 × 227..413）、点外部关闭；Electron 字段 `?` 不夺走输入焦点。文档/实体/文风指引 Markdown 预览在两端验证（实体 `硬约束/当前状态` 渲染为 h1+h2 与列表，可切原文）；Android 文档预览修复为 336px 全宽（评审桌面 181px 窄栏问题）。书籍导出下拉 Electron 捕获 Blob 验证四格式名称/魔数/字节；Android 真实点按四格式导出到 Downloads（`雨夜行.docx` 4941 B，python-docx 打开 19 段、标题加粗；`雨夜行.txt` 926 B、`雨夜行.md` 894 B、`雨夜行.json` 1199 B 并可解析），逐个提示「已导出到：…」。Android 竖屏锁定验证：强制 `user_rotation=1` 仍为 `360×800 / ROTATION_0 / portrait-primary`。最终 Android APK `output/novel-harness-v0.1.0-20261217-2203.apk`，SHA256 `6316bce82197051552a94ae0833d5a112e0074a9549b8605bf3f9ce9c91270db`；已实装并复验文档预览布局。
+- **通用 Skills、模式多选、轻量 Markdown 编辑器与导出标题（2026-12-17 第三轮验证，Electron + Android 真机 L71091）**：v6 库自动迁 v7，原 8 个文风 Skill 保留且内置补 modes [short,long]、自定义补四模式；设置第三 Tab 为 Skills，列表展示 /命令、预设/自定义、适用模式 badges 与编辑按钮；Electron 新建 idea-jam（仅勾脑洞）并点 Markdown 工具条「标题」把行转为 `##` 且预览 h2，保留系统命令 /goal 被就地报错不关闭；frontmatter 导入 outline-check → 单条 [框架,长篇]，编辑追加脑洞/短篇保存成功；测试 Skill 已删除。`/` 菜单以 /gulong、/outline-check 等 /命令 展示、无 /skill token；显式 /gulong 直接内联 <skill_content>（mock loadedSkill=true，无额外工具步），气泡/复制显示简洁 /gulong 请求；切脑洞后隐藏内置文风，/gulong 返回仅适用短篇/长篇的回执并保留草稿，/idea-jam 可显式加载；恢复通用。Android 真机 / 面板 8 命令 + 9 启用 Skill（无 /skill 写法）、真实点按 /gulong 与框架模式点按 /outline-check 均直接加载；DocumentsUI 真实导入 frontmatter Skill 成功，设置编辑器单列无横向溢出，编辑追加短篇保存后删除测试 Skill。导出：Electron 会话标题为「写第一章…《一只碗》。」时 txt 文件名仍为长夜行.txt；Android 绑定雨夜行真实导出 /storage/emulated/0/Download/雨夜行.txt，内容首行《雨夜行》，测试文件已删。最终 APK output/novel-harness-v0.1.0-20261217-2256.apk，SHA256 42dba050a9e80b59f6f4a593a769ed5c3365a69ce571882646b2905c03d897f4。
+- **限制（含第三轮）**：通用 Skill 编辑器为轻量 Markdown（工具条+实时预览；frontmatter 仅简单 key:value；预设不可删、无恢复默认按钮；显式 /xxx 直接内联完整正文，一次一个 Skill，不支持参数语法）；DOCX 为最小 OOXML（粗体标题/段落/列表，无图片/页眉页脚/复杂样式）；Electron 导出由浏览器下载触发系统保存对话框，自动化仅验证到 Blob，未自动操作原生对话框；Android 竖屏锁定应用于所有屏幕尺寸；`/skill` 用户气泡显示明确请求文案而非隐藏提示。
 - 会话亲和（本轮自动化验证，真实 AI SDK + 注入 fetch）：OpenCode Console 与 Go 均带 `x-opencode-session` 且同会话多轮值一致；OpenRouter 带 `x-session-id`、xAI 带 `x-grok-conv-id`、OpenAI 官方 body 带 `prompt_cache_key`；普通网关/DeepSeek 不附加；用户自定义同名头大小写不敏感覆盖；agent 多轮与压缩摘要共用一个会话键；testModelConnection 的 `/models`→chat 回退复用一次性键。未用真实 OpenCode/OpenRouter/xAI/OpenAI 账号做线上缓存命中实测。
 - **未做真实模型厂商验证**：所有运行证据来自本地 mock；没有可用的真实网关凭据用于本轮烟测。详见 README 的「验证状态」。
 - Android 返回键（Lenovo L71091 / Android 12 真机）：下拉菜单/侧栏/作品面板/设置逐层收起；设置内下拉先于弹层关闭；键盘弹起时先收键盘（keyboard=303→0）不退出；主页面第一次返回 Toast「再按一次返回退出」、2 秒后重置、立即再按才退出到系统桌面；全程 `MainActivity` 保持前台直到最终退出。

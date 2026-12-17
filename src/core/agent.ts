@@ -287,7 +287,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           await repo.updateSession(session.id, { title });
         }
       } else {
-        title = Array.from(turnText.replace(/\s+/g, ' ')).slice(0, 24).join('');
+        title = Array.from((input.userMetadata?.displayText ?? turnText).replace(/\s+/g, ' ')).slice(0, 24).join('');
         await repo.updateSession(session.id, { title });
       }
     }
@@ -312,7 +312,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   const knowledgeTools = createKnowledgeTools({ repo, sessionId: session.id, binding, mode: session.mode });
   const tools: HarnessTools = { ...writingTools, ...controlTools, ...knowledgeTools };
   const knowledgeAccess = knowledgeAccessForMode(session.mode);
-  const [works, docs, attachments, entities, foreshadows, styleSkills] = await Promise.all([
+  const [works, docs, attachments, entities, foreshadows, skills] = await Promise.all([
     repo.listWorks(),
     session.workspaceId === null ? Promise.resolve([]) : repo.listDocuments(session.workspaceId),
     repo.listAttachments(session.id),
@@ -322,7 +322,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     session.workspaceId !== null && knowledgeAccess.foreshadows !== 'none'
       ? repo.listForeshadows(session.workspaceId)
       : Promise.resolve([]),
-    knowledgeAccess.style ? repo.listStyleSkills() : Promise.resolve([]),
+    repo.listSkills(),
   ]);
   const work: Work | null = works.find((item) => item.id === session.workspaceId) ?? null;
   const system = buildSystemPrompt(session.mode, session.contextSummary, { planMode: session.planMode === true });
@@ -364,7 +364,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       entities,
       foreshadows,
       latestChapter: latestChapterFromDocuments(docs),
-      styleSkills: knowledgeAccess.style ? styleSkills : [],
+      skills,
     });
     const modelMessages = await makeModelMessages(previousUi, tools, turnText, turnContext);
     const result = streamText({

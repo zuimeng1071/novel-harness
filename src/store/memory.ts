@@ -4,7 +4,7 @@ import type {
   ModelSettings,
   Session,
   SessionMode,
-  StyleSkill,
+  Skill,
   StoredAttachment,
   StoredDocument,
   StoredMessage,
@@ -21,6 +21,7 @@ import {
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { newId } from '../core/ids.js';
 import type { CreateSessionInput, HarnessRepository } from '../core/repository.js';
+import { normalizeStoredSkill } from '../core/skills.js';
 
 export function defaultSettings(): ModelSettings {
   return { ...DEFAULT_MODEL_SETTINGS };
@@ -48,7 +49,7 @@ export function createMemoryRepository(seed?: {
   const attachments = new Map<string, StoredAttachment>();
   const entities = new Map<string, WorkEntity>();
   const foreshadows = new Map<string, Foreshadow>();
-  const styleSkills = new Map<string, StyleSkill>();
+  const skills = new Map<string, Skill>();
   let settings: ModelSettings = normalizeModelSettings(seed?.settings);
   let modelCatalog: ModelCatalog | null =
     seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);
@@ -238,16 +239,17 @@ export function createMemoryRepository(seed?: {
       if (item !== undefined && item.workId === workId) foreshadows.delete(foreshadowId);
     },
 
-    async listStyleSkills() {
-      return [...styleSkills.values()]
+    async listSkills() {
+      return [...skills.values()]
+        .map((skill) => normalizeStoredSkill(skill))
         .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
         .map((skill) => ({ ...skill }));
     },
-    async putStyleSkill(skill) {
-      styleSkills.set(skill.id, { ...skill });
+    async putSkill(skill) {
+      skills.set(skill.id, normalizeStoredSkill({ ...skill, modes: [...skill.modes] }));
     },
-    async deleteStyleSkill(id) {
-      styleSkills.delete(id);
+    async deleteSkill(id) {
+      skills.delete(id);
     },
 
     async getSettings() {
@@ -276,7 +278,7 @@ export function createMemoryRepository(seed?: {
       attachments.clear();
       entities.clear();
       foreshadows.clear();
-      styleSkills.clear();
+      skills.clear();
       settings = normalizeModelSettings(seed?.settings);
       modelCatalog = seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);
       preferences = normalizeGenerationPreferences({

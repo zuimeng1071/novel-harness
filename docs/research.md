@@ -160,7 +160,7 @@ DSH 的插件生态已有小说工作台类插件（如把书库、人物、大�
 - [MyNovel](https://github.com/xiaofeng-928/chinese-longnovel-skill)与[记忆协议](https://github.com/jiaw-Zh/long-novel-writer/blob/main/references/memory-protocol.md)都把伏笔/因果债当作长期账本：记录埋设证据与应回收点、在写前读取未回收项、回收要有正文证据；旧项目 `foreshadow-board.ts` 用 `STALE_AFTER_CHAPTERS=5` 标「久未回收」，区分 BURIED / RETRIEVED，并有回收说明。
 - **本版取舍**：`Foreshadow {content, plantedChapter, status: open|resolved, resolvedChapter, resolution}`；每轮只注入 open 项，按 `最新已保存章 - 埋设章 >= 5` 标久未回收；`save_foreshadow` 仅在正文埋下后登记，`resolve_foreshadow` 必须有回收说明（可在正文兑现后调用），不提前揭晓；不做自动抽取、自动结算、定时提醒或质量闸。
 
-### 9.3 文风：从自动注入样段改为按需加载「文风 Skills」
+### 9.3 文风：从自动注入样段改为按需加载「文风 Skills」（第二轮历史；第三轮已泛化为通用 Skills，见第 11 节）
 
 - **few-shot / 风格样例的最佳实践**：Alibaba Cloud 的[Prompt 样例库](https://www.alibabacloud.com/help/zh/model-studio/prompt-sample-optimization/)与 [Statsig 的 few-shot 指南](https://www.statsig.com/perspectives/fewshotpromptingguide)都指出相关示例能稳定风格、格式与行为，但应精选少量、与任务相关，避免挤占上下文；旧项目 `style-library.ts` 也采用「最多 3 条 / 1200 字 + 相关性排序 + 只供语感不要照抄」的限制。
 - **用户决定**：原方案的全局文风库样本（自动挑 3 条塞入上下文）改为 **DSH 式文风 Skills**：一种文风一个 Skill；设置页「文风 Skills」管理预设与自定义。参考已安装 DSH 的 `dsh-skill` / `dsh-tool-skill` / `dsh-skill-filesystem` 文档：会话自动发布持久目录（name + description，不含正文），模型先看目录，在需要时调用 `skill` 精确加载，工具返回规范 `<skill_content>` 正文并留在工具历史；用户也可 `/name` 显式调用（本版未实现后者）。
@@ -179,9 +179,9 @@ DSH 的插件生态已有小说工作台类插件（如把书库、人物、大�
 | `suspense` | 悬疑冷峻 | 悬疑作家我会修空调访谈：气氛由外向内分层、让日常先正常再出现不对劲、公平伏笔与连点成面（[中国作家网](https://www.chinawriter.com.cn/n1/2022/0901/c441011-32517558.html)）→ 受限视角/信息差、可回看线索、具体异常细节、避免万能反转 |
 | `slice-of-life` | 都市烟火 | 日常治愈/市井生活类写作共识（与旧项目「烟火气、小人物奋斗」教训一致）→ 生活质感、自然对话与停顿、克制不煽情、普通人尊严、小行动推动成长 |
 
-**仍待作者看/定的点**：预设数量与具体风格清单（是否加赛博朋克、克苏鲁、言情等）；是否允许在线编辑预设内容或新增 Skill 编辑器；是否需要用户显式 `/文风名` 调用（类似 DSH `/name`）；是否保留「自动注入少量样段」作为可选开关；真实模型上哪种方式对文风稳定性和内容原创性更优，需要作者提供可用网关做 A/B。
+**第二轮时仍待定的点（第三轮已决策）**：预设可在线编辑（保留不可删）、新增轻量 Markdown Skill 编辑器、显式 `/<命令>` 调用（直接内联正文）、Skill 适用模式多选（枚举集中在 `session-mode.ts`）；是否保留「自动注入少量样段」目前不做（仍按需/显式加载），真实模型下不同 Skill 的触发准确性/收益仍需作者提供网关做 A/B。
 
-## 10. 交互与导出修复（2026-12-17 第二轮）
+## 10. 交互与导出修复（2026-12-17 第二轮历史记录；`/skill` 写法在第三轮已改为 `/<命令>`，见第 11 节）
 
 这一轮针对作者实测后反馈的四类缺陷与导出优化，没有引入新依赖：
 
@@ -192,3 +192,30 @@ DSH 的插件生态已有小说工作台类插件（如把书库、人物、大�
 - **手机竖屏锁定**：直接在 AndroidManifest 为 `MainActivity` 声明 `screenOrientation="portrait"`，无需额外 JS 调用；真机为横屏请求后仍保持 `360×800`。这是整应用（含所有 Android 屏幕尺寸）锁定，未做平板自适配/按设备切换。同时修复了手机文档 Tab 原 128px 左列挤压编辑区的问题，改成上方横向文档条 + 下方全宽编辑/预览。
 
 **后续待定**：DOCX 是否需模板/样式、表格与封面；是否将平板从竖屏锁定改回自适应；说明浮层是否继续覆盖预设描述/空状态；`/skill` 是否支持用户自定义显式别名或 `/name` 直接加载。
+
+## 11. 第三轮调研与决策：通用 Skills、多选适用模式、轻量 Markdown 编辑器与 `/<命令>`（2026-12-17）
+
+### 11.1 需求与 DSH 交互纠正
+
+- 作者要求把文风库进一步抽象为 **Skills（不止文风，可导入）**、**可多选适用模式**、**轻量级 md 编辑器**，并修复「导出标题应为文章标题而不是会话标题」。
+- 作者随后纠正：`/命令` 设计应与 DSH 一致——**触发命令是 Skill 自己的 `/<name>`**（如 `/gulong`、`/outline-check`），而不是客户端再造 `/skill <name>` 这种非 DSH 语法。本版据此删除 `/skill <name> [请求]` 的转换路径，仅保留旧写法的迁移回执。
+- **显式调用语义**：作者发送 `/<命令> [请求]` 表示「我已明确要求加载此 Skill」，客户端直接校验并取得正文，以 `<skill_content>` 内联进本轮作者消息，再附请求；不让模型先做一轮 `load_skill` 工具调用（省一步、避免模型把显式命令又当普通文本）。模型仍可自主通过始终可用的 `load_skill(name)` 加载目录中契合的 Skill（工具历史保留）。界面不展示长篇正文：消息 metadata `displayText` 只存 `/命令 请求`，供气泡/复制/自动标题使用，完整正文仍在 user 消息正文里供模型与审计。
+- **适用模式**：`SessionMode` 枚举唯一放在 `src/core/session-mode.ts`（常量对象 + 同名 union 类型，避免 TS 关键字 enum 与字符串字面量摩擦），保存 `idea/framework/short/long` 与中文标签/规范化函数；`Skill.modes: SessionMode[]` 多选。规则：`enabled && (会话 mode === null || modes.includes(mode))` 才进入每轮目录、`/` 菜单和显式调用；通用会话 `mode===null` 可用全部启用 Skill。内置文风预设默认 `[short,long]`（保留第二轮「脑洞/框架不自动注入文风」的策略），作者可在编辑器改；自定义 Skill 可勾选任意模式（如仅脑洞的 idea-jam、只用于框架/长篇的 outline-check）。`knowledgeAccessForMode` 不再管 style 权限，仅保留设定/伏笔工具裁剪；`load_skill` 工具始终存在以支持加载适用于任意模式的通用 Skill。
+- **条目泛化**：`StyleSkill` 更名 `Skill`（保留类型别名）；IndexedDB v7 `skills` store，从 v6 旧 `styleSkills` 迁移保留编辑内容/启停/id/name，旧内置补 `[short,long]`、旧自定义样段补四模式；`seedBuiltinSkills` 改为只补缺失预设，**不覆盖作者编辑过的内置 Skill**（使编辑器可编辑预设有意义）。目录标签 `<available_skills>`、工具 `load_skill`、渲染通用边界（「按其中的方法、流程与约束完成当前任务」），而不再只限文风语感。
+
+### 11.2 导入与编辑器
+
+- **可导入格式**：新通用 Skill JSON（`{skills:[…]}`/数组，支持 `modes`、`enabled`，`modes` 缺省四模式）；旧 `{samples:[…]}` JSON 与无 frontmatter 的 Markdown `---` 分片继续兼容为自定义文风样段 Skill（`[short,long]`，正文带不要照抄提示）；新增带 YAML frontmatter 的 Markdown/TXT 作为**单个通用 Skill**（简单 `key: value`：`name/command/title/description/modes/enabled`）。基于零新增依赖与安全边界，不引入完整 YAML 解析器/嵌套 frontmatter；名称走统一 slug + 保留命令/重名后缀（最多 50）。
+- **轻量 Markdown 编辑器**：沿用「原文 + 可选预览」思路；编辑器采用原生 textarea + 纯函数格式变换（粗体、标题、列表、引用、代码、链接、分隔线，返回新选区）+ 右侧/下方 marked+DOMPurify 实时预览。未引入 ProseMirror/TipTap/CodeMirror 等重型富文本依赖：需求是轻量指令包编辑而非所见即所得排版，维持纯文本可迁移、可测试、移动端不卡。移动端 ≤820px 时字段、正文、预览均单列堆叠；桌面正文/预览两列。校验失败在对应字段就地 `role=alert`，不关闭、不丢草稿；保存保留原 id/createdAt/builtin（预设可编辑、仅自定义可删）。本轮实测捕获并修复了 `.skill-editor__field input` 样式污染 checkbox 开关宽高的问题（用 `:not([type='checkbox'])` 排除）。
+- **预设定位**：6 个内置文风预设保持原创指引与示例、可编辑/启停/不可删；可导入或新建任意非文风流程（大纲体检、拆书、修订、去 AI 味、设定整理等），由 `modes` 控制出现时机；没有内置非文风预设，界面 `?` 说明与文档举出用途示例。
+
+### 11.3 导出标题缺陷
+
+- **问题**：会话自动标题（如「写第一章，林青被赵虎克扣口粮，标题叫《一只碗》。」）与作品/文章标题（《长夜行》/《雨夜行》）是两件事；导出文件名/内容标题若回退到会话标题，会得到长会话标题命名的文件。
+- **修复**：`src/core/export.ts` 新增纯函数 `resolveExportTitle(workTitle, documents)`：作品/文章标题去空白非空优先 → 首篇文档标题 → 「未命名作品」，**不接收也不使用会话标题**；`WorkspacePanel` 不再依赖 `session` prop，所有 txt/md/docx/json 导出一律传入此标题作为文件名与内容标题。真机/真窗口与单测均覆盖「会话标题为长标题时导出仍为 `长夜行.txt` / `雨夜行.txt`」。
+
+### 11.4 验证与后续
+
+- 自动化：19 文件 / 143 用例通过；新增/更新 `SessionMode` 与多选 modes、`validateSkillInput`、frontmatter/JSON/兼容导入、seed 不覆盖编辑、v6→v7 迁移、目录模式过滤、`load_skill` 工具面、`/<命令>` 菜单/解析/拒绝/内联 prompt、`applyMarkdownEdit`、`resolveExportTitle`；`message-copy` 覆盖显式 Skill 复制简洁文本。
+- 真窗口/真机：Electron 与 Lenovo L71091（Android 12）验证迁移、编辑器新建/编辑/校验/导入、模式切换过滤与拒绝保留草稿、显式 `/gulong` 与 `/outline-check` 直接加载、导出标题与文件清理；细节见 README「验证状态」。
+- **仍待定/未验证**：真实模型对通用 Skill 指引（非文风流程）的遵循质量需真实网关 A/B；是否支持 Skill 参数（`/<name> args`）、每 Skill 指定模型/工具权限、版本与恢复默认、按作品覆盖、外部 Skill 目录热加载；是否需要在「脑洞/框架」默认启用内置文风预设（目前作者可在编辑器勾选）；Markdown 编辑器是否升级到语法高亮/预览滚动同步/图片上传；DOCX 模板化与单篇导出；完整 YAML frontmatter 解析。

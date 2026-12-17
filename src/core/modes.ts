@@ -1,4 +1,4 @@
-import type { SessionMode } from './types.js';
+import { SessionMode, SESSION_MODES } from './session-mode.js';
 
 export interface WritingSkill {
   id: SessionMode;
@@ -57,7 +57,7 @@ export const SKILLS: Record<SessionMode, WritingSkill> = {
 
 export const MODE_OPTIONS: ReadonlyArray<{ value: SessionMode | null; label: string }> = [
   { value: null, label: '通用' },
-  ...Object.values(SKILLS).map((skill) => ({ value: skill.id, label: skill.label })),
+  ...SESSION_MODES.map((mode) => ({ value: mode, label: SKILLS[mode].label })),
 ];
 
 export function skillOf(mode: SessionMode | null): WritingSkill | null {
