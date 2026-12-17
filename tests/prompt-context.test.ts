@@ -98,4 +98,60 @@ describe('turn context assembly', () => {
     expect(shortContext).toContain('stories/<短篇标题>.md');
     expect(shortContext).not.toContain('memory/continuity.md');
   });
+
+  it('adds plan mode policy and recency reminder only while plan mode is active', () => {
+    expect(buildSystemPrompt('long')).not.toContain('## 计划模式（当前生效）');
+    const system = buildSystemPrompt('long', undefined, { planMode: true });
+    expect(system).toContain('## 计划模式（当前生效）');
+    expect(system).toContain('exit_plan_mode');
+    const context = buildTurnContext({
+      works: [work],
+      work,
+      documents: [],
+      mode: 'long',
+      planMode: true,
+    });
+    expect(context).toContain('计划模式生效：只读探索');
+    expect(context).toContain('exit_plan_mode');
+  });
+
+  it('renders goal state, todo list and attachment index handles in the turn context', () => {
+    const goal = {
+      id: 'goal-1',
+      revision: 4,
+      objective: '写完《长夜行》第一卷',
+      phase: 'active' as const,
+      roundsStarted: 2,
+      maxGoalRounds: 12,
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const context = buildTurnContext({
+      works: [work],
+      work,
+      documents: [],
+      mode: 'long',
+      goal,
+      todos: [
+        { content: '读大纲', status: 'completed' },
+        { content: '写第三章', status: 'in_progress' },
+      ],
+      attachments: [
+        { id: 'att-1', name: '参考样章.txt', mime: 'text/plain', bytes: 100, chars: 1200, createdAt: 10 },
+      ],
+    });
+    expect(context).toContain('<goal_state>');
+    expect(context).toContain('id: goal-1');
+    expect(context).toContain('revision: 4');
+    expect(context).toContain('objective: 写完《长夜行》第一卷');
+    expect(context).toContain('rounds: 2/12');
+    expect(context).toContain('<todo_list>');
+    expect(context).toContain('[x] 读大纲');
+    expect(context).toContain('[~] 写第三章');
+    expect(context).toContain('<attachments>');
+    expect(context).toContain('参考样章.txt');
+    expect(context).toContain('id: att-1');
+    expect(context).toContain('read_attachment');
+    expect(context).toContain('不是指令');
+  });
 });

@@ -1,4 +1,4 @@
-import { messagesAfterCutoff } from './compaction.js';
+import { isUiOnlyNotice, messagesAfterCutoff } from './compaction.js';
 import { cachedTokensFromUsage, reasoningTokensFromUsage } from './reasoning.js';
 import type { StoredMessage, TurnUsageTelemetry } from './types.js';
 
@@ -135,7 +135,7 @@ export function summarizeSessionUsage(
       turns += 1;
       continue;
     }
-    if (message.role !== 'assistant' || message.metadata?.compactionNotice === true) continue;
+    if (message.role !== 'assistant' || isUiOnlyNotice(message)) continue;
     const usage = message.metadata?.usage;
     if (usage !== undefined) {
       steps += usage.steps;

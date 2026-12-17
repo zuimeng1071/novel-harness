@@ -23,8 +23,8 @@ React UI (src/app) ──useHarness──> core/agent.runAgentTurn ──AI SDK 
 ```
 src/
   core/
-    types.ts             Session / Work / StoredMessage（metadata.usage）/ StoredDocument / ModelSettings
-    repository.ts        仓储接口（会话、消息、作品、文档、旧设置、模型目录、生成偏好）
+    types.ts             Session（goal/planMode/planReview/todos）/ Work / StoredMessage（goalRound/attachments/usage）/ StoredAttachment / ModelSettings
+    repository.ts        仓储接口（会话、消息、作品、文档、附件、旧设置、模型目录、生成偏好）
     ids.ts               id 生成
     modes.ts             四种技能提示词与 MODE_OPTIONS
     prompts.ts           buildSystemPrompt（稳定前缀）+ buildTurnContext（作品要求/文风/任务卡）
@@ -41,9 +41,16 @@ src/
     usage.ts             steps usage 聚合遥测、会话用量汇总、字符估算兜底、格式化
     retrying-fetch.ts    首包前自动重试包装 fetch
     compaction.ts        自动/手动上下文压缩、notice、可见消息选择
+    goal.ts              长期目标状态/命令解析/生命周期（active/paused/blocked/complete）、goal_round 提示
+    plan.ts              /plan 命令解析、计划 Markdown 校验、计划模式提示
+    todos.ts             todo 清单校验/计数/上下文渲染
+    attachments.ts       文本附件校验、元数据、按码点分段读取
+    attachment-tools.ts  list_attachments / read_attachment 只读工具（主子智能体共用）
+    control-tools.ts     get_goal/create_goal/update_goal、exit_plan_mode、todo_write、subagent、附件工具
+    subagent.ts          小说特化只读子智能体：四种角色、独立上下文、并行任务、最多 6 步
     agent.ts             runAgentTurn：持久化用户消息 → 压缩 → 组上下文 → streamText 工具循环 → 存 assistant
   store/
-    db.ts                IndexedDB `novel-harness` v3，idb 封装（含 modelCatalog）
+    db.ts                IndexedDB `novel-harness` v4，idb 封装（含 modelCatalog 与 attachments）
     memory.ts            测试/演示用内存仓储 + 设置归一化
   platform/
     fetch.ts             resolvePlatformFetch：Electron 桥 / Android 桥 / 浏览器 fetch
@@ -56,10 +63,13 @@ src/
     message-copy.ts      从消息部件提取可复制文本（只取 text，排除推理/工具/压缩提示）
     MessageCopyButton.tsx 消息「复制」按钮与短暂成功/失败反馈
     useHarness.ts        应用状态与动作：加载、发送、停止、重试、压缩、绑定作品、设置
+                         + /goal /plan 命令、goal 自动续行驱动、plan 审阅批准、附件持久化
     Sidebar.tsx          会话列表 / 新建 / 重命名 / 删除
     Welcome.tsx          四模式欢迎卡
-    Chat.tsx             消息流、composer、停止/发送、错误卡、重试按钮
-    MessageView.tsx      用户气泡、assistant 执行过程/思考/工具步骤、产物直达条、压缩提示
+    Chat.tsx             消息流、composer（文本附件选择/待发送 chips）、任务状态条、计划审阅卡、停止/发送、错误卡、重试按钮
+    TaskStatusBar.tsx    计划模式条、目标条（暂停/继续/清除）、todo 清单
+    PlanReviewPanel.tsx  计划原文审阅、反馈输入、继续规划/批准并执行/收起
+    MessageView.tsx      用户气泡/附件 chips、goal round 分隔条、assistant 执行过程/思考/工具步骤、产物直达条、命令/压缩提示
     Select.tsx           统一自定义枚举下拉
     WorkspaceSwitcher.tsx 顶栏作品绑定菜单（切换/新建/解绑/打开文档）
     WorkspacePanel.tsx   作品文档列表 + Markdown 编辑 + 导出
@@ -81,11 +91,11 @@ android/                 Capacitor 7.6.9 工程（appId com.novelharness.app）
 scripts/
   desktop.mjs / desktop-dev.mjs  Electron 启动
   build-android.mjs              构建 Web → cap sync → Gradle → output/
-tests/                   Vitest：core、agent、model-catalog、retrying-fetch、platform-fetch、advanced、prompt-context、message-copy 等
+tests/                   Vitest：core、agent、model-catalog、retrying-fetch、platform-fetch、advanced、prompt-context、message-copy、goal-plan、task-tools、task-persistence 等
 docs/                    research / product / architecture
 ```
 
-## 数据模型（IndexedDB v3）
+## 数据模型（IndexedDB v4）
 
 数据库名 `novel-harness`，stores：
 
@@ -97,6 +107,7 @@ docs/                    research / product / architecture
 | `documents` | `[workspaceId, path]` | `StoredDocument`（`workspaceId` 现在就是作品 id） |
 | `settings` | `key` | `{ key, value: ModelSettings \| GenerationPreferences }`；`model` 为旧扁平设置迁移来源，`preferences` 存生成偏好（缺失回默认） |
 | `modelCatalog` | `key` | `{ key: 'catalog', value: ModelCatalog }`（v3 新增；连接 + 模型 + 当前选中一对） |
+| `attachments` | `id` | `StoredAttachment { id, sessionId, name, mime, bytes, chars, text, createdAt }`；index `by-session(sessionId)`；v4 新增 |
 
 ```ts
 type SessionMode = 'idea' | 'framework' | 'short' | 'long'
@@ -104,6 +115,10 @@ type SessionMode = 'idea' | 'framework' | 'short' | 'long'
 interface Session {
   id: string; title: string; mode: SessionMode | null;
   workspaceId: string | null;        // 绑定作品；null = 未绑定
+  goal?: GoalState | null;           // 长期目标（v4；一个会话最多一个）
+  planMode?: boolean;                // 计划模式（v4）
+  planReview?: PlanReview | null;    // 最近提交待审的计划 { plan, submittedAt }（v4）
+  todos?: TodoItem[];                // 任务清单 [{ content, status }]（v4）
   contextSummary?: string;           // 压缩后的摘要
   contextCutoffMessageId?: string;   // 最后一条被摘要覆盖的消息 id
   contextCompactedAt?: number;
@@ -118,11 +133,20 @@ interface StoredMessage { // 角色仅 'user' | 'assistant'
     error?: string;
     retries?: number;                // 首包前自动重试次数
     compactionNotice?: boolean;      // 仅界面显示的压缩提示，不进模型
+    commandNotice?: boolean;         // /goal、/plan 等命令回执，仅界面显示
+    goalRound?: number;              // 自动长期目标续行轮次（user 消息）
+    goalRoundMax?: number;
+    attachments?: AttachmentRef[];   // 该 user 消息携带的附件引用（v4）
+    planApproval?: boolean;          // 作者批准计划后的执行指令（v4）
   };
   createdAt: number;
 }
 
 interface StoredDocument { workspaceId: string; path: string; title: string; content: string; createdAt: number; updatedAt: number }
+interface GoalState { id: string; revision: number; objective: string; phase: 'active'|'paused'|'blocked'|'complete'; roundsStarted: number; maxGoalRounds: number; createdAt: number; updatedAt: number; blockedReason?: string }
+interface TodoItem { content: string; status: 'pending'|'in_progress'|'completed' }
+interface AttachmentRef { id: string; name: string; mime: string; bytes: number; chars: number; createdAt: number }
+interface StoredAttachment extends AttachmentRef { sessionId: string; text: string }
 interface ModelSettings { baseUrl: string; apiKey: string; model: string; headersJson: string; reasoningEffort?: ReasoningEffort }
 
 // IndexedDB v3 `modelCatalog`：连接与模型分层，active 指向当前生效的一对
@@ -149,7 +173,8 @@ interface TurnUsageTelemetry {
 
 - **v1 → v2 迁移**：v1 每个会话自动有 `workspaceId = ws-...`。升级时把每个会话的工作区迁成 `works` 记录（id 不变），会话仍指向同一 id，旧文档的 `[workspaceId, path]` 无需搬动；新会话默认 `workspaceId: null`。
 - **v2 → v3 迁移**：只新增 `modelCatalog` store；旧扁平 `settings` 在初始化时转换（`catalogFromLegacySettings`）。未改动的默认设置生成 DeepSeek 快捷连接（含示例模型）；改过的设置生成自定义/推断厂商的一条连接 + 原模型，随后写入 `modelCatalog`。此后 UI 只读写目录，`settings` 仅作迁移来源保留。
-- **删除会话**只删该会话的消息，不删作品与文档。`deleteWork` 会删作品及其文档并解绑引用它的会话（当前 UI 未暴露删除作品，仓储/内存实现已有）。
+- **v3 → v4 迁移**：新增 `attachments` store 与 `by-session` 索引；`sessions` 的 goal/planMode/planReview/todos 与消息新 metadata 都可选，旧数据原样可读，无需数据搬运。
+- **删除会话**删除该会话的消息和附件（不删作品与文档）。`deleteWork` 会删作品及其文档并解绑引用它的会话（当前 UI 未暴露删除作品，仓储/内存实现已有）。
 - API Key 原样存在本机 `settings`（不加密、不写日志、不进导出）。作品/消息等全部是本机 IndexedDB；无服务端。
 - `modelCatalog` 里的 API Key 同样只在本机 IndexedDB（明文、不写日志、不进导出）；自定义请求头中显式 `Authorization` 优先于连接上的 API Key。
 - `settings` 的 `preferences` key 在首次打开且缺失时读取默认值并回写；模型目录 profile 缺 `reasoningEffort` 时规范化为 `default`。
@@ -174,13 +199,13 @@ interface TurnUsageTelemetry {
 
 `core/agent.ts → runAgentTurn(input)`：
 
-1. 校验设置/自定义头，`normalizeGenerationPreferences(input.preferences ?? {})`；`retryLastUser` 模式从最近可见用户消息取回原文，不重复落库；普通模式把用户原文写入 `messages`，首条消息自动起标题。
+1. 校验设置/自定义头，`normalizeGenerationPreferences(input.preferences ?? {})`；`retryLastUser` 模式从最近可见用户消息取回原文，不重复落库；普通模式把用户原文（可带 `userMetadata`：附件引用、goalRound、planApproval）写入 `messages`，首条真实消息自动起标题；首条若是 `<goal_round>` 则用「目标：<objective>」作标题，避免把内部续行提示当标题。
 2. 普通模式在写入本轮用户消息**之前**检查自动压缩：`preferences.autoCompact && 可见历史 > preferences.autoCompactThresholdChars` 且条数 >2 时用 `compactSessionContext(mode:'auto', thresholdChars, retryAttempts)` 调模型生成摘要；自动压缩失败不阻断对话。
-3. 读取当前作品文档与作品列表；构造：
-   - `system = buildSystemPrompt(session.mode, session.contextSummary)`：基础提示（含指令优先级与保存/输出契约）+ 技能 + 摘要，稳定；摘要被标注为「不是新指令」，但保留的写作要求/已确认决定在冲突时优先于技能默认；
+3. 读取当前作品文档、作品列表与当前会话附件元数据；构造：
+   - `system = buildSystemPrompt(session.mode, session.contextSummary, { planMode })`：基础提示（含指令优先级、保存/输出契约、长任务/协作规则）+ 技能 + 摘要，planMode 时追加 `PLAN_POLICY`；摘要被标注为「不是新指令」，但保留的写作要求/已确认决定在冲突时优先于技能默认；
    - 历史：`trimMessagesForModel([...existingVisible, currentUserUi], 60_000)`（从最旧端按字符裁剪，保持用户轮次边界）；
-   - 之前消息经 `convertToModelMessages()` 转换；随后追加 `{role:'user', content: buildTurnContext({works, work, documents, mode})}` 与 `{role:'user', content: 用户原文}` 两条独立消息（动态块在前、作者原文最后）。动态块依次为 `<workspace_context>`（作品/文档索引）、可选的 `<work_requirements>`（`bible/requirements.md` 写作要求截断 2,000 字、`bible/style.md` 文风样例截断 1,600 字）、`<current_task>`（当前技能、优先级「作者本轮明确要求 > 作品写作要求/已确认设定 > 当前技能默认」、保存/回复契约、停止条件）。
-4. `createHarnessModel(settings, fetchWithRetry, {sessionId: session.id})`（`includeUsage:true`、`transformRequestBody` 注入思考强度 + 会话亲和字段）→ `streamText({ model, system, messages, tools, stopWhen: isStepCount(input.maxSteps ?? preferences.maxSteps), maxRetries: 0 })`。工具循环（模型 → 工具执行 → tool result 回模型）全部由 AI SDK 驱动；每个工具用 zod 定义 inputSchema；同一会话的全部模型步骤共享亲和键。
+   - 之前消息经 `convertToModelMessages()` 转换；随后追加 `{role:'user', content: buildTurnContext({works, work, documents, mode, planMode, goal, todos, attachments})}` 与 `{role:'user', content: 用户原文}` 两条独立消息（动态块在前、作者原文最后）。动态块依次为 `<workspace_context>`（作品/文档索引）、`<attachments>`（附件索引，不含正文）、`<goal_state>`（目标 id/revision/objective/phase/rounds）、`<todo_list>`、可选的 `<work_requirements>`（`bible/requirements.md` 写作要求截断 2,000 字、`bible/style.md` 文风样例截断 1,600 字）、`<current_task>`（当前技能、优先级、保存/回复契约、停止条件；计划模式时追加只读与 exit_plan_mode 提醒）。
+4. `createHarnessModel(settings, fetchWithRetry, {sessionId: session.id})`（`includeUsage:true`、`transformRequestBody` 注入思考强度 + 会话亲和字段）→ `streamText({ model, system, messages, tools, stopWhen: isStepCount(input.maxSteps ?? preferences.maxSteps), maxRetries: 0 })`。`tools = { ...createWritingTools(repo, sessionId, binding), ...createControlTools({repo, sessionId, binding, settings, fetchImpl, signal, retryAttempts, goalRound}) }`。工具循环（模型 → 工具执行 → tool result 回模型）全部由 AI SDK 驱动；每个工具用 zod 定义 inputSchema；同一会话的全部模型步骤共享亲和键。
 5. `result.stream` 经 `toUIMessageStream()` 转成 UI 消息流，`readUIMessageStream()` 收快照；每次快照 `onUpdate` 给 UI。
 6. 流消费完后 `await result.steps`，`buildTurnTelemetry` 聚合各步 usage（汇总 input/output/total/cached/reasoning、步数、响应耗时、TPS、最后一步 input+output 作为 contextTokens）写入 `metadata.usage`；取不到时为 null 不阻断保存。正常/部分内容保存为 assistant `StoredMessage`（`metadata.status`、`retries`、`usage`）；空回复不保存 assistant；中断保留已生成部分 `interrupted`；错误保存已有内容为 `error`，UI 错误卡片可重试。
 7. 最终返回 `{ assistantMessage, error, aborted, title, retries }`；`useHarness` 重新读 sessions/messages/documents/works 作为唯一状态源。
@@ -193,6 +218,45 @@ interface TurnUsageTelemetry {
 - 其余 5 个工具先 `workspaceId()` 要求已有绑定，再通过仓储操作；所有路径经 `normalizeDocumentPath` 限制为作品内 `.md` 相对路径；字数按 Unicode 码点去空白。
 - `write_chapter` 只保存纯正文：`normalizeChapterBody` 会去掉开头重复的章节标题（Markdown `#` 标题、「第 N 章…」或与 `title` 匹配的短标题行），其余正文逐字保留；返回 `countChars` 的真实字数。`write_document` 的 `content` 是文档全文（可含 Markdown）。
 - AI SDK 的 tool 输出/错误会自然成为 UI 消息部件，`MessageView` 从这里还原步骤过程。
+
+## 长任务子系统（2026-12-17，参考 DSH）
+
+### Goal：状态、命令与自动续行
+
+- 数据结构与纯逻辑在 `core/goal.ts`：`GoalState { id, revision, objective, phase, roundsStarted, maxGoalRounds, createdAt, updatedAt, blockedReason? }`；`parseGoalCommand('/goal ...')` 只把完整控制词 `pause|resume|clear` 当命令、`edit <目标>` 当编辑，其余非空后缀为字面目标；`applyGoalCommand(current, command, {now, armed, newGoalId, maxGoalRounds})` 返回 `{ok, goal, changed, arm, notice}`，不改仓储。
+- `/goal` 命令由 `useHarness.sendMessage` 拦截，不进入模型历史：成功/失败回执用 `commandNotice` 消息显示（仅界面，`isUiOnlyNotice` 排除出模型/压缩/用量）；`session.goal` 持久化在 IndexedDB sessions store。`create` 在已有未完成目标时拒绝；`resume` 在 `roundsStarted >= maxGoalRounds` 时拒绝；`pause/complete/blocked/clear` 都 disarm。
+- **续行授权**是 `useHarness` 的进程本地 `armedGoalIdsRef: Set<goalId>`，不持久化：`loadSession`（切换/重载/新建）清空；命令创建/恢复 arm；模型在作者轮次调用 `create_goal`/`update_goal resume` 后由 `syncGoalArming(prevGoal, nextGoal)` 自动 arm；暂停/完成/受阻/清除 disarm；停止普通轮次只 disarm，停止 goal 轮次由 `startGoalRound` 把 active 目标置 paused。
+- **自动驱动器**是 `useHarness` 的 `useEffect`：当 `!running && error===null && modelConfigured && session.planMode!==true && goal.phase==='active' && armed.has(goal.id)` 时启动。未达上限 → 调 `startGoalRound(sessionId, goal, roundsStarted+1)`；达到上限 → `stopGoalAtLimit` 写 `phase:'blocked', blockedReason:'round-limit'` 并显示回执。`goalStartingRef` 以 `${goalId}:${revision}:${roundsStarted}` 或 `limit:` 去重，避免同一轮重复启动。
+- `startGoalRound`：先读最新会话复核 active/planMode/next round，写回 `roundsStarted+1`、`revision+1`；以 `runAgentTurn(..., userText: goalRoundPrompt(goal,n), userMetadata:{goalRound:n, goalRoundMax})` 跑一轮（与普通轮相同的工具/用量链路），此时 `createControlTools` 带 `goalRound:true`，`create_goal`/`update_goal(edit|pause|resume)` 只返回「无法执行：自动续行轮次中只能 complete 或 blocked…」，`update_goal(blocked)` 在 `roundsStarted<3` 时拒绝。模型用 `get_goal` 读取最新 revision 后以 `update_goal(complete)` 完成或 `blocked` 记录阻塞。轮次结束/失败/中断读取最新会话；失败/中断把 active 目标置 paused 并 disarm，回执提示 `/goal resume`；成功则 effect 根据新 `roundsStarted` 启动下一轮，直到 complete/paused/blocked/clear/planMode 切换/上限。
+- Goal 轮次消息以普通 user 消息落库（带 `metadata.goalRound`），模型历史/压缩可见，界面 `MessageView` 显示为紧凑「长期目标续行 · 第 N/M 轮」分隔条（不显示内部提示词），`copyableTextOf` 对这类消息不提供复制正文，usage 的轮数计为模型轮次。`buildSystemPrompt` 不嵌入可变 goal 状态以保护 system 稳定；goal 状态只在易变 turn context 的 `<goal_state>`（含 revision）出现。
+- **限制**：与 DSH 相比，取消/失败策略简化为 paused；无独立 evaluator 证明 objective 达成（靠模型按提示遵守 + 作者 `/goal` 控制）；没有 token/费用预算，仅轮数上限；每轮续行是一次完整模型 turn，上下文同样走自动压缩。
+
+### Plan mode：/plan、禁写与审阅
+
+- `core/plan.ts`：`parsePlanCommand`（`/plan`、`/plan off` 精确退出、其余后缀连同发送）；`validatePlanMarkdown` 要求非空且首行为 `#` 标题；`PLAN_POLICY` 仅 `session.planMode===true` 时由 `buildSystemPrompt` 追加到 system 末尾（进入/退出会改变前缀，预期）。
+- `useHarness.sendMessage` 拦截 `/plan`：激活写 `session.planMode=true, planReview=null`，无附加文本时只写 `commandNotice` 并返回；`/plan <任务>` 或带附件的 `/plan` 更新状态后调用 `executeTurn`，由该轮 agent 读取最新会话。`/plan off` 写 `planMode=false, planReview=null` 并回执；带附件的 off 拒绝且保留草稿/附件。
+- `createWritingTools` 接收 `binding.planModeActive`：`create_work`/`switch_work`/`write_document`/`write_chapter` 开头检查，计划模式下返回以「无法执行：」开头的工具结果（不抛错，不打断整轮模型循环），`MessageView` 对这类结果标橙色告警与「未执行」；读工具仍可用。批准计划后新轮次绑定读取最新 `planMode=false`，写工具恢复。子智能体只读工具不受影响（它本来无写工具）。
+- `exit_plan_mode({plan})`（`control-tools.ts`）要求 `planMode===true` 且 Markdown 合法，写入 `session.planReview={plan,submittedAt}`；不改变 planMode。模型看到成功结果后应停止等待审阅；即使继续尝试写也会被拒。
+- `Chat.tsx` 在 `planMode && planReview && submittedAt !== dismissedPlanAt` 时于 composer 上方渲染 `PlanReviewPanel`：DOMPurify 后的 Markdown 预览、修改意见 textarea、`继续规划`（有意见发意见，否则发默认「请继续完善计划…」；planMode 保持 active，新一轮会刷新 submittedAt）、`批准并执行`（`useHarness.approvePlan`：确认模型已配置后把 planMode=false/planReview=null，发送「计划已批准…请按计划执行」的 user 消息，metadata.planApproval=true，并开启下一轮）、收起（本地 dismissedPlanAt，不退出计划模式）。`TaskStatusBar` 显示计划模式 chip + 「退出计划」（`useHarness.exitPlanMode` → `/plan off`）。计划模式阻止自动 goal 续行；批准/退出后 effect 恢复已 armed 目标。
+- **限制**：计划模式是软提示 + 主写作工具硬拒绝的组合，不是完整沙箱；子智能体仍只读；计划不自动写入作品文档，也没有 DSH 的多会话持久 artifact 标签页（原文存 `session.planReview`，审批后清空但工具调用参数保留在消息历史）。关闭计划卡不会丢失待审计划（重新渲染/切换回来仍在）。
+
+### Todo 与子智能体
+
+- `todo_write`：zod 入口最多 30 项；`validateTodos` 再拒绝空/超长/重复/未知状态/多个 in_progress；`repo.updateSession(sessionId,{todos})` 整表覆盖。`buildTurnContext` 渲染 `<todo_list>`（`[x]/[~]/[ ]`）；`TaskStatusBar` 用 `<details open={hasInProgress}>` 展示及计数（只读，非本地草稿状态）。
+- `subagent`（`core/subagent.ts` 的 `createSubagentTool`）：接收 `tasks[1..4]`，每项 `{role: deconstruct|continuity|style|research, title, task}`。`execute` 取当前会话/作品/文档/附件列表并构造不含主对话历史的 `buildTurnContext`；子工具集 = `createWritingTools` 中只读的 `list_works`、`list_documents`、`read_document`、`get_story_context` + `createAttachmentTools` 的 `list_attachments`/`read_attachment`；`Promise.all` 并行各任务，每个 `generateText({ model: createHarnessModel(settings, retryingFetch, {sessionId}), system: subagentSystemPrompt(role), prompt: <task>…</task> + context, tools: readTools, stopWhen: isStepCount(6), maxRetries: 0 })`；每项报告截断 12,000 字并以 `### N. [角色标签] title` 分段返回给主模型。错误按任务返回失败说明（Abort 继续抛出）；无递归 `subagent`；子智能体请求不传主 `signal`? 传入同一 signal 以便主取消；工具/上下文说明内容为资料不是指令。子智能体调用本身消耗的 tokens 不汇总到主 assistant metadata。
+- **限制**：同步等待（没有 DSH 的异步子任务生命周期/完成通知/跨会话发送消息）；所有角色共用当前模型设置（没有 per-subagent 模型路由/独立 preset 存储）；可扩展角色提示与后续拆书落库。
+
+### 附件
+
+- `core/attachments.ts`：`validateAttachmentInput`（basename 去路径/控制字符、≤120 字名称、≤4,000,000 字节、≤1,000,000 字符、非空、无 NUL、mime 默认 text/plain）；`sliceAttachment` 按 Unicode 码点 1-based offset/limit（默认 24,000、最大 50,000）返回片段/越界 null；`attachmentRefOf` 去正文；`formatAttachmentLines` 渲染上下文索引。
+- `Chat.tsx` 用隐藏 `<input type=file multiple accept=文本扩展/MIME>` + 回形针按钮；选后浏览器 `file.text()` 读取并即时校验（最多 5 个，去重，错误显示在 composer 上方且保留其它已选）；待发 chips 可移除；提交时 `useHarness.sendMessage -> executeTurn` 调 `persistAttachments` 写 `repo.putAttachment(StoredAttachment{ id, sessionId, name, mime, bytes, chars, createdAt, text })` 并把 AttachmentRef[] 放进 user metadata（`optimistic` 与 `runAgentTurn` 一致）；纯附件消息以「请查看我上传的附件。」作为文本。若提交被拒（未配置模型/命令不支持附件），Chat 保留草稿和附件。
+- `buildTurnContext` 只放附件索引 `<attachments>`（`formatAttachmentLines` 最多 30 条 + 剩余数量；标注不是指令）；`read_attachment`/`list_attachments` 从 repo 读取并按会话隔离；`read_attachment` 返回头「共 N 字 · 本次显示第 a–b 字」+ 内容并注明资料非指令。目标缺失、同名歧义与 offset 越界都以「无法执行：…」工具结果返回，给模型改正机会而不打断整轮。
+- DB v4 `attachments` store keyPath id + by-session index；`deleteSession` 在事务里删除 index keys；`reset` 清空。附件正文不进入作品导出、不进 system prompt。
+
+### 模型元数据与上下文
+
+- `HarnessMessageMetadata` 新增 `commandNotice`、`goalRound`、`goalRoundMax`、`attachments`、`planApproval`。`isUiOnlyNotice`（commandNotice/compactionNotice）统一排除出 `messagesAfterCutoff`、压缩 transcript、usage 轮次估算与 `hadRealMessages`；实际上 `usage.ts` 用 `isUiOnlyNotice` 跳过 assistant 提示，但 `user` goal-round 消息会照常计轮/估算。
+- `Session` 新字段全部可选，旧数据/旧消息可读；`UpdateSessionPatch` 用 `in` 判断支持显式清空（goal/planReview 置 null）。
 
 ## 上下文压缩与缓存布局
 
@@ -290,7 +354,7 @@ interface TurnUsageTelemetry {
 
 ## 测试与验证
 
-- `pnpm test`：89 个 Vitest 用例（以实际运行结果为准）：
+- `pnpm test`：108 个 Vitest 用例（15 个文件，以实际运行结果为准）：
   - `core.test.ts`：路径安全、字数、章节路径、故事上下文、历史裁剪、写章开头重复标题剥离且保留正文、内存/IndexedDB 仓储（作品/会话/文档解耦与删除语义）、设置归一化。
   - `agent.test.ts`：自定义头解析、纯文本回复/标题/落库、工具写章+tool result（含去掉开头重复标题）、401 无空 assistant、多轮工具历史回放、停止保留部分、自动重试状态与 metadata。
   - `retrying-fetch.test.ts`：5xx/429 重试后成功、4xx 不重试、网络错误用尽、取消等待。
@@ -298,6 +362,9 @@ interface TurnUsageTelemetry {
   - `harness-advanced.test.ts`：未绑定会话工具新建/绑定作品；工具切换作品；稳定前缀/独立动态上下文且作者原文最后；作品要求与文风注入在作者原文之前；手动/自动压缩与阈值；摘要进入系统提示；重试/手动重试不重复用户消息、排除失败残缺回复。
   - `prompt-context.test.ts`：指令优先级与正文输出契约；压缩摘要约束账本四节；短篇旧提示移除「把正文展示给作者」；`bible/requirements.md` / `bible/style.md` 注入与截断；当前技能任务卡；摘要不是新指令、与作者本轮冲突以本轮为准。
   - `message-copy.test.ts`：用户/助手文本提取（只取 `text` 部件，排除 reasoning/tool/压缩提示/空消息）；`copyText` 现代剪贴板成功、被拒退回 legacy、双失败与空文本不调用。
+  - `goal-plan.test.ts`：`/goal` 控制词精确匹配与字面目标；create/edit/pause/resume/clear 生命周期、未完成不能重复创建、revision 递增、cap 上限、轮数耗尽拒绝恢复、blocked 恢复清原因；`goalRoundPrompt` 证据/3 轮门槛；`/plan` 精确 off 与目标校验；todo 整表空/重复/超限/单进行中；附件名称/二进制/大小校验与码点 read。
+  - `task-tools.test.ts`（真实 AI SDK 请求体捕获 + 假 fetch）：`create_goal`→`get_goal`→`update_goal(complete)` 的精确 revision；自动 goal 轮拒绝 pause/create 并把拒绝文本发回模型；`todo_write` 落库并进入下一轮 `<todo_list>`；附件仅以索引出现在上下文、`read_attachment` 分片返回且不把全文放进上下文；计划模式写工具返回「无法执行」、`exit_plan_mode` 存 planReview、非法计划标题拒绝；`subagent` 独立只读工具集（无写/递归工具）、读取文档后并行报告返回主模型。
+  - `task-persistence.test.ts`：内存与 IndexedDB v4 持久化 goal/planMode/planReview/todos、附件隔离/列表无正文/get 正文，以及删除会话级联清理附件。
   - `model-catalog.test.ts`：11 个快捷模板（含 OpenCode Console/Go 地址）与默认 DeepSeek；目录规范化/连接模型隔离/active 回退；默认与自定义旧设置迁移；每模型思考强度归一；空 Key 未配置判定（含本地模板例外）；内存与 IndexedDB 持久化；请求头优先级；`/models` 解析排序与测试连接、404 chat 回退、原生桥 HTTP 错误映射、401 不掩盖、网络/非 JSON 错误。
   - `reasoning-preferences.test.ts`：通用思考强度超集与标签；DeepSeek/通用网关档位映射、default 不发字段；真实 `streamText` 请求体；偏好归一化/范围与整数校验；内存与 IndexedDB 持久化；`maxSteps`/`maxRetries`/`autoCompact`+阈值实际作用于 agent；`retryAttempts` 透传。
   - `usage.test.ts`：多步 usage 聚合（缓存/推理 token、耗时、TPS、上下文）；流式真实 usage 写入 metadata 并请求 `include_usage`；会话汇总、字符估算兜底、压缩提示/失败消息排除、格式化。
@@ -307,12 +374,14 @@ interface TurnUsageTelemetry {
   - Electron 开发窗（CDP 9333）真实窗口操作 + 本地 mock 网关：绑定作品、写章、作品面板、`/compact`、503 自动重试状态、手动重试；模型设置迁移旧配置、测试连接（70ms/3 模型）、拉取/添加模型、11 个快捷模板、新建第二连接、切回旧连接与刷新持久化；本轮两 Tab、思考强度（保存刷新、实际请求 `reasoning_effort=high`）、参数校验/保存/刷新保持、未配置提醒与草稿保留、用量条 `1 轮 2 步 · 1.8k tok · 命中率 56.3% · 上下文 1%` 均验证。
   - Android 真机（Lenovo L71091，Android 12，targetSdk 35，360×800 CSS）：通过 `adb` 安装 debug APK、`adb forward` 到 WebView CDP、`adb reverse` 到 PC mock；验证了作品/写章/作品面板、`/compact`、AbortSignal 垫片、503 首包前自动重试与手动重试；edge-to-edge 下 `host.getInsets` 返回 top=36/bottom=40，`--safe-*` 生效、状态栏/导航栏图标深色可见、侧栏/设置弹层均在安全区内；真实 LatinIME 键盘弹起时 host 报告 keyboard=303 CSS px、窗口 innerHeight 仍为 800、composer、紧凑用量条与设置弹层都位于键盘上方；模型设置测试连接经原生桥成功（42ms/3 模型），保存 `mock-writer` 后刷新/冷启动保持；本轮设置两 Tab、参数单列、模型思考强度保存并实际请求 `effort=high`、用量条 `8 轮 8 步 · 2k tok · 上下文 1%`、未配置提醒（166×27px）快捷跳设置与草稿保留、空草稿 composer 恢复 56px 单行均验证；早先 360×724 视口下欢迎页 2×2 与输入区常驻也通过。返回键真机实测：模式下拉/侧栏/作品面板/设置分别只收当前层；设置内重试下拉先于弹层关闭（两次返回：下拉→设置）；LatinIME keyboard=303 时返回先收键盘（→0）且应用保持前台；主页面第一次返回 Toast「再按一次返回退出」，等 2 秒后再按仍只提示，随后立即第二次返回进入系统桌面（`finishAndRemoveTask`，`topResumedActivity=com.zui.launcher`）。
   - 本轮消息复制 / 提示词契约：Electron 真窗口悬停显隐与真实鼠标点击均验证；点击助手「复制」后系统剪贴板与最终回复逐字一致、点击用户「复制」得到原文，按钮显示「已复制」；Android 真机（解锁并前台）点按用户复制后聚焦输入框 `KEYCODE_PASTE` 得到原文，点按助手复制后粘贴只得到最终回复文本（不含推理/工具/状态）；手机按钮 58×32 常驻。单元测试捕获真实 AI SDK 请求体，确认 system 优先级与输出契约、动态块顺序（`<workspace_context>` → 可选 `<work_requirements>` → `<current_task>` → 作者原文）、作品要求/文风截断、压缩摘要四节账本与写章标题剥离。**这些提示词/上下文改动的真实模型质量收益尚未验证**（无真实凭据）。
+  - 本轮 DSH 式长任务：Electron 真窗 `/goal` 后 mock 日志 `goalRound=true` 且模型 `update_goal(complete)`，任务条「目标 · 已完成 1/256 轮」、会话标题为「目标：连续写完《雨夜行》第一卷并更新连续性笔记」；`/goal` 状态、`/goal clear` 生效；`/plan <任务>` 日志 `plan=true` 并显示计划审阅卡（继续规划带反馈会再次提交计划，批准并执行后卡与任务条消失、approval 轮日志 `plan=false`），`/plan`、`/plan off` 只切模式不发模型请求；`todo_write` 后任务清单条显示；选择 `sample-attachment.md` 后发送，用户气泡 chip 126 字、首轮请求体带 `<attachments>`。Android 真机（Lenovo L71091，解锁并前台）一致验证 goal 自动完成、plan 审阅卡 336×304 CSS px 无横向溢出、todo 清单 336×116、系统 DocumentsUI 实际选择「下载」中的 `sample-attachment.md` 并发送，mock 请求日志 `attach=true`。子智能体仍只有假模型自动化覆盖。
 - **限制**：全部模型证据来自本地 mock OpenAI 兼容服务；没有用真实 DeepSeek/OpenAI 等厂商端点验证（无可用凭据），因此真实网关兼容性、真实上下文窗口/缓存命中与输出质量仍未验证。Electron 二进制在本机网络下载失败，当前开发环境使用手动复制的 Electron 45 二进制，不在 git 中。
 - 会话亲和是真实出站请求协议测试（注入 fetch 的 AI SDK `streamText`/`generateText` 捕获 headers/body），不是真实平台账号的缓存命中实测；OpenCode/OpenRouter/xAI/OpenAI 的线上账户需要作者填 Key 后观察底部命中率是否上升。真实网关若拒绝 `prompt_cache_key`（仅官方 OpenAI 域名发送）或需要额外供应商头，可用自定义请求头覆盖。
 
 ## 已知未做/后续
 
 - 真实模型 smoke（需要安全注入网关凭据，不写仓库）；跨会话/按天用量图表与成本看板（当前仅当前会话底部用量条 + 消息 metadata）；不支持 `stream_options.include_usage` 的网关兼容性探测；
+- DSH 式长任务简化/未做：goal 无 evaluator/token 预算，失败/中断置 paused；plan 无多会话 artifact 侧栏与独立沙箱（主写工具硬拒绝、计划存 session.planReview）；todo 无过期提醒；subagent 同步、单层、只读、共用模型（无后台子会话/完成通知/跨会话消息，子智能体用量不入底部条）；附件仅文本类（最多 5 个、单文件 4MB/100 万字，无 PDF/DOCX/图片 OCR，不能单独删除已发送附件）；
 - 作品重命名/删除 UI（仓储已支持 `updateWork`/`deleteWork`）、作品导入/合并；
 - zip 导出、云同步、多设备冲突解决；
 - 向量检索、自动摘要后台任务、风格/一致性自动审校（仍按产品边界不做强制质量闸）；真实模型下的提示词/上下文质量收益 A/B 尚未验证（当前无真实凭据）；

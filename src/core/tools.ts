@@ -29,11 +29,21 @@ export const WRITING_TOOL_LABELS: Readonly<Record<string, string>> = {
   write_document: '写入文档',
   write_chapter: '写入章节',
   get_story_context: '整理故事上下文',
+  get_goal: '查看长期目标',
+  create_goal: '创建长期目标',
+  update_goal: '更新长期目标',
+  exit_plan_mode: '提交计划',
+  todo_write: '更新任务清单',
+  list_attachments: '查看附件列表',
+  read_attachment: '读取附件',
+  subagent: '子智能体调研',
 };
 
 /** 一次对话运行期间的可变绑定：工具可新建/切换作品，下一个工具调用立刻生效。 */
 export interface WorkspaceBinding {
   workspaceId: string | null;
+  /** 计划模式激活时写操作（含新建/切换作品）被拒绝。 */
+  planModeActive?: boolean;
 }
 
 /**
@@ -45,6 +55,12 @@ export function createWritingTools(
   sessionId: string,
   binding: WorkspaceBinding,
 ) {
+  function planModeRefusal(): string | null {
+    return binding.planModeActive === true
+      ? '无法执行：当前处于计划模式，不能写入或切换作品；请先通过 exit_plan_mode 提交计划并等待作者批准（或 /plan off 退出计划模式）。'
+      : null;
+  }
+
   async function workspaceId(): Promise<string> {
     if (binding.workspaceId === null) {
       throw new Error(
@@ -111,6 +127,8 @@ export function createWritingTools(
         title: z.string().min(1).max(80).describe('作品名'),
       }),
       execute: async ({ title }) => {
+        const refusal = planModeRefusal();
+        if (refusal !== null) return refusal;
         const work = await repo.createWork({ title });
         await bindWork(work);
         return `已新建作品《${work.title}》（id: ${work.id}）并绑定到当前对话。现在可以往这个作品里写大纲、设定、章节了。`;
@@ -125,6 +143,8 @@ export function createWritingTools(
         title: z.string().optional().describe('要切换到的作品名'),
       }),
       execute: async ({ workId, title }) => {
+        const refusal = planModeRefusal();
+        if (refusal !== null) return refusal;
         if ((workId === undefined || workId.trim() === '') && (title === undefined || title.trim() === '')) {
           throw new Error('switch_work 需要提供 workId 或 title');
         }
@@ -197,6 +217,8 @@ export function createWritingTools(
         content: z.string().describe('完整的 Markdown 文本内容（会整篇覆盖原文件）'),
       }),
       execute: async ({ path, content }) => {
+        const refusal = planModeRefusal();
+        if (refusal !== null) return refusal;
         const saved = await saveDocument(path, content);
         return `已保存 ${saved.path}（${countChars(saved.content)} 字，整篇覆盖）。`;
       },
@@ -211,6 +233,8 @@ export function createWritingTools(
         content: z.string().describe('本章正文全文，纯文本，不含章节标题'),
       }),
       execute: async ({ chapterNo, title, content }) => {
+        const refusal = planModeRefusal();
+        if (refusal !== null) return refusal;
         const cleanTitle = title.trim();
         if (cleanTitle === '') throw new Error('章节标题不能为空');
         const body = normalizeChapterBody(content, cleanTitle);

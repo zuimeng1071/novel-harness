@@ -9,8 +9,10 @@ import {
   IconBook,
   IconCheck,
   IconChevronDown,
+  IconFileText,
   IconList,
   IconSpark,
+  IconTarget,
 } from './icons.js';
 
 function formatValue(value: unknown): string {
@@ -69,6 +71,14 @@ function isTerminalTool(state: string): boolean {
   return state === 'output-available' || state === 'output-error' || state === 'output-denied';
 }
 
+function isToolRefusal(info: ToolPartInfo): boolean {
+  return (
+    info.state === 'output-available' &&
+    typeof info.output === 'string' &&
+    info.output.startsWith('无法执行：')
+  );
+}
+
 function toolOutcomeText(info: ToolPartInfo): string {
   if (info.state === 'output-error') return info.errorText || '执行失败';
   if (info.state === 'output-denied') return '已拒绝执行';
@@ -79,6 +89,9 @@ function toolOutcomeText(info: ToolPartInfo): string {
 }
 
 function ToolStatusIcon({ info }: { info: ToolPartInfo }) {
+  if (isToolRefusal(info)) {
+    return <IconAlert size={14} className="tool-step__icon tool-step__icon--error" />;
+  }
   if (info.state === 'output-available') {
     return <IconCheck size={14} className="tool-step__icon tool-step__icon--ok" />;
   }
@@ -90,9 +103,10 @@ function ToolStatusIcon({ info }: { info: ToolPartInfo }) {
 
 function ToolStep({ info }: { info: ToolPartInfo }) {
   const label = WRITING_TOOL_LABELS[info.name] ?? info.name;
-  const isError = info.state === 'output-error' || info.state === 'output-denied';
+  const refused = isToolRefusal(info);
+  const isError = info.state === 'output-error' || info.state === 'output-denied' || refused;
   const outcome = toolOutcomeText(info);
-  const statusWord = info.state === 'output-available' ? '完成' : isError ? '失败' : '进行中';
+  const statusWord = refused ? '未执行' : info.state === 'output-available' ? '完成' : isError ? '失败' : '进行中';
   return (
     <details
       className={`tool-step${isError ? ' tool-step--error' : ''}`}
@@ -228,10 +242,42 @@ export interface MessageViewProps {
 
 export function MessageView({ message, streaming = false, runStatus = null, onOpenWorkspace }: MessageViewProps) {
   if (message.role === 'user') {
+    if (message.metadata?.goalRound !== undefined) {
+      const maxRounds = message.metadata.goalRoundMax;
+      return (
+        <div className="message message--goal-round">
+          <div className="goal-round-notice" role="status">
+            <IconTarget size={14} />
+            <span>
+              长期目标续行 · 第 {message.metadata.goalRound}
+              {maxRounds === undefined ? '' : `/${maxRounds}`} 轮
+            </span>
+            <span className="goal-round-notice__note">自动推进中</span>
+          </div>
+        </div>
+      );
+    }
     const copyText = copyableTextOf(message);
+    const attachments = message.metadata?.attachments ?? [];
+    const body = textOfUserMessage(message);
     return (
       <div className="message message--user">
-        <div className="message__bubble">{textOfUserMessage(message)}</div>
+        {body !== '' && <div className="message__bubble">{body}</div>}
+        {attachments.length > 0 && (
+          <div className="message__attachments" aria-label="消息附件">
+            {attachments.map((attachment) => (
+              <span
+                className="attachment-chip"
+                key={attachment.id}
+                title={`${attachment.name} · ${attachment.chars.toLocaleString()} 字`}
+              >
+                <IconFileText size={12} />
+                <span className="attachment-chip__name">{attachment.name}</span>
+                <span className="attachment-chip__meta">{attachment.chars.toLocaleString()} 字</span>
+              </span>
+            ))}
+          </div>
+        )}
         {copyText !== '' && (
           <div className="message__actions">
             <MessageCopyButton text={copyText} />
@@ -241,9 +287,12 @@ export function MessageView({ message, streaming = false, runStatus = null, onOp
     );
   }
 
-  if (message.metadata?.compactionNotice === true) {
+  if (message.metadata?.compactionNotice === true || message.metadata?.commandNotice === true) {
     return (
-      <div className="compaction-notice" role="status">
+      <div
+        className={`compaction-notice${message.metadata?.commandNotice === true ? ' command-notice' : ''}`}
+        role="status"
+      >
         <IconList size={14} />
         <span>{textOfUserMessage(message)}</span>
       </div>

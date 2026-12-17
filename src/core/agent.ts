@@ -10,6 +10,7 @@ import {
 import type { HarnessRepository } from './repository.js';
 import type {
   ChatMessage,
+  HarnessMessageMetadata,
   ModelSettings,
   Session,
   StoredMessage,
@@ -19,6 +20,7 @@ import type {
 import { newId } from './ids.js';
 import { buildSystemPrompt, buildTurnContext } from './prompts.js';
 import { createWritingTools, type WorkspaceBinding } from './tools.js';
+import { createControlTools } from './control-tools.js';
 import { trimMessagesForModel } from './history.js';
 import { createRetryingFetch } from './retrying-fetch.js';
 import { createHarnessModel, parseCustomHeaders } from './model-http.js';
@@ -26,6 +28,7 @@ import { normalizeGenerationPreferences, type GenerationPreferences } from './pr
 import { buildTurnTelemetry, type UsageStepLike } from './usage.js';
 import {
   compactSessionContext,
+  isUiOnlyNotice,
   messagesAfterCutoff,
   visibleContextChars,
   type CompactionInput,
@@ -56,6 +59,8 @@ export interface RunAgentTurnInput {
   preferences?: Partial<GenerationPreferences>;
   /** 测试可替换上下文压缩器；默认调用当前模型。 */
   summarize?: (input: CompactionInput) => Promise<string>;
+  /** 线上注入的 user 消息元数据（附件引用、长期目标续行轮次等）。 */
+  userMetadata?: HarnessMessageMetadata;
 }
 
 export interface RunAgentTurnResult {
@@ -66,6 +71,8 @@ export interface RunAgentTurnResult {
   /** 在开始输出前自动重试的次数。 */
   retries: number;
 }
+
+type HarnessTools = ReturnType<typeof createWritingTools> & ReturnType<typeof createControlTools>;
 
 function describeHttpFailure(status: number, rawDetail: string): string {
   let detail = rawDetail.trim();
@@ -147,7 +154,7 @@ function hasUsableContent(message: ChatMessage): boolean {
 
 async function makeModelMessages(
   previousUi: readonly ChatMessage[],
-  tools: ReturnType<typeof createWritingTools>,
+  tools: HarnessTools,
   currentUserText: string,
   turnContext: string,
 ): Promise<ModelMessage[]> {
@@ -203,6 +210,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   const preferences = normalizeGenerationPreferences(input.preferences ?? {});
 
   let session: Session = input.session;
+  const refreshedSession = await repo.getSession(session.id);
+  if (refreshedSession !== null) session = refreshedSession;
   let existingVisible: ChatMessage[] = [];
   let currentUserUi: ChatMessage;
   let title: string | null = null;
@@ -253,33 +262,57 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     const existingAll = await repo.listMessages(session.id);
     latestMessageAt = existingAll.reduce((latest, message) => Math.max(latest, message.createdAt), 0);
     existingVisible = messagesAfterCutoff(existingAll, session).map(toChatMessage);
-    const hadRealMessages = existingAll.some((message) => message.metadata?.compactionNotice !== true);
+    const hadRealMessages = existingAll.some((message) => !isUiOnlyNotice(message));
     const createdAt = Math.max(now(), latestMessageAt + 1);
     const userMessage: StoredMessage = {
       id: newId('msg'),
       sessionId: session.id,
       role: 'user',
       parts: [{ type: 'text', text: turnText }],
+      ...(input.userMetadata === undefined ? {} : { metadata: { ...input.userMetadata } }),
       createdAt,
     };
     await repo.putMessage(userMessage);
     await repo.touchSession(session.id, createdAt);
     latestMessageAt = createdAt;
     if (!hadRealMessages) {
-      title = Array.from(turnText.replace(/\s+/g, ' ')).slice(0, 24).join('');
-      await repo.updateSession(session.id, { title });
+      if (input.userMetadata?.goalRound !== undefined) {
+        // 自动续行提示不是作者输入，不要拿 <goal_round> 当会话标题。
+        if (session.goal?.objective !== undefined) {
+          title = Array.from(`目标：${session.goal.objective.replace(/\s+/g, ' ')}`).slice(0, 24).join('');
+          await repo.updateSession(session.id, { title });
+        }
+      } else {
+        title = Array.from(turnText.replace(/\s+/g, ' ')).slice(0, 24).join('');
+        await repo.updateSession(session.id, { title });
+      }
     }
     currentUserUi = toChatMessage(userMessage);
   }
 
-  const binding: WorkspaceBinding = { workspaceId: session.workspaceId };
-  const tools = createWritingTools(repo, session.id, binding);
-  const [works, docs] = await Promise.all([
+  const binding: WorkspaceBinding = {
+    workspaceId: session.workspaceId,
+    planModeActive: session.planMode === true,
+  };
+  const writingTools = createWritingTools(repo, session.id, binding);
+  const controlTools = createControlTools({
+    repo,
+    sessionId: session.id,
+    binding,
+    settings,
+    ...(input.fetchImpl === undefined ? {} : { fetchImpl: input.fetchImpl }),
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+    retryAttempts: preferences.maxRetries + 1,
+    goalRound: input.userMetadata?.goalRound !== undefined,
+  });
+  const tools: HarnessTools = { ...writingTools, ...controlTools };
+  const [works, docs, attachments] = await Promise.all([
     repo.listWorks(),
     session.workspaceId === null ? Promise.resolve([]) : repo.listDocuments(session.workspaceId),
+    repo.listAttachments(session.id),
   ]);
   const work: Work | null = works.find((item) => item.id === session.workspaceId) ?? null;
-  const system = buildSystemPrompt(session.mode, session.contextSummary);
+  const system = buildSystemPrompt(session.mode, session.contextSummary, { planMode: session.planMode === true });
   const historyUi = trimMessagesForModel([...existingVisible, currentUserUi], HISTORY_CHAR_BUDGET);
   const previousUi = historyUi.slice(0, -1);
 
@@ -306,7 +339,16 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       },
     });
     const model = createHarnessModel(settings, fetchWithRetry, { sessionId: session.id });
-    const turnContext = buildTurnContext({ works, work, documents: docs, mode: session.mode });
+    const turnContext = buildTurnContext({
+      works,
+      work,
+      documents: docs,
+      mode: session.mode,
+      planMode: session.planMode === true,
+      goal: session.goal ?? null,
+      todos: session.todos ?? [],
+      attachments,
+    });
     const modelMessages = await makeModelMessages(previousUi, tools, turnText, turnContext);
     const result = streamText({
       model,

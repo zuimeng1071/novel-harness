@@ -24,6 +24,11 @@ export function isCompactionNotice(message: StoredMessage): boolean {
   return message.metadata?.compactionNotice === true;
 }
 
+/** 只在界面显示的提示（压缩提示 / slash 命令回执），不进入模型历史与用量。 */
+export function isUiOnlyNotice(message: StoredMessage): boolean {
+  return message.metadata?.compactionNotice === true || message.metadata?.commandNotice === true;
+}
+
 function isAborted(signal?: AbortSignal): boolean {
   return signal?.aborted === true;
 }
@@ -37,7 +42,7 @@ export function messagesAfterCutoff(
   session: Pick<Session, 'contextCutoffMessageId'>,
 ): StoredMessage[] {
   const usable = messages.filter(
-    (message) => !isCompactionNotice(message) && message.metadata?.status !== 'error',
+    (message) => !isUiOnlyNotice(message) && message.metadata?.status !== 'error',
   );
   if (session.contextCutoffMessageId === undefined) return usable;
   const index = usable.findIndex((message) => message.id === session.contextCutoffMessageId);
@@ -89,6 +94,11 @@ function outputLine(value: unknown, max = 240): string {
 
 function renderTranscriptMessage(message: StoredMessage): string {
   const prefix = message.role === 'user' ? '作者' : '助手';
+  const attachments = message.metadata?.attachments;
+  const attachmentNote =
+    attachments !== undefined && attachments.length > 0
+      ? `（附件：${attachments.map((item) => item.name).join('、')}）`
+      : '';
   const chunks: string[] = [];
   for (const part of message.parts ?? []) {
     const raw = part as TranscriptPart;
@@ -104,7 +114,7 @@ function renderTranscriptMessage(message: StoredMessage): string {
       }
     }
   }
-  return chunks.length === 0 ? '' : `${prefix}：${chunks.join('\n')}`;
+  return chunks.length === 0 ? '' : `${prefix}${attachmentNote}：${chunks.join('\n')}`;
 }
 
 export function buildCompactionPrompt(previousSummary: string | undefined, messages: readonly StoredMessage[]): string {

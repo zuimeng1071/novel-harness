@@ -16,6 +16,23 @@
 
 ![手机消息复制](docs/screenshots/android-message-copy.png)
 
+长任务能力参考 DSH 的 goal / plan / todo / subagent 思路并按小说场景精简：
+
+- **`/goal`**：`/goal <目标>` 创建并开始自动续行（默认最多 256 轮，`/goal` 查看，`/goal pause|resume|clear`，`/goal edit <目标>`）；模型用 `get_goal` / `create_goal` / `update_goal` 在取得可验证证据后完成目标，同一阻塞连续 3 轮才可标记 blocked。会话重开后进行中的目标不会自动续行，界面显示「待继续」，点「继续」或发 `/goal resume` 重新授权。
+- **`/plan`**：进入计划模式（`/plan <任务>` 可携带任务直接开始，`/plan off` 退出）；模型先只读探索，再用 `exit_plan_mode` 提交以 `#` 标题开头的 Markdown 计划。计划卡支持「批准并执行」「继续规划（可填意见）」和收起；批准前写工具会被拒绝，批准后解除计划模式并开始执行。
+- **任务清单 / 子智能体**：`todo_write` 整表维护最多 30 项任务（同时最多一个进行中），在输入区上方显示；`subagent` 最多并行委派 4 个只读子任务，内置拆书分析（deconstruct）、连续性审稿（continuity）、文风分析（style）、资料研究（research）四种角色，子智能体看不到主对话、不能写作品，最多 6 步并返回带出处报告。
+- **文件输入**：回形针可一次选择最多 5 个文本文件（txt / md / markdown / json / csv / html / log 等，单文件 ≤4 MB 且 ≤1,000,000 字；含 NUL 的二进制文件会被拒绝）。附件存入本机会话附件表，用户气泡显示文件名与字数；每轮上下文只给附件索引（名称、id、字数），模型用 `read_attachment(offset, limit)` 按需分段读取，内容标记为资料而非指令，为后续拆书铺路。
+
+![桌面长期目标已完成](docs/screenshots/desktop-goal.png)
+
+![桌面计划审阅](docs/screenshots/desktop-plan-review.png)
+
+![桌面待发送附件](docs/screenshots/desktop-attachment.png)
+
+![手机计划审阅](docs/screenshots/android-plan-review.png)
+
+![手机任务清单](docs/screenshots/android-todo.png)
+
 设置入口改为左下角齿轮 SVG；设置弹层分「模型与连接 / 参数」两个 Tab。模型与连接：多连接、快捷厂商模板、测试连接、获取模型列表、显示/隐藏 Key。
 
 ![桌面模型与连接](docs/screenshots/desktop-settings-connection.png)
@@ -61,6 +78,9 @@ Android 系统返回键：菜单/弹层/面板逐层收起，主页面第一次�
 - **产物入口**：顶栏作品按钮、消息里的绿色「已保存到作品」直达条、作品面板（文档列表、Markdown 编辑、新建/删除、导出 MD/JSON）。
 - **四种技能**：脑洞 / 框架 / 短篇 / 长篇；模式是提示词技能，不锁工具、不自动强制流程。
 - **8 个写作工具**：`list_works`、`create_work`、`switch_work`、`list_documents`、`read_document`、`write_document`、`write_chapter`、`get_story_context`。
+- **8 个任务/协作工具**：`get_goal`、`create_goal`、`update_goal`、`exit_plan_mode`、`todo_write`、`subagent`、`list_attachments`、`read_attachment`；写工具在计划模式下返回不可执行并显示为「未执行」。
+- **长任务状态**：GoalBar / 计划条 / 任务清单显示在输入区上方；自动 Goal Round 以紧凑的「长期目标续行 · 第 N/M 轮」分隔条显示（模型看到完整 `<goal_round>` 指令），会话标题取目标摘要而不是内部提示词。
+- **聊天斜杠命令**：`/compact`、`/goal ...`、`/plan ...`；命令回执只在本会话界面显示（`commandNotice`），不进入模型上下文、不计入用量轮次。
 - **过程可视化**：assistant 的执行过程汇总成可折叠块（步骤数、自动重试次数）；思考单独折叠；工具步骤显示中文标签、状态图标、结果摘要，展开可看参数/结果；流式时自动展开。
 - **消息复制**：每条 user/assistant 消息提供「复制」按钮；用户消息复制原文，助手只复制最终正文文本部件（`parts` 里的 `text`，Markdown 源码；不含推理、工具调用与结果、状态提示；压缩提示/空回复不显示按钮）。桌面在悬停或键盘聚焦时显示，手机常驻 32px 高的淡色按钮；点击后显示「已复制 / 复制失败」约 1.6 秒。实现走 `navigator.clipboard.writeText`，不可用或被拒时退回隐藏 textarea + `document.execCommand('copy')`；Electron 45 使用 renderer 的 `navigator.clipboard`，Android 真机已实测点按复制并粘贴核对内容。
 - **自动重试**：首包输出前遇到网络错误或 408/409/425/429/5xx，按「自动重试次数」（默认 2 次，可设 0–4 次；700ms → 1.4s）重试；界面实时显示「请求未成功，X 后自动重试（第 N/2 次）…」，成功后过程摘要显示「自动重试 1 次」。有输出后不重放。
@@ -138,9 +158,10 @@ pnpm android:build
 
 ## 数据与隐私
 
-- 全部数据在本机 IndexedDB：库名 `novel-harness`（v3，stores：`sessions`、`works`、`messages`、`documents`、`settings`、`modelCatalog`）。`settings` store 保存旧 `model`、`preferences`；`modelCatalog` 保存连接、模型、思考强度和当前选中对；消息 metadata 保存每轮用量。无服务端、无账号、无云同步。
+- 全部数据在本机 IndexedDB：库名 `novel-harness`（v4，stores：`sessions`、`works`、`messages`、`documents`、`settings`、`modelCatalog`、`attachments`）。`settings` store 保存旧 `model`、`preferences`；`modelCatalog` 保存连接、模型、思考强度和当前选中对；消息 metadata 保存每轮用量；`sessions` 额外保存 `goal`、`planMode`、`planReview`、`todos`；`attachments` 按会话索引保存上传的文本附件（正文只在本机，列表只返回元数据）。无服务端、无账号、无云同步。
 - v1→v2 自动迁移：旧的每会话工作区变成可复用作品记录，文档 id 不变。
 - v2→v3：新增 `modelCatalog`；旧的扁平模型设置按连接+模型迁移（未改动的默认设置会得到带 DeepSeek 快捷模型的连接）。
+- v3→v4：新增 `attachments` store；新字段均为可选，旧会话/旧消息无需迁移即可读取。删除会话会级联删除其消息与附件，不删除作品文档。
 - API Key 明文存在本机 settings 中；不写日志、不进作品导出；共享设备/公共电脑请勿保存敏感 Key。
 - 删除会话只删聊天记录，不删除作品/文档；作品删除仓储能力已存在但当前 UI 未暴露。
 
@@ -148,11 +169,11 @@ pnpm android:build
 
 ```bash
 pnpm typecheck
-pnpm test       # 89 个用例（以实际输出为准）
+pnpm test       # 108 个用例（以实际输出为准）
 pnpm build
 ```
 
-测试覆盖：路径安全/字数/故事上下文/历史裁剪；内存与 IndexedDB 仓储（会话、作品、文档解耦、删除语义、模型目录与偏好持久化、设置归一化）；模型目录（11 个快捷模板、连接/模型分层与回退、旧设置迁移、空 Key 的未配置判定、思考强度归一）；模型服务（自定义头与 Authorization 优先级、`/models` 解析与排序、测试连接、404 回退 chat、401 不掩盖、原生桥 HTTP 错误映射）；agent 流式回复、工具写章、401、历史回放、取消；自动重试（5xx/429、4xx 不重试、网络错误、取消等待、重试次数偏好）；原生流桥首块前 reject/重试/首块后错误/取消；作品新建与切换；稳定上下文布局、自动/手动压缩（阈值与开关偏好）、消息尾部上下文与作者原文顺序、作品要求/文风注入与截断、压缩摘要约束账本；通用思考强度枚举/协议映射/实际请求体；用量遥测（多步聚合、缓存/推理 token、TPS、上下文、字符估算兜底、格式化）；会话亲和（平台域名识别、超长 id 哈希、请求头大小写覆盖、OpenCode Console/Go、OpenRouter、xAI、OpenAI 实际请求头/请求体、agent 多轮与压缩共用会话键、模型测试的一次性键与回退复用）；Android 返回层级（优先级、同优先级后注册先关闭、注册/注销同步原生拦截、pagehide 重置）；消息复制文本提取（只取 text 部件、排除推理/工具/压缩提示/空消息）、剪贴板成功/被拒退回/双失败、写章开头重复标题剥离与正文保留。
+测试覆盖：路径安全/字数/故事上下文/历史裁剪；内存与 IndexedDB 仓储（会话、作品、文档解耦、删除语义、模型目录与偏好持久化、设置归一化）；模型目录（11 个快捷模板、连接/模型分层与回退、旧设置迁移、空 Key 的未配置判定、思考强度归一）；模型服务（自定义头与 Authorization 优先级、`/models` 解析与排序、测试连接、404 回退 chat、401 不掩盖、原生桥 HTTP 错误映射）；agent 流式回复、工具写章、401、历史回放、取消；自动重试（5xx/429、4xx 不重试、网络错误、取消等待、重试次数偏好）；原生流桥首块前 reject/重试/首块后错误/取消；作品新建与切换；稳定上下文布局、自动/手动压缩（阈值与开关偏好）、消息尾部上下文与作者原文顺序、作品要求/文风注入与截断、压缩摘要约束账本；通用思考强度枚举/协议映射/实际请求体；用量遥测（多步聚合、缓存/推理 token、TPS、上下文、字符估算兜底、格式化）；会话亲和（平台域名识别、超长 id 哈希、请求头大小写覆盖、OpenCode Console/Go、OpenRouter、xAI、OpenAI 实际请求头/请求体、agent 多轮与压缩共用会话键、模型测试的一次性键与回退复用）；Android 返回层级（优先级、同优先级后注册先关闭、注册/注销同步原生拦截、pagehide 重置）；消息复制文本提取、剪贴板成功/被拒退回/双失败、写章开头重复标题剥离；`/goal` 生命周期/自动续行状态、goal 工具权限（自动轮次仅 complete/blocked）与模型精确 revision、计划模式写拒绝与 `exit_plan_mode` 计划评审存储、`todo_write` 清单注入、附件索引/分段读取/不把全文塞进上下文、小说特化只读 `subagent` 独立工具循环与并行报告、goal/plan/todo/附件持久化与删除级联。
 
 ## 验证状态（如实）
 
@@ -166,11 +187,17 @@ pnpm build
 - **Android 返回键（本轮真机逐项验证）**：安装本版 APK（Lenovo L71091 / Android 12）；模式菜单展开时按返回只收起菜单；侧栏展开时按返回只收起侧栏；作品面板打开时按返回只收起面板；设置内先展开重试次数下拉，按返回第一次只收起下拉（设置仍在），第二次才关闭设置；均停留在 `MainActivity` 未退出。真实 LatinIME 键盘弹起（keyboard=303）时按返回先收起键盘（keyboard=0）且应用仍在主页面。主页面第一次按返回出现 Toast「再按一次返回退出」且应用保持前台；等待超过 2 秒后再按一次仍只提示不退出；紧接着再按一次回到系统桌面（`finishAndRemoveTask`，任务从最近使用中移除）。
 - **消息复制（本轮真实验证）**：Electron 真窗口中悬停/聚焦显隐正常；用真实鼠标点击助手消息「复制」，`Get-Clipboard` 读到的内容与最终回复逐字一致（不含执行过程/工具步骤/状态），点击用户消息「复制」读到用户原文；按钮显示「已复制」并在稍后恢复。Android 真机（Lenovo L71091，解锁并前台）安装本版 APK 后点按用户消息复制，再聚焦输入框并发送 `KEYCODE_PASTE`，输入框得到原文；点按助手消息复制后粘贴，只得到最终回复文本（不含思考、工具与状态提示）；按钮均显示「已复制」，手机 58×32 复制按钮常驻可见。
 - **提示词/上下文契约（本轮自动化验证）**：单元测试捕获真实 AI SDK 请求体，确认 system 含优先级与保存契约；本轮动态块在作者原文之前且含 `<workspace_context>` / `<work_requirements>` / `<current_task>`，`bible/requirements.md` 与 `bible/style.md` 被注入并截断；压缩提示含四节约束账本；`write_chapter` 开头重复的 Markdown/章节/标题行会被去掉，其余正文逐字保留。**这些改动的真实模型质量收益尚未验证**（当前仍无真实厂商凭据）。
+- **DSH 式长任务（本轮验证）**：
+  - **自动化（15 个文件 / 108 个用例）**：goal 命令解析与生命周期、revision 递增、上限/恢复/清除、自动续行资格；真实 AI SDK 请求体捕获确认 `create_goal`/`get_goal`/`update_goal(complete)` 写入及精确 revision、goal 轮次拒绝 pause/create 且请求体带拒绝结果、`todo_write` 清单进入下一轮 `<todo_list>`、附件索引仅在上下文且正文只在 `read_attachment` 结果、计划模式写工具返回「无法执行」且不落文档、`exit_plan_mode` 存计划/非法标题拒绝、子智能体独立只读工具循环（不含写工具与递归工具）并行返回报告；goal/plan/todo/附件在内存与 IndexedDB v4 持久化及删会话级联。
+  - **Electron 真窗口**：新会话 `/goal 连续写完…` → mock 日志 `goalRound=true` → 模型 `update_goal(complete)` → 任务条「目标 · 已完成 1/256 轮」、会话标题取目标摘要；`/goal` 查看、`/goal clear` 生效。`/plan <任务>`（mock 日志 `plan=true`）→ 显示计划待审阅卡；填写意见点「继续规划」会在计划模式内再提交一份计划；「批准并执行」后计划卡消失、任务条清除，approval 轮日志 `plan=false`；`/plan` 与 `/plan off` 可切换模式且不产生模型请求。`TODO_TEST` 驱动 `todo_write` 后输入区上方显示任务清单 1/3（含待办/进行中/已完成样式）。选 `sample-attachment.md` 后出现待发送 chip，发送后用户气泡显示附件 chip（126 字），模型请求体带 `<attachments>`。
+  - **Android 真机 Lenovo L71091（Android 12，解锁并前台）**：安装候选 APK 后 `/goal` 自动续行到 completed 并显示「1/256 轮」；`/plan` 计划审阅卡 336×304 CSS px，位于输入区上方、无横向溢出，composer/用量条均在视口内；`TODO_TEST` 后任务清单块 336×116、composer/用量条完整可见；点回形针真实打开系统 DocumentsUI，进入「下载」选择 `sample-attachment.md` 后回到应用出现待发 chip，发送后用户气泡显示 `sample-attachment.md / 126 字`，mock 请求确认带附件索引（`attach=true`）。最终构建 `output/novel-harness-v0.1.0-20261217-2012.apk`（SHA256 `e17cf8f1228cad0e152ff97d9767e96c63d8b0ac1c29b7f5d59a712053340bd9`）覆盖安装后再次冒烟：TODO 清单、`/plan` 与 `/plan off` 正常。
+  - **限制**：子智能体仅用假模型自动化覆盖独立工具循环/并行报告，未在真机上从主模型触发；Goal/Plan/附件在真实厂商模型上的稳定性与拆书质量尚未验证。
 - **未验证**：真实 DeepSeek/OpenAI/Claude/Gemini 端点与真实 Key（本会话没有可用凭据）；真实模型下的工具调用稳定性、真实上下文缓存命中与计费。若你有可用网关，可在设置里填入后按同样的写章流程做首次真实 smoke。
 
 ## 已知未做 / 后续
 
 - 真实模型 smoke、真实网关兼容性/输出质量验证；用量条已实现按会话的 token/缓存/TPS/上下文实时展示，尚无跨会话历史统计图表；
+- DSH 式长任务的简化项：goal 无独立 evaluator/token 预算（只有轮数上限，失败/中断置 paused）；plan 没有多会话持久 artifact 侧栏（计划存 session.planReview 与消息工具参数）；todo 无定时提醒；subagent 是同步、单层、只读、共用当前模型，无后台子会话/跨会话消息，子智能体 token 不计入底部用量条；附件仅支持文本类文件（无 PDF/DOCX/图片 OCR），最多 5 个/单文件 4MB 且 100 万字、暂不能单独删除已发送附件；暂无真实模型下的拆书/长任务质量评测；
 - 作品重命名/删除 UI（仓储已有）、作品导入/合并、zip 导出（当前仅 MD/JSON 单文档/作品导出）；
 - 多设备同步、云同步、登录；提示词/插件市场；向量检索；
 - 模型用途分工（例如写作/摘要分别指定不同模型，目前只区分连接与当前模型）；思考强度按具体模型能力裁剪选项（当前统一枚举 + 网关映射，超出模型支持范围时由网关报错）；远端模型列表缓存；各厂商原生协议（Anthropic/Responses 等，目前统一 OpenAI 兼容 `/models` + `/chat/completions`）；

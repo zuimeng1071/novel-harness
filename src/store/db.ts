@@ -1,14 +1,23 @@
 import { openDB, deleteDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { CreateSessionInput, HarnessRepository } from '../core/repository.js';
 import { newId } from '../core/ids.js';
-import type { ModelSettings, Session, StoredDocument, StoredMessage, Work } from '../core/types.js';
+import type {
+  AttachmentRef,
+  ModelSettings,
+  Session,
+  StoredAttachment,
+  StoredDocument,
+  StoredMessage,
+  Work,
+} from '../core/types.js';
+import { attachmentRefOf } from '../core/attachments.js';
 import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
 import { normalizeGenerationPreferences, type GenerationPreferences } from '../core/preferences.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { normalizeModelSettings } from './memory.js';
 
 export const DATABASE_NAME = 'novel-harness';
-const DATABASE_VERSION = 3;
+const DATABASE_VERSION = 4;
 
 interface SettingsRow {
   key: string;
@@ -45,6 +54,11 @@ interface NovelHarnessDB extends DBSchema {
   modelCatalog: {
     key: string;
     value: ModelCatalogRow;
+  };
+  attachments: {
+    key: string;
+    value: StoredAttachment;
+    indexes: { 'by-session': string };
   };
 }
 
@@ -88,6 +102,10 @@ export async function openHarnessDatabase(name = DATABASE_NAME): Promise<Harness
       }
       if (!db.objectStoreNames.contains('modelCatalog')) {
         db.createObjectStore('modelCatalog', { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains('attachments')) {
+        const store = db.createObjectStore('attachments', { keyPath: 'id' });
+        store.createIndex('by-session', 'sessionId');
       }
     },
   });
@@ -137,6 +155,10 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       if (patch.contextSummary !== undefined) session.contextSummary = patch.contextSummary;
       if (patch.contextCutoffMessageId !== undefined) session.contextCutoffMessageId = patch.contextCutoffMessageId;
       if (patch.contextCompactedAt !== undefined) session.contextCompactedAt = patch.contextCompactedAt;
+      if ('goal' in patch) session.goal = patch.goal ?? null;
+      if (patch.planMode !== undefined) session.planMode = patch.planMode;
+      if ('planReview' in patch) session.planReview = patch.planReview ?? null;
+      if (patch.todos !== undefined) session.todos = patch.todos.map((todo) => ({ ...todo }));
       session.updatedAt = Date.now();
       await tx.store.put(session);
       await tx.done;
@@ -151,7 +173,7 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       await tx.done;
     },
     async deleteSession(id) {
-      const tx = db.transaction(['sessions', 'messages'], 'readwrite');
+      const tx = db.transaction(['sessions', 'messages', 'attachments'], 'readwrite');
       const session = await tx.objectStore('sessions').get(id);
       if (session === undefined) {
         await tx.done;
@@ -161,6 +183,10 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       const messageKeys = await tx.objectStore('messages').index('by-session').getAllKeys(id);
       for (const key of messageKeys) {
         await tx.objectStore('messages').delete(key);
+      }
+      const attachmentKeys = await tx.objectStore('attachments').index('by-session').getAllKeys(id);
+      for (const key of attachmentKeys) {
+        await tx.objectStore('attachments').delete(key);
       }
       await tx.done;
     },
@@ -247,6 +273,21 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
     },
     async deleteDocument(workspaceId, path) {
       await db.delete('documents', [workspaceId, path]);
+    },
+
+    async putAttachment(attachment) {
+      await db.put('attachments', attachment);
+    },
+    async listAttachments(sessionId): Promise<AttachmentRef[]> {
+      const rows = await db.getAllFromIndex('attachments', 'by-session', sessionId);
+      return rows
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+        .map(attachmentRefOf);
+    },
+    async getAttachment(sessionId, attachmentId) {
+      const attachment = await db.get('attachments', attachmentId);
+      if (attachment === undefined || attachment.sessionId !== sessionId) return null;
+      return attachment;
     },
 
     async getSettings() {

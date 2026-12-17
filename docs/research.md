@@ -120,3 +120,26 @@ DSH 的插件生态已有小说工作台类插件（如把书库、人物、大�
 - `write_chapter` 去掉正文开头重复的章节标题（Markdown 标题、「第 N 章…」或与标题匹配的短标题行），其余正文逐字保留；聊天只回简短确认，不再重复整章。写新章前先 `get_story_context`，写完更新 `memory/continuity.md` 与按需 `memory/summary-NNN.md`。
 - 消息复制：每条 user/assistant 消息下方「复制」；复制用户原文或助手最终 `text` 部件（Markdown 源码），排除推理、工具、状态提示；桌面悬停/聚焦显示，手机常驻；`navigator.clipboard.writeText` 被拒/不可用时退回隐藏 textarea + `execCommand('copy')`（Electron 45 渲染进程已移除 `clipboard` 模块，官方建议用 `navigator.clipboard`；Chromium 2023 起允许 Android WebView 在用户手势下 async 写入：<https://chromium.googlesource.com/chromium/src/+/1c68b3c5be460478836d5693bf6528f16f07b3f2>）。
 - 后续（未做）：章节工作包自动组装、作者触发的「按清单改一次」、可选深思写作/plan→draft→审阅提案、按用途分配模型与 effort、真实模型小样本盲测。质量词表硬闸与默认自动重写继续保持不做。
+
+---
+
+## 8. DSH 式 `/goal`、`/plan`、todo、子智能体与附件（2026-12-17）
+
+目标是让 Novel Harness 从“单轮聊天 + 文件工具”走向**小说特化的长任务 harness**。参考的是当前已安装的 DeepSeek Harness（ASAR 内 `@deepseek-ai/dsh-*` 包的 README.zh.md 与源码约定，不复制其运行时）：
+
+- **goal**（`dsh-goal` / `dsh-command-goal` / `dsh-goal-round-driver` / `dsh-tool-goal`）：每会话至多一个持久完成目标（active/paused/blocked/complete + revision 乐观校验），`/goal` 创建/查看/暂停/恢复/清除/编辑；续行授权（armed）是进程本地的，重载后 active 目标不自动继续，需作者 `/goal resume`；驱动器只在 agent 空闲、无剩余工作、目标 active 且 armed 时排入一个 `<goal_round>`；模型只能凭可验证证据 complete、同一阻塞连续至少 3 轮才 blocked；`create/edit/pause/resume` 仅作者直接轮次，自动轮次仅 complete/blocked。
+- **plan mode**（`dsh-plan-mode` / `dsh-client-ui-plan`）：`/plan` 进入、`/plan <message>` 连同任务发送、`/plan off` 退出；计划模式通过 system policy 引导只探索设计，用 `exit_plan_mode` 提交 Markdown 计划（# 标题开头）并等作者审阅；批准后退出模式继续执行，保留意见可继续规划；DSH 是软约束 + 沙箱/审批，没有硬拒绝工具。
+- **todo**（`dsh-tool-todo`）：整表替换任务清单，条目只有 content/status；本会话唯一，UI 与投影共享。
+- **subagent**（`dsh-tool-subagent` / `dsh-subagent`）：`subagent` 把独立任务交给独立上下文的子级，子级名称、完成通知、可继续执行；本机实现支持显式只读工具集、并行启动、深度上限；适合把独立可并行的调研/审阅/拆书拆出去，主 agent 保留写入与决策权。
+- **附件**（`dsh-attachment` / `dsh-client-ui-attachment`）：用户上传的文件是本地存储物；模型上下文只给句柄/元数据，需要内容再经工具读取，避免把大文件直接灌入 prompt；正文内容作为不可信资料而非指令。
+
+### 小说场景下的取舍
+
+- **保留 DSH 的状态机与安全语义**：goal 单会话唯一、revision CAS、armed 进程本地、自动轮次只能 complete/blocked 且至少 3 轮才能 blocked；`/plan off` 与 `/goal` 控制词精确匹配；计划审批权归作者。
+- **为写作减重**：
+  - goal 的取消/失败简化为 paused（不做 DSH 的独立持久化策略代码）；无独立完成判定器/evaluator、无 token/费用预算，只保留 256 轮默认上限（可设 1–1000）；goal 状态只放易变 turn context，不进稳定 system，以保前缀缓存。
+  - plan 模式除提示词外，主写作工具（新建/切换作品、写文档、写章节）在计划模式下直接返回「无法执行：…」——DSH 的软约束依赖沙箱/审批，本项目没有那套审批沙箱，所以用工具级硬拒绝兑现“批准前不写作品”；`exit_plan_mode` 计划原文放 `session.planReview` 与输入区上方的审阅卡，不做侧栏 artifact 标签页。
+  - todo 只保留整表覆盖、最多 30 项、同时最多 1 个 in-progress；不实现 DSH 的 todo reminder 投影/间隔提醒（后续可在模型长任务中复用 `todo_write` 提示）。
+  - subagent 做成**同步、单层、只读、角色化**：4 个小说角色（拆书分析 / 连续性审稿 / 文风分析 / 资料研究）、最多 4 个并行任务、每个 6 步、每份报告 12k 字上限；结果作为主工具结果返回，主模型审核后再写入作品。不做 DSH 的异步子会话生命周期、完成通知、跨会话消息、独立子 preset/模型路由或递归委派（深度 1）。子智能体 token 暂不计入底部用量条（已列限制）。
+  - 附件只接受文本类文件（txt/md/markdown/json/csv/html/log 等），无 PDF/DOCX/OCR；单文件 ≤4MB 且 ≤1M 字、每条消息 ≤5 个；附件正文存本机会话表（v4），每轮上下文只给索引与字数，模型用 `read_attachment(offset, limit)` 分片按需读取（默认 24k、最大 50k 字），子智能体同样可读；为拆书提供“上传参考样章 → 索引 → 子智能体拆解 → 主模型整理写入作品”的通路。后续若要支持 PDF/DOCX/图片，建议在平台侧或依赖里做文本抽取后仍存为文本附件，并保持只读/资料隔离。
+- **验证重点**：纯函数测试 goal 状态机/命令解析、plan/todo/附件校验；agent 工具测试 goal 创建+get/complete 的 revision、自动轮次权限拒绝、todo 注入、附件索引与分段读取、计划模式禁写与计划评审、子智能体独立只读循环与并行报告；IndexedDB v4 持久化与删除级联；Electron 真窗与 Android 真机验证 UI 路径（`/goal` 自动续行完成、`/plan` 审阅/反馈/批准、附件选择与发送、todo 条、任务条布局）。

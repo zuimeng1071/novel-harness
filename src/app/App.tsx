@@ -74,12 +74,13 @@ export function App() {
             </header>
 
             <Chat
+              sessionId={session.id}
               messages={h.messages}
               liveMessage={h.liveMessage}
               running={h.running}
               mode={session.mode}
               error={h.error}
-              onSend={(text) => void h.sendMessage(text)}
+              onSend={(text, attachments) => h.sendMessage(text, attachments)}
               onStop={h.stop}
               focusSignal={h.focusSignal}
               runStatus={h.runStatus}
@@ -89,6 +90,14 @@ export function App() {
               usageSummary={h.usageSummary}
               needsModelConfig={h.needsModelConfig}
               onOpenSettings={() => h.setSettingsOpen(true)}
+              goal={session.goal ?? null}
+              goalArmed={h.goalArmed}
+              planMode={session.planMode === true}
+              planReview={session.planReview ?? null}
+              todos={session.todos ?? []}
+              onGoalAction={(action) => void h.sendMessage(`/goal ${action}`)}
+              onExitPlan={h.exitPlanMode}
+              onApprovePlan={h.approvePlan}
               emptyContent={<Welcome onPickMode={(mode) => void h.chooseMode(mode)} />}
             />
 

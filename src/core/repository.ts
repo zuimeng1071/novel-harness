@@ -1,4 +1,16 @@
-import type { ModelSettings, Session, SessionMode, StoredDocument, StoredMessage, Work } from './types.js';
+import type {
+  AttachmentRef,
+  GoalState,
+  ModelSettings,
+  PlanReview,
+  Session,
+  SessionMode,
+  StoredAttachment,
+  StoredDocument,
+  StoredMessage,
+  TodoItem,
+  Work,
+} from './types.js';
 import type { ModelCatalog } from './model-catalog.js';
 import type { GenerationPreferences } from './preferences.js';
 
@@ -16,6 +28,10 @@ export interface UpdateSessionPatch {
   contextSummary?: string;
   contextCutoffMessageId?: string;
   contextCompactedAt?: number;
+  goal?: GoalState | null;
+  planMode?: boolean;
+  planReview?: PlanReview | null;
+  todos?: TodoItem[];
 }
 
 /**
@@ -44,6 +60,11 @@ export interface HarnessRepository {
   getDocument(workspaceId: string, path: string): Promise<StoredDocument | null>;
   putDocument(document: StoredDocument): Promise<void>;
   deleteDocument(workspaceId: string, path: string): Promise<void>;
+
+  /** 会话附件：正文存本机；list 只返回元数据供上下文索引与读取选择。 */
+  putAttachment(attachment: StoredAttachment): Promise<void>;
+  listAttachments(sessionId: string): Promise<AttachmentRef[]>;
+  getAttachment(sessionId: string, attachmentId: string): Promise<StoredAttachment | null>;
 
   getSettings(): Promise<ModelSettings>;
   saveSettings(settings: ModelSettings): Promise<void>;

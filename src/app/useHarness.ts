@@ -2,6 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { runAgentTurn } from '../core/agent.js';
 import { compactSessionContext } from '../core/compaction.js';
 import { newId } from '../core/ids.js';
+import { applyGoalCommand, goalCanAutoContinue, goalRoundPrompt, parseGoalCommand } from '../core/goal.js';
+import { parsePlanCommand } from '../core/plan.js';
+import {
+  attachmentRefOf,
+  validateAttachmentInput,
+  type AttachmentInput,
+} from '../core/attachments.js';
 import {
   catalogFromLegacySettings,
   createDefaultModelCatalog,
@@ -18,7 +25,19 @@ import {
   normalizeGenerationPreferences,
   type GenerationPreferences,
 } from '../core/preferences.js';
-import type { ChatMessage, ModelSettings, Session, SessionMode, StoredDocument, StoredMessage, Work } from '../core/types.js';
+import type {
+  AttachmentRef,
+  ChatMessage,
+  GoalState,
+  HarnessMessageMetadata,
+  ModelSettings,
+  Session,
+  SessionMode,
+  StoredAttachment,
+  StoredDocument,
+  StoredMessage,
+  Work,
+} from '../core/types.js';
 import { summarizeSessionUsage } from '../core/usage.js';
 import { createIdbRepository, openHarnessDatabase } from '../store/db.js';
 import { resolvePlatformFetch } from '../platform/fetch.js';
@@ -32,6 +51,8 @@ export function useHarness() {
   const abortRef = useRef<AbortController | null>(null);
   const runTokenRef = useRef(0);
   const loadTokenRef = useRef(0);
+  const armedGoalIdsRef = useRef<Set<string>>(new Set());
+  const goalStartingRef = useRef<string | null>(null);
 
   const [ready, setReady] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -53,11 +74,77 @@ export function useHarness() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const modelConfigured = isActiveModelConfigured(catalog);
+  const currentSessionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    currentSessionIdRef.current = currentSession?.id ?? null;
+  }, [currentSession?.id]);
+
+  const appendCommandNotice = useCallback(async (sessionId: string, text: string): Promise<void> => {
+    const repo = repoRef.current;
+    if (repo === null) return;
+    const existing = await repo.listMessages(sessionId);
+    const latestAt = existing.reduce((latest, message) => Math.max(latest, message.createdAt), 0);
+    const notice: StoredMessage = {
+      id: newId('notice'),
+      sessionId,
+      role: 'assistant',
+      parts: [{ type: 'text', text }],
+      metadata: { status: 'done', commandNotice: true },
+      createdAt: Math.max(Date.now(), latestAt + 1),
+    };
+    await repo.putMessage(notice);
+    if (currentSessionIdRef.current === sessionId) {
+      setMessages(await repo.listMessages(sessionId));
+    }
+  }, []);
+
+  const persistAttachments = useCallback(
+    async (
+      repo: HarnessRepository,
+      sessionId: string,
+      inputs: readonly AttachmentInput[],
+    ): Promise<{ ok: true; refs: AttachmentRef[] } | { ok: false; message: string }> => {
+      const refs: AttachmentRef[] = [];
+      for (const input of inputs) {
+        const checked = validateAttachmentInput(input);
+        if (!checked.ok) return { ok: false, message: checked.message };
+        const stored: StoredAttachment = {
+          id: newId('att'),
+          sessionId,
+          name: checked.value.name,
+          mime: checked.value.mime,
+          bytes: checked.value.bytes,
+          chars: Array.from(checked.value.text).length,
+          createdAt: Date.now(),
+          text: checked.value.text,
+        };
+        await repo.putAttachment(stored);
+        refs.push(attachmentRefOf(stored));
+      }
+      return { ok: true, refs };
+    },
+    [],
+  );
+
+  const syncGoalArming = useCallback((previous: GoalState | null | undefined, next: GoalState | null | undefined): void => {
+    const armed = armedGoalIdsRef.current;
+    const prevActive = previous !== null && previous !== undefined && previous.phase === 'active';
+    const nextActive = next !== null && next !== undefined && next.phase === 'active';
+    if (nextActive) {
+      if (!(prevActive && previous!.id === next!.id)) armed.add(next!.id);
+      if (previous !== null && previous !== undefined && previous.id !== next!.id) armed.delete(previous.id);
+    } else {
+      if (previous?.id !== undefined) armed.delete(previous.id);
+      if (next?.id !== undefined) armed.delete(next.id);
+    }
+  }, []);
 
   const loadSession = useCallback(async (id: string): Promise<void> => {
     const repo = repoRef.current;
     if (repo === null) return;
     const token = ++loadTokenRef.current;
+    armedGoalIdsRef.current = new Set();
+    goalStartingRef.current = null;
     abortRef.current?.abort();
     abortRef.current = null;
     runTokenRef.current += 1;
@@ -295,16 +382,237 @@ export function useHarness() {
     }
   }, [currentSession, modelConfigured, preferences.maxRetries, running, settings]);
 
-  const executeTurn = useCallback(
-    async (text: string, retryLastUser: boolean): Promise<void> => {
+  const stopGoalAtLimit = useCallback(
+    async (sessionId: string, goal: GoalState): Promise<void> => {
       const repo = repoRef.current;
-      const session = currentSession;
-      if (repo === null || session === null || running) return;
+      if (repo === null) return;
+      const fresh = await repo.getSession(sessionId);
+      const currentGoal = fresh?.goal;
+      if (
+        fresh === null ||
+        currentGoal === null ||
+        currentGoal === undefined ||
+        currentGoal.id !== goal.id ||
+        currentGoal.phase !== 'active' ||
+        currentGoal.roundsStarted < currentGoal.maxGoalRounds
+      ) {
+        goalStartingRef.current = null;
+        return;
+      }
+      const blocked: GoalState = {
+        ...currentGoal,
+        phase: 'blocked',
+        blockedReason: 'round-limit',
+        revision: currentGoal.revision + 1,
+        updatedAt: Date.now(),
+      };
+      await repo.updateSession(sessionId, { goal: blocked });
+      armedGoalIdsRef.current.delete(currentGoal.id);
+      goalStartingRef.current = null;
+      await appendCommandNotice(
+        sessionId,
+        `已达到最大自动续行轮数（${blocked.maxGoalRounds}）；长期目标已停止自动续行。可用 /goal 查看，/goal clear 后新建。`,
+      );
+      const list = await repo.listSessions();
+      const updated = list.find((item) => item.id === sessionId) ?? null;
+      setSessions(list);
+      if (currentSessionIdRef.current === sessionId) {
+        setCurrentSession(updated);
+        setMessages(await repo.listMessages(sessionId));
+      }
+    },
+    [appendCommandNotice],
+  );
+
+  const startGoalRound = useCallback(
+    async (sessionId: string, goal: GoalState, roundNo: number): Promise<void> => {
+      const repo = repoRef.current;
+      if (repo === null || !modelConfigured || settings === null) {
+        goalStartingRef.current = null;
+        return;
+      }
+      const base = await repo.getSession(sessionId);
+      if (
+        base === null ||
+        base.planMode === true ||
+        base.goal === null ||
+        base.goal === undefined ||
+        base.goal.id !== goal.id ||
+        base.goal.phase !== 'active' ||
+        base.goal.roundsStarted >= base.goal.maxGoalRounds ||
+        roundNo !== base.goal.roundsStarted + 1
+      ) {
+        goalStartingRef.current = null;
+        return;
+      }
+      const currentGoal = base.goal;
+      const updatedGoal: GoalState = {
+        ...currentGoal,
+        roundsStarted: roundNo,
+        revision: currentGoal.revision + 1,
+        updatedAt: Date.now(),
+      };
+      await repo.updateSession(sessionId, { goal: updatedGoal });
+      const session: Session = { ...base, goal: updatedGoal };
+      const runToken = ++runTokenRef.current;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setRunning(true);
+      setLiveMessage(null);
+      setRunStatus(null);
+      setError(null);
+      setCanRetry(false);
+      if (currentSessionIdRef.current === sessionId) setCurrentSession(session);
+
+      try {
+        const result = await runAgentTurn({
+          repo,
+          session,
+          userText: goalRoundPrompt(updatedGoal, roundNo),
+          settings,
+          preferences,
+          fetchImpl: resolvePlatformFetch(),
+          signal: controller.signal,
+          userMetadata: { goalRound: roundNo, goalRoundMax: updatedGoal.maxGoalRounds },
+          onUpdate: (message) => {
+            if (runToken === runTokenRef.current) setLiveMessage(message);
+          },
+          onStatus: (text) => {
+            if (runToken === runTokenRef.current) setRunStatus(text);
+          },
+        });
+        if (runToken !== runTokenRef.current) return;
+        const list = await repo.listSessions();
+        let fresh = list.find((item) => item.id === sessionId) ?? null;
+        if (fresh === null) return;
+
+        if (result.error !== null || result.aborted) {
+          const latestGoal = fresh.goal;
+          if (latestGoal !== null && latestGoal !== undefined && latestGoal.phase === 'active') {
+            const { blockedReason: _old, ...rest } = latestGoal;
+            const paused: GoalState = {
+              ...rest,
+              phase: 'paused',
+              revision: latestGoal.revision + 1,
+              updatedAt: Date.now(),
+            };
+            await repo.updateSession(sessionId, { goal: paused });
+            armedGoalIdsRef.current.delete(latestGoal.id);
+            fresh = { ...fresh, goal: paused };
+            const index = list.findIndex((item) => item.id === sessionId);
+            if (index >= 0) list[index] = fresh;
+            await appendCommandNotice(
+              sessionId,
+              result.aborted
+                ? '长期目标自动续行已中断并暂停；用「继续」或 /goal resume 恢复。'
+                : `长期目标自动续行暂停：${result.error ?? '模型请求失败'}`,
+            );
+          }
+          if (result.error !== null) {
+            setError(result.error);
+            setCanRetry(false);
+          }
+        }
+
+        const [storedMessages, docs, nextWorks] = await Promise.all([
+          repo.listMessages(sessionId),
+          fresh.workspaceId === null
+            ? Promise.resolve([] as StoredDocument[])
+            : repo.listDocuments(fresh.workspaceId),
+          repo.listWorks(),
+        ]);
+        if (runToken !== runTokenRef.current) return;
+        syncGoalArming(base.goal, fresh.goal);
+        setSessions(list);
+        setCurrentSession(fresh);
+        setMessages(storedMessages);
+        setDocuments(docs);
+        setWorks(nextWorks);
+      } catch (caught) {
+        if (runToken === runTokenRef.current) {
+          armedGoalIdsRef.current.delete(goal.id);
+          setError(messageOf(caught));
+          setCanRetry(false);
+          try {
+            const latest = await repo.getSession(sessionId);
+            const latestGoal = latest?.goal;
+            if (
+              latest !== null &&
+              latest !== undefined &&
+              latestGoal !== null &&
+              latestGoal !== undefined &&
+              latestGoal.id === goal.id &&
+              latestGoal.phase === 'active'
+            ) {
+              const paused: GoalState = {
+                ...latestGoal,
+                phase: 'paused',
+                revision: latestGoal.revision + 1,
+                updatedAt: Date.now(),
+              };
+              await repo.updateSession(sessionId, { goal: paused });
+              const list = await repo.listSessions();
+              setSessions(list);
+              setCurrentSession(list.find((item) => item.id === sessionId) ?? null);
+              setMessages(await repo.listMessages(sessionId));
+            }
+          } catch {
+            // 兜底暂停失败不覆盖原始错误；已解除自动续行，不会继续循环。
+          }
+        }
+      } finally {
+        if (runToken === runTokenRef.current) {
+          abortRef.current = null;
+          goalStartingRef.current = null;
+          setRunning(false);
+          setLiveMessage(null);
+          setRunStatus(null);
+        }
+      }
+    },
+    [appendCommandNotice, modelConfigured, preferences, settings, syncGoalArming],
+  );
+
+  const executeTurn = useCallback(
+    async (
+      text: string,
+      retryLastUser: boolean,
+      options: { pendingAttachments?: readonly AttachmentInput[]; userMetadata?: HarnessMessageMetadata } = {},
+    ): Promise<boolean> => {
+      const repo = repoRef.current;
+      const current = currentSession;
+      if (repo === null || current === null || running) return false;
+      const storedSession = await repo.getSession(current.id);
+      const session = storedSession ?? current;
       if (!modelConfigured || settings === null) {
         setError(null);
         setSettingsOpen(true);
-        return;
+        return false;
       }
+      let attachmentRefs: AttachmentRef[] = [];
+      if (!retryLastUser && options.pendingAttachments !== undefined && options.pendingAttachments.length > 0) {
+        const persisted = await persistAttachments(repo, session.id, options.pendingAttachments);
+        if (!persisted.ok) {
+          await appendCommandNotice(session.id, `附件无法发送：${persisted.message}`);
+          return false;
+        }
+        attachmentRefs = persisted.refs;
+      }
+      let messageText = text.trim();
+      if (!retryLastUser && messageText === '' && attachmentRefs.length > 0) {
+        messageText = '请查看我上传的附件。';
+      }
+      if (!retryLastUser && messageText === '') {
+        await appendCommandNotice(session.id, '消息不能为空。');
+        return false;
+      }
+      const metadata: HarnessMessageMetadata | undefined =
+        options.userMetadata !== undefined || attachmentRefs.length > 0
+          ? {
+              ...(options.userMetadata ?? {}),
+              ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
+            }
+          : undefined;
 
       const runToken = ++runTokenRef.current;
       const controller = new AbortController();
@@ -320,7 +628,8 @@ export function useHarness() {
           id: newId('local'),
           sessionId: session.id,
           role: 'user',
-          parts: [{ type: 'text', text: text.trim() }],
+          parts: [{ type: 'text', text: messageText }],
+          ...(metadata === undefined ? {} : { metadata }),
           createdAt: Date.now(),
         };
         setMessages((previous) => [...previous, optimistic]);
@@ -330,10 +639,11 @@ export function useHarness() {
         const result = await runAgentTurn({
           repo,
           session,
-          userText: text,
+          userText: messageText,
           retryLastUser,
           settings,
           preferences,
+          ...(metadata === undefined ? {} : { userMetadata: metadata }),
           fetchImpl: resolvePlatformFetch(),
           signal: controller.signal,
           onUpdate: (message) => {
@@ -343,7 +653,7 @@ export function useHarness() {
             if (runToken === runTokenRef.current) setRunStatus(text);
           },
         });
-        if (runToken !== runTokenRef.current) return;
+        if (runToken !== runTokenRef.current) return false;
         const list = await repo.listSessions();
         const fresh = list.find((item) => item.id === session.id) ?? null;
         const [storedMessages, docs, nextWorks] = await Promise.all([
@@ -353,7 +663,12 @@ export function useHarness() {
             : repo.listDocuments(fresh.workspaceId),
           repo.listWorks(),
         ]);
-        if (runToken !== runTokenRef.current) return;
+        if (runToken !== runTokenRef.current) return false;
+        if (result.aborted && fresh?.goal?.phase === 'active') {
+          // 作者主动停止普通轮次：只解除自动续行，不擅自暂停目标（与 DSH 一致）。
+          armedGoalIdsRef.current.delete(fresh.goal.id);
+        }
+        syncGoalArming(session.goal, fresh?.goal);
         setMessages(storedMessages);
         setDocuments(docs);
         setSessions(list);
@@ -363,6 +678,7 @@ export function useHarness() {
           setError(result.error);
           setCanRetry(true);
         }
+        return true;
       } catch (caught) {
         if (runToken === runTokenRef.current) {
           setError(messageOf(caught));
@@ -370,6 +686,7 @@ export function useHarness() {
           const storedMessages = await repo.listMessages(session.id).catch(() => []);
           setMessages(storedMessages);
         }
+        return true;
       } finally {
         if (runToken === runTokenRef.current) {
           abortRef.current = null;
@@ -379,18 +696,91 @@ export function useHarness() {
         }
       }
     },
-    [currentSession, modelConfigured, preferences, running, settings],
+    [appendCommandNotice, currentSession, modelConfigured, persistAttachments, preferences, running, settings, syncGoalArming],
   );
 
   const sendMessage = useCallback(
-    async (text: string): Promise<void> => {
-      if (text.trim() === '/compact') {
-        await compactContext();
-        return;
+    async (text: string, attachments: readonly AttachmentInput[] = []): Promise<boolean> => {
+      const repo = repoRef.current;
+      const current = currentSession;
+      if (repo === null || current === null || running) return false;
+      const trimmed = text.trim();
+      const goalCommand = parseGoalCommand(trimmed);
+      const planCommand = parsePlanCommand(trimmed);
+      const isCompact = trimmed === '/compact';
+      if (goalCommand !== null || planCommand !== null || isCompact) {
+        setError(null);
+        setCanRetry(false);
       }
-      await executeTurn(text, false);
+      const commandRejectsAttachments =
+        goalCommand !== null ||
+        isCompact ||
+        (planCommand !== null && planCommand.kind === 'deactivate');
+      if (commandRejectsAttachments && attachments.length > 0) {
+        await appendCommandNotice(current.id, '该命令不支持附件；请把附件随普通消息发送，草稿和附件已保留。');
+        return false;
+      }
+      if (goalCommand !== null) {
+        const stored = await repo.getSession(current.id);
+        const currentGoal = stored?.goal ?? null;
+        const result = applyGoalCommand(currentGoal, goalCommand, {
+          now: Date.now(),
+          armed: currentGoal !== null && armedGoalIdsRef.current.has(currentGoal.id),
+          newGoalId: () => newId('goal'),
+        });
+        if (result.changed) await repo.updateSession(current.id, { goal: result.goal });
+        if (result.ok) {
+          if (result.goal !== null) {
+            if (result.arm) armedGoalIdsRef.current.add(result.goal.id);
+            else armedGoalIdsRef.current.delete(result.goal.id);
+          } else {
+            armedGoalIdsRef.current = new Set();
+          }
+        }
+        const fresh = await repo.getSession(current.id);
+        setSessions(await repo.listSessions());
+        setCurrentSession(fresh);
+        await appendCommandNotice(current.id, result.notice);
+        return result.ok;
+      }
+      if (planCommand !== null) {
+        if (planCommand.kind === 'deactivate') {
+          await repo.updateSession(current.id, { planMode: false, planReview: null });
+          const fresh = await repo.getSession(current.id);
+          setSessions(await repo.listSessions());
+          setCurrentSession(fresh);
+          await appendCommandNotice(current.id, '已退出计划模式。');
+          return true;
+        }
+        const needsModel = planCommand.kind === 'activate_and_send' || attachments.length > 0;
+        if (needsModel && (!modelConfigured || settings === null)) {
+          setError(null);
+          setSettingsOpen(true);
+          return false;
+        }
+        await repo.updateSession(current.id, { planMode: true, planReview: null });
+        const fresh = await repo.getSession(current.id);
+        setSessions(await repo.listSessions());
+        setCurrentSession(fresh);
+        if (planCommand.kind === 'activate') {
+          if (attachments.length === 0) {
+            await appendCommandNotice(
+              current.id,
+              '已进入计划模式：先探索并提交计划，批准前不会写入作品。输入任务或 /plan <任务> 开始，/plan off 退出。',
+            );
+            return true;
+          }
+          return executeTurn('请查看我上传的附件。', false, { pendingAttachments: attachments });
+        }
+        return executeTurn(planCommand.message, false, { pendingAttachments: attachments });
+      }
+      if (isCompact) {
+        await compactContext();
+        return true;
+      }
+      return executeTurn(text, false, { pendingAttachments: attachments });
     },
-    [compactContext, executeTurn],
+    [appendCommandNotice, compactContext, currentSession, executeTurn, modelConfigured, running, settings],
   );
 
   const retryLast = useCallback(async (): Promise<void> => {
@@ -401,6 +791,49 @@ export function useHarness() {
   const stop = useCallback((): void => {
     abortRef.current?.abort();
   }, []);
+
+  const approvePlan = useCallback(async (): Promise<boolean> => {
+    const repo = repoRef.current;
+    const current = currentSession;
+    if (repo === null || current === null || running) return false;
+    const fresh = await repo.getSession(current.id);
+    if (fresh === null || fresh.planReview === null || fresh.planReview === undefined) return false;
+    if (!modelConfigured || settings === null) {
+      setError(null);
+      setSettingsOpen(true);
+      return false;
+    }
+    await repo.updateSession(current.id, { planMode: false, planReview: null });
+    const updated: Session = { ...fresh, planMode: false, planReview: null };
+    setSessions(await repo.listSessions());
+    setCurrentSession(updated);
+    return executeTurn('计划已批准。请按刚才提交的计划开始执行；先核对当前作品状态，再逐步落实，结束后汇报结果与剩余事项。', false, {
+      userMetadata: { planApproval: true },
+    });
+  }, [currentSession, executeTurn, modelConfigured, running, settings]);
+
+  const exitPlanMode = useCallback((): void => {
+    void sendMessage('/plan off');
+  }, [sendMessage]);
+
+  useEffect(() => {
+    if (!ready || running || currentSession === null || settings === null || !modelConfigured || error !== null) return;
+    if (currentSession.planMode === true) return;
+    const goal = currentSession.goal;
+    if (goal === null || goal === undefined || goal.phase !== 'active') return;
+    if (!armedGoalIdsRef.current.has(goal.id)) return;
+    if (!goalCanAutoContinue(goal)) {
+      const limitKey = `limit:${goal.id}:${goal.revision}`;
+      if (goalStartingRef.current === limitKey) return;
+      goalStartingRef.current = limitKey;
+      void stopGoalAtLimit(currentSession.id, goal);
+      return;
+    }
+    const key = `${goal.id}:${goal.revision}:${goal.roundsStarted}`;
+    if (goalStartingRef.current === key) return;
+    goalStartingRef.current = key;
+    void startGoalRound(currentSession.id, goal, goal.roundsStarted + 1);
+  }, [ready, running, currentSession, settings, modelConfigured, error, startGoalRound, stopGoalAtLimit]);
 
   const saveSettings = useCallback(
     async (next: ModelCatalog, nextPreferences: GenerationPreferences): Promise<void> => {
@@ -442,6 +875,10 @@ export function useHarness() {
     activeConnectionName:
       catalog.connections.find((connection) => connection.id === catalog.activeConnectionId)?.name ?? null,
     running,
+    goalArmed:
+      currentSession?.goal !== null &&
+      currentSession?.goal !== undefined &&
+      armedGoalIdsRef.current.has(currentSession.goal.id),
     liveMessage,
     runStatus,
     error,
@@ -464,6 +901,8 @@ export function useHarness() {
     createWork,
     compactContext,
     sendMessage,
+    approvePlan,
+    exitPlanMode,
     retryLast,
     stop,
     saveSettings,

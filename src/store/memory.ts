@@ -1,4 +1,14 @@
-import type { ModelSettings, Session, SessionMode, StoredDocument, StoredMessage, Work } from '../core/types.js';
+import type {
+  AttachmentRef,
+  ModelSettings,
+  Session,
+  SessionMode,
+  StoredAttachment,
+  StoredDocument,
+  StoredMessage,
+  Work,
+} from '../core/types.js';
+import { attachmentRefOf } from '../core/attachments.js';
 import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
 import {
   DEFAULT_GENERATION_PREFERENCES,
@@ -32,6 +42,7 @@ export function createMemoryRepository(seed?: {
   const works = new Map<string, Work>();
   const messages = new Map<string, StoredMessage>();
   const documents = new Map<string, StoredDocument>();
+  const attachments = new Map<string, StoredAttachment>();
   let settings: ModelSettings = normalizeModelSettings(seed?.settings);
   let modelCatalog: ModelCatalog | null =
     seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);
@@ -78,6 +89,10 @@ export function createMemoryRepository(seed?: {
       if (patch.contextSummary !== undefined) session.contextSummary = patch.contextSummary;
       if (patch.contextCutoffMessageId !== undefined) session.contextCutoffMessageId = patch.contextCutoffMessageId;
       if (patch.contextCompactedAt !== undefined) session.contextCompactedAt = patch.contextCompactedAt;
+      if ('goal' in patch) session.goal = patch.goal ?? null;
+      if (patch.planMode !== undefined) session.planMode = patch.planMode;
+      if ('planReview' in patch) session.planReview = patch.planReview ?? null;
+      if (patch.todos !== undefined) session.todos = patch.todos.map((todo) => ({ ...todo }));
       session.updatedAt = Date.now();
     },
     async touchSession(id, at = Date.now()) {
@@ -89,6 +104,9 @@ export function createMemoryRepository(seed?: {
       sessions.delete(id);
       for (const [key, message] of messages) {
         if (message.sessionId === id) messages.delete(key);
+      }
+      for (const [key, attachment] of attachments) {
+        if (attachment.sessionId === id) attachments.delete(key);
       }
     },
 
@@ -155,6 +173,21 @@ export function createMemoryRepository(seed?: {
       documents.delete(docKey(workspaceId, path));
     },
 
+    async putAttachment(attachment) {
+      attachments.set(attachment.id, { ...attachment });
+    },
+    async listAttachments(sessionId): Promise<AttachmentRef[]> {
+      return [...attachments.values()]
+        .filter((attachment) => attachment.sessionId === sessionId)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+        .map(attachmentRefOf);
+    },
+    async getAttachment(sessionId, attachmentId) {
+      const attachment = attachments.get(attachmentId);
+      if (attachment === undefined || attachment.sessionId !== sessionId) return null;
+      return { ...attachment };
+    },
+
     async getSettings() {
       return { ...settings };
     },
@@ -178,6 +211,7 @@ export function createMemoryRepository(seed?: {
       works.clear();
       messages.clear();
       documents.clear();
+      attachments.clear();
       settings = normalizeModelSettings(seed?.settings);
       modelCatalog = seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);
       preferences = normalizeGenerationPreferences({

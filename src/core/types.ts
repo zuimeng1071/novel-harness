@@ -10,6 +10,14 @@ export interface Session {
   mode: SessionMode | null;
   /** 绑定的作品 id；未绑定为 null（仍可普通聊天，工具写作品前需绑定/新建）。 */
   workspaceId: string | null;
+  /** 当前长期目标（DSH 式：一个会话最多一个，持久化跨轮次）。 */
+  goal?: GoalState | null;
+  /** 计划模式是否激活：只探索并提交计划，批准前写工具会被拒绝。 */
+  planMode?: boolean;
+  /** 最近一次通过 exit_plan_mode 提交、等待作者审阅的计划。 */
+  planReview?: PlanReview | null;
+  /** 当前任务清单（todo_write 整表替换）。 */
+  todos?: TodoItem[];
   /** 上下文压缩后的旧对话摘要；作为稳定系统前缀的一部分。 */
   contextSummary?: string;
   /** 被摘要覆盖到的最后一条消息 id；其后的消息才按原文发给模型。 */
@@ -17,6 +25,49 @@ export interface Session {
   contextCompactedAt?: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export type GoalPhase = 'active' | 'paused' | 'blocked' | 'complete';
+
+export interface GoalState {
+  id: string;
+  /** 每次变更递增；模型更新必须带精确 id + revision，防止覆盖新状态。 */
+  revision: number;
+  objective: string;
+  phase: GoalPhase;
+  roundsStarted: number;
+  maxGoalRounds: number;
+  createdAt: number;
+  updatedAt: number;
+  blockedReason?: string;
+}
+
+export type TodoStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface TodoItem {
+  content: string;
+  status: TodoStatus;
+}
+
+export interface PlanReview {
+  plan: string;
+  submittedAt: number;
+}
+
+/** 消息/上下文中引用的附件元数据（不含正文）。 */
+export interface AttachmentRef {
+  id: string;
+  name: string;
+  mime: string;
+  bytes: number;
+  chars: number;
+  createdAt: number;
+}
+
+/** 本机会话附件：原样保存上传的文本资料，供 read_attachment 按需读取。 */
+export interface StoredAttachment extends AttachmentRef {
+  sessionId: string;
+  text: string;
 }
 
 /** 一部作品/书：对话可随时绑定或解绑，文档归属于它，而不是归属于某场对话。 */
@@ -34,6 +85,15 @@ export interface HarnessMessageMetadata {
   retries?: number;
   /** 会话上下文压缩后插入的提示消息：只在界面显示，不进模型历史。 */
   compactionNotice?: boolean;
+  /** /goal、/plan 等命令的直接反馈：只在界面显示，不进模型历史。 */
+  commandNotice?: boolean;
+  /** 自动长期目标续行轮次（user 消息）；供界面显示紧凑的续行请求头。 */
+  goalRound?: number;
+  goalRoundMax?: number;
+  /** 该条用户消息携带的附件引用（正文在附件表，模型用 read_attachment 读取）。 */
+  attachments?: AttachmentRef[];
+  /** 作者批准计划后发出的执行指令。 */
+  planApproval?: boolean;
   /** 本轮实际模型调用的用量/步数/耗时（由 AI SDK 报告；失败未落库则没有）。 */
   usage?: TurnUsageTelemetry;
 }
