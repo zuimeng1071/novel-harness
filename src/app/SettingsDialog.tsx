@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ModelCatalog, ModelConnection, ModelProfile } from '../core/model-catalog.js';
+import type { HarnessRepository } from '../core/repository.js';
 import {
   cloneModelCatalog,
   createConnectionFromPreset,
@@ -33,6 +34,7 @@ import {
 import { resolvePlatformFetch } from '../platform/fetch.js';
 import { EnumSelect } from './Select.js';
 import { SettingsParameters } from './SettingsParameters.js';
+import { StyleSkillsSettings } from './StyleSkillsSettings.js';
 import { BACK_PRIORITY_SETTINGS, useBackLayer } from './back-navigation.js';
 import {
   IconAlert,
@@ -41,6 +43,7 @@ import {
   IconClose,
   IconEye,
   IconEyeOff,
+  IconFileText,
   IconPlus,
   IconPlug,
   IconRefresh,
@@ -52,18 +55,20 @@ interface SettingsDialogProps {
   open: boolean;
   catalog: ModelCatalog;
   preferences: GenerationPreferences;
+  repo: HarnessRepository | null;
   onClose: () => void;
   onSave: (catalog: ModelCatalog, preferences: GenerationPreferences) => Promise<void> | void;
 }
 
 type TestState = { status: 'idle' | 'running' | 'success' | 'error'; message: string };
 type ModelField = 'name' | 'baseUrl' | 'apiKey' | 'headersJson';
-type SettingsTab = 'models' | 'parameters';
+type SettingsTab = 'models' | 'parameters' | 'style';
 
 const IDLE_TEST: TestState = { status: 'idle', message: '' };
 const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'models', label: '模型与连接' },
   { id: 'parameters', label: '参数' },
+  { id: 'style', label: '文风 Skills' },
 ];
 
 function messageOf(error: unknown): string {
@@ -512,7 +517,7 @@ function ModelsSection({
 }
 
 /** 设置弹层：模型与连接、对话与上下文参数两个 Tab。 */
-export function SettingsDialog({ open, catalog, preferences, onClose, onSave }: SettingsDialogProps) {
+export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSave }: SettingsDialogProps) {
   const [draft, setDraft] = useState<ModelCatalog>(catalog);
   const [draftPreferences, setDraftPreferences] = useState<GenerationPreferences>(preferences);
   const [activeTab, setActiveTab] = useState<SettingsTab>('models');
@@ -827,7 +832,7 @@ export function SettingsDialog({ open, catalog, preferences, onClose, onSave }: 
           <div>
             <div className="modal__eyebrow">HARNESS SETTINGS</div>
             <h2 id="settings-title">设置</h2>
-            <p className="settings-dialog__sub">模型连接、思考强度与对话参数。</p>
+            <p className="settings-dialog__sub">模型连接、思考强度、对话参数与文风 Skills。</p>
           </div>
           <button type="button" className="icon-button icon-button--light" aria-label="关闭设置" onClick={onClose}>
             <IconClose size={18} />
@@ -849,7 +854,7 @@ export function SettingsDialog({ open, catalog, preferences, onClose, onSave }: 
                 setSaveError(null);
               }}
             >
-              {tab.id === 'models' ? <IconPlug size={15} /> : <IconSliders size={15} />}
+              {tab.id === 'models' ? <IconPlug size={15} /> : tab.id === 'parameters' ? <IconSliders size={15} /> : <IconFileText size={15} />}
               {tab.label}
             </button>
           ))}
@@ -910,7 +915,7 @@ export function SettingsDialog({ open, catalog, preferences, onClose, onSave }: 
             )}
           </section>
         </div>
-        ) : (
+        ) : activeTab === 'parameters' ? (
           <div
             className="settings-params-scroll"
             id="settings-panel-parameters"
@@ -918,6 +923,15 @@ export function SettingsDialog({ open, catalog, preferences, onClose, onSave }: 
             aria-labelledby="settings-tab-parameters"
           >
             <SettingsParameters value={draftPreferences} onChange={setDraftPreferences} />
+          </div>
+        ) : (
+          <div
+            className="settings-style-scroll"
+            id="settings-panel-style"
+            role="tabpanel"
+            aria-labelledby="settings-tab-style"
+          >
+            <StyleSkillsSettings repo={repo} />
           </div>
         )}
 

@@ -120,6 +120,7 @@ export function App() {
         open={h.settingsOpen}
         catalog={h.catalog}
         preferences={h.preferences}
+        repo={h.repo}
         onClose={() => h.setSettingsOpen(false)}
         onSave={h.saveSettings}
       />

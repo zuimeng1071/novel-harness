@@ -3,12 +3,15 @@ import type { CreateSessionInput, HarnessRepository } from '../core/repository.j
 import { newId } from '../core/ids.js';
 import type {
   AttachmentRef,
+  Foreshadow,
   ModelSettings,
   Session,
+  StyleSkill,
   StoredAttachment,
   StoredDocument,
   StoredMessage,
   Work,
+  WorkEntity,
 } from '../core/types.js';
 import { attachmentRefOf } from '../core/attachments.js';
 import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
@@ -17,7 +20,7 @@ import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { normalizeModelSettings } from './memory.js';
 
 export const DATABASE_NAME = 'novel-harness';
-const DATABASE_VERSION = 4;
+const DATABASE_VERSION = 6;
 
 interface SettingsRow {
   key: string;
@@ -59,6 +62,20 @@ interface NovelHarnessDB extends DBSchema {
     key: string;
     value: StoredAttachment;
     indexes: { 'by-session': string };
+  };
+  entities: {
+    key: string;
+    value: WorkEntity;
+    indexes: { 'by-work': string };
+  };
+  foreshadows: {
+    key: string;
+    value: Foreshadow;
+    indexes: { 'by-work': string };
+  };
+  styleSkills: {
+    key: string;
+    value: StyleSkill;
   };
 }
 
@@ -106,6 +123,17 @@ export async function openHarnessDatabase(name = DATABASE_NAME): Promise<Harness
       if (!db.objectStoreNames.contains('attachments')) {
         const store = db.createObjectStore('attachments', { keyPath: 'id' });
         store.createIndex('by-session', 'sessionId');
+      }
+      if (!db.objectStoreNames.contains('entities')) {
+        const store = db.createObjectStore('entities', { keyPath: 'id' });
+        store.createIndex('by-work', 'workId');
+      }
+      if (!db.objectStoreNames.contains('foreshadows')) {
+        const store = db.createObjectStore('foreshadows', { keyPath: 'id' });
+        store.createIndex('by-work', 'workId');
+      }
+      if (!db.objectStoreNames.contains('styleSkills')) {
+        db.createObjectStore('styleSkills', { keyPath: 'id' });
       }
     },
   });
@@ -221,7 +249,7 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       await tx.done;
     },
     async deleteWork(id) {
-      const tx = db.transaction(['works', 'documents', 'sessions'], 'readwrite');
+      const tx = db.transaction(['works', 'documents', 'sessions', 'entities', 'foreshadows'], 'readwrite');
       const work = await tx.objectStore('works').get(id);
       if (work === undefined) {
         await tx.done;
@@ -231,6 +259,14 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       const documentKeys = await tx.objectStore('documents').getAllKeys();
       for (const key of documentKeys) {
         if (key[0] === id) await tx.objectStore('documents').delete(key);
+      }
+      const entityKeys = await tx.objectStore('entities').index('by-work').getAllKeys(id);
+      for (const key of entityKeys) {
+        await tx.objectStore('entities').delete(key);
+      }
+      const foreshadowKeys = await tx.objectStore('foreshadows').index('by-work').getAllKeys(id);
+      for (const key of foreshadowKeys) {
+        await tx.objectStore('foreshadows').delete(key);
       }
       const sessionsStore = tx.objectStore('sessions');
       const sessionKeys = await sessionsStore.getAllKeys();
@@ -288,6 +324,51 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       const attachment = await db.get('attachments', attachmentId);
       if (attachment === undefined || attachment.sessionId !== sessionId) return null;
       return attachment;
+    },
+
+    async listEntities(workId) {
+      const rows = await db.getAllFromIndex('entities', 'by-work', workId);
+      return rows.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id.localeCompare(b.id));
+    },
+    async getEntity(workId, entityId) {
+      const entity = await db.get('entities', entityId);
+      if (entity === undefined || entity.workId !== workId) return null;
+      return entity;
+    },
+    async putEntity(entity) {
+      await db.put('entities', entity);
+    },
+    async deleteEntity(workId, entityId) {
+      const entity = await db.get('entities', entityId);
+      if (entity !== undefined && entity.workId === workId) await db.delete('entities', entityId);
+    },
+
+    async listForeshadows(workId) {
+      const rows = await db.getAllFromIndex('foreshadows', 'by-work', workId);
+      return rows.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    },
+    async getForeshadow(workId, foreshadowId) {
+      const item = await db.get('foreshadows', foreshadowId);
+      if (item === undefined || item.workId !== workId) return null;
+      return item;
+    },
+    async putForeshadow(foreshadow) {
+      await db.put('foreshadows', foreshadow);
+    },
+    async deleteForeshadow(workId, foreshadowId) {
+      const item = await db.get('foreshadows', foreshadowId);
+      if (item !== undefined && item.workId === workId) await db.delete('foreshadows', foreshadowId);
+    },
+
+    async listStyleSkills() {
+      const rows = await db.getAll('styleSkills');
+      return rows.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    },
+    async putStyleSkill(skill) {
+      await db.put('styleSkills', skill);
+    },
+    async deleteStyleSkill(id) {
+      await db.delete('styleSkills', id);
     },
 
     async getSettings() {

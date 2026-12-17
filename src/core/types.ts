@@ -78,6 +78,59 @@ export interface Work {
   updatedAt: number;
 }
 
+export type EntityKind = 'character' | 'location' | 'faction' | 'item' | 'power' | 'other';
+
+/** 作品级结构化设定卡（简化自旧项目 story_entity + 事实卡）。 */
+export interface WorkEntity {
+  id: string;
+  workId: string;
+  kind: EntityKind;
+  name: string;
+  aliases: string[];
+  summary: string;
+  /** 自由 Markdown 详情：硬约束、当前状态、关系、关键经历等。 */
+  details: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ForeshadowStatus = 'open' | 'resolved';
+
+/** 作品级伏笔条目（简化自旧项目伏笔看板）。 */
+export interface Foreshadow {
+  id: string;
+  workId: string;
+  content: string;
+  /** 埋设章节号；作者或模型不确定时可留 null。 */
+  plantedChapter: number | null;
+  status: ForeshadowStatus;
+  resolvedChapter: number | null;
+  /** 回收时的结果/兑现说明（已回收时有意义）。 */
+  resolution: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * 全局文风 Skill：一种文风一个技能（参考 DSH skill 机制）。
+ * 每轮只自动注入启用的目录（name + title + description）；模型按需调用 load_style_skill 加载完整 content。
+ */
+export interface StyleSkill {
+  id: string;
+  /** DSH 风格 kebab-case skill 名称，模型加载时使用的精确标识。 */
+  name: string;
+  /** 展示名，例如「末日」「古龙风」。 */
+  title: string;
+  /** 目录里的适用说明（只写什么时候用，不泄露完整指引）。 */
+  description: string;
+  /** 完整文风指引，模型显式加载后才进入上下文。 */
+  content: string;
+  enabled: boolean;
+  builtin: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface HarnessMessageMetadata {
   status?: 'done' | 'interrupted' | 'error';
   error?: string;

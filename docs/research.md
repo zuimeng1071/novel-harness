@@ -143,3 +143,40 @@ DSH 的插件生态已有小说工作台类插件（如把书库、人物、大�
   - subagent 做成**同步、单层、只读、角色化**：4 个小说角色（拆书分析 / 连续性审稿 / 文风分析 / 资料研究）、最多 4 个并行任务、每个 6 步、每份报告 12k 字上限；结果作为主工具结果返回，主模型审核后再写入作品。不做 DSH 的异步子会话生命周期、完成通知、跨会话消息、独立子 preset/模型路由或递归委派（深度 1）。子智能体 token 暂不计入底部用量条（已列限制）。
   - 附件只接受文本类文件（txt/md/markdown/json/csv/html/log 等），无 PDF/DOCX/OCR；单文件 ≤4MB 且 ≤1M 字、每条消息 ≤5 个；附件正文存本机会话表（v4），每轮上下文只给索引与字数，模型用 `read_attachment(offset, limit)` 分片按需读取（默认 24k、最大 50k 字），子智能体同样可读；为拆书提供“上传参考样章 → 索引 → 子智能体拆解 → 主模型整理写入作品”的通路。后续若要支持 PDF/DOCX/图片，建议在平台侧或依赖里做文本抽取后仍存为文本附件，并保持只读/资料隔离。
 - **验证重点**：纯函数测试 goal 状态机/命令解析、plan/todo/附件校验；agent 工具测试 goal 创建+get/complete 的 revision、自动轮次权限拒绝、todo 注入、附件索引与分段读取、计划模式禁写与计划评审、子智能体独立只读循环与并行报告；IndexedDB v4 持久化与删除级联；Electron 真窗与 Android 真机验证 UI 路径（`/goal` 自动续行完成、`/plan` 审阅/反馈/批准、附件选择与发送、todo 条、任务条布局）。
+
+## 9. 设定 / 伏笔 / 文风 Skills 调研与决策（2026-12-17 第二轮）
+
+### 9.1 联网调研要点（外部资料）
+
+- **Story Bible / Codex：索引 + 按需读取 + 可追溯状态**
+  - [Novelcrafter Codex](https://www.novelcrafter.com/features/codex)：人物、地点、物品、设定按分类条目保存；强调名称/别名/昵称自动提及与一键跳到条目、自定义分类与灵活字段、以及「Progressions」按时间线记录角色状态变化（避免用静态笔记写动态故事）。
+  - [Sudowrite Worldbuilding](https://feedback.sudowrite.com/help/articles/0051483-worldbuilding) / [Story Bible Template](https://sudowrite.com/blog/story-bible-template/)：Story Bible 分人物、世界、设定、大纲等层，写作时只取相关上下文；条目是给模型的写作上下文，不是长篇设定倾倒。
+  - [long-novel-writer 记忆协议](https://github.com/jiaw-Zh/long-novel-writer/blob/main/references/memory-protocol.md)：每个实体档案包含「正典摘要 / 硬约束 / 关键节点 / 当前状态」；写某章只按本章 outline 命中的角色、地点、道具、伏笔加载相关实体，配合只追加的 canon ledger 与 `known_by` 视角知识边界。
+  - [chinese-longnovel-skill (MyNovel)](https://github.com/xiaofeng-928/chinese-longnovel-skill)：面向长篇中文网文的分层上下文、状态回证、伏笔追踪与回收、一致性审查；强调不要把整本书粗暴塞进上下文，而要区分已发生事实与计划。
+  - **取舍**：旧项目的 `story_entity / story_fact / story_relation / story_hook` 关系图与七类字段迁移成本高，本版简化为作品级 `WorkEntity {kind,name,aliases,summary,details}` + 每轮紧凑索引 `<story_entities>`（不含 details）+ `get_entity` 按需读取 + `get_story_context` 摘要；`details` 用自由 Markdown 承载硬约束/当前状态/变化（对应「正典摘要 / 当前状态」），不建关系表/时间线/自动抽取。
+
+### 9.2 伏笔（简化）
+
+- [MyNovel](https://github.com/xiaofeng-928/chinese-longnovel-skill)与[记忆协议](https://github.com/jiaw-Zh/long-novel-writer/blob/main/references/memory-protocol.md)都把伏笔/因果债当作长期账本：记录埋设证据与应回收点、在写前读取未回收项、回收要有正文证据；旧项目 `foreshadow-board.ts` 用 `STALE_AFTER_CHAPTERS=5` 标「久未回收」，区分 BURIED / RETRIEVED，并有回收说明。
+- **本版取舍**：`Foreshadow {content, plantedChapter, status: open|resolved, resolvedChapter, resolution}`；每轮只注入 open 项，按 `最新已保存章 - 埋设章 >= 5` 标久未回收；`save_foreshadow` 仅在正文埋下后登记，`resolve_foreshadow` 必须有回收说明（可在正文兑现后调用），不提前揭晓；不做自动抽取、自动结算、定时提醒或质量闸。
+
+### 9.3 文风：从自动注入样段改为按需加载「文风 Skills」
+
+- **few-shot / 风格样例的最佳实践**：Alibaba Cloud 的[Prompt 样例库](https://www.alibabacloud.com/help/zh/model-studio/prompt-sample-optimization/)与 [Statsig 的 few-shot 指南](https://www.statsig.com/perspectives/fewshotpromptingguide)都指出相关示例能稳定风格、格式与行为，但应精选少量、与任务相关，避免挤占上下文；旧项目 `style-library.ts` 也采用「最多 3 条 / 1200 字 + 相关性排序 + 只供语感不要照抄」的限制。
+- **用户决定**：原方案的全局文风库样本（自动挑 3 条塞入上下文）改为 **DSH 式文风 Skills**：一种文风一个 Skill；设置页「文风 Skills」管理预设与自定义。参考已安装 DSH 的 `dsh-skill` / `dsh-tool-skill` / `dsh-skill-filesystem` 文档：会话自动发布持久目录（name + description，不含正文），模型先看目录，在需要时调用 `skill` 精确加载，工具返回规范 `<skill_content>` 正文并留在工具历史；用户也可 `/name` 显式调用（本版未实现后者）。
+- **本版映射**：`StyleSkill {name,title,description,content,enabled,builtin}` 存入全局 `styleSkills`（IndexedDB v6）。`short / long / 通用` 每轮在 turn context 自动带 `<available_style_skills>` 启用目录（不自动带正文）；模型按需调用 `load_style_skill(name)` 获取 `<skill_content>` 完整指引（通常 1 个、最多 2 个）；`idea / framework` 不提供也不注入。`seedBuiltinStyleSkills` 在启动时补齐/同步 6 个预设并保留启停。导入支持完整 Skill JSON、旧 `samples` JSON 与 Markdown/TXT 样段；旧样段每条自动包装成带「只参考语感、不要照抄」说明的自定义 Skill。
+
+### 9.4 预设文风 Skills 的来源与定位
+
+预设采用「题材气质 + 可操作写作惯例」，均为原创指引与原创短示例，不复制任何小说原文；不是强制模板或评分器。
+
+| Skill | 名称 | 核心风格抓手（调研来源 → 设计） |
+|---|---|---|
+| `apocalypse` | 末日废土 | Cormac McCarthy《The Road》书评强调 stripped-down urgency、残酷意象与具体求生（[NYT 书评](http://www.nytimes.com/2006/09/25/books/25masl.html)）→ 冷硬克制、环境/资源约束、具体实物、微小希望、避免廉价血浆 |
+| `farming` | 种田经营 | 网文种田流总结的积累成就感、烟火气、慢中带快、金手指围绕经营（[B 站写作思路汇总](https://www.bilibili.com/opus/1160555126091415559)、[webnovel-writer 种田模板](https://github.com/lingfengqaq/webnovel-writer/blob/e5b6a4b3798224dd2e78c806b6923abb3924dd56/webnovel-writer/templates/genres/%E7%A7%8D%E7%94%B0.md)）→ 可见积累、工序细节、日常回收、经营型金手指 |
+| `cultivation` | 修仙问道 | [古典仙侠](https://book.qq.com/baike/3dyr9wrwxdfe1)的古典范式/法度/文化土壤讨论与旧项目修炼体系教训 → 稳定境界与代价、古典简炼与仪式感、宗门秩序、资源因果、斗法层次、禁现代梗与境界通胀 |
+| `gulong` | 古龙风 | [孔庆东《古龙的语言迷宫》](http://epaper.gmw.cn/zhdsb/html/2025-12/03/nw.D110000zhdsb_20251203_1-03.htm)、[罗立群《古龙对武侠小说的创新与贡献》](http://mp.weixin.qq.com/s?__biz=Mzk0MjcwNzI2MQ==&mid=2247485335&idx=1&sn=beebc5c3a0b3bd291bf582f482835026)所述：短句/断行/留白、诗化意象、电影感分镜、机锋对话、打斗留白与宿命寂寞 → 原创示例，明确不照搬原句/人物/专名 |
+| `suspense` | 悬疑冷峻 | 悬疑作家我会修空调访谈：气氛由外向内分层、让日常先正常再出现不对劲、公平伏笔与连点成面（[中国作家网](https://www.chinawriter.com.cn/n1/2022/0901/c441011-32517558.html)）→ 受限视角/信息差、可回看线索、具体异常细节、避免万能反转 |
+| `slice-of-life` | 都市烟火 | 日常治愈/市井生活类写作共识（与旧项目「烟火气、小人物奋斗」教训一致）→ 生活质感、自然对话与停顿、克制不煽情、普通人尊严、小行动推动成长 |
+
+**仍待作者看/定的点**：预设数量与具体风格清单（是否加赛博朋克、克苏鲁、言情等）；是否允许在线编辑预设内容或新增 Skill 编辑器；是否需要用户显式 `/文风名` 调用（类似 DSH `/name`）；是否保留「自动注入少量样段」作为可选开关；真实模型上哪种方式对文风稳定性和内容原创性更优，需要作者提供可用网关做 A/B。

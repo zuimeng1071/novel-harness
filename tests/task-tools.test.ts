@@ -375,6 +375,13 @@ describe('plan mode and subagent tools', () => {
     const subagentTools = (bodies[1]!.tools as Array<{ function: { name: string } }>).map((item) => item.function.name);
     expect(subagentTools).toContain('read_document');
     expect(subagentTools).toContain('read_attachment');
+    expect(subagentTools).toContain('list_entities');
+    expect(subagentTools).toContain('get_entity');
+    expect(subagentTools).toContain('list_foreshadows');
+    expect(subagentTools).toContain('load_style_skill');
+    expect(subagentTools).not.toContain('save_entity');
+    expect(subagentTools).not.toContain('save_foreshadow');
+    expect(subagentTools).not.toContain('resolve_foreshadow');
     expect(subagentTools).not.toContain('write_chapter');
     expect(subagentTools).not.toContain('write_document');
     expect(subagentTools).not.toContain('subagent');

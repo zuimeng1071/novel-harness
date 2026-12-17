@@ -1,12 +1,15 @@
 import type {
   AttachmentRef,
+  Foreshadow,
   ModelSettings,
   Session,
   SessionMode,
+  StyleSkill,
   StoredAttachment,
   StoredDocument,
   StoredMessage,
   Work,
+  WorkEntity,
 } from '../core/types.js';
 import { attachmentRefOf } from '../core/attachments.js';
 import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
@@ -43,6 +46,9 @@ export function createMemoryRepository(seed?: {
   const messages = new Map<string, StoredMessage>();
   const documents = new Map<string, StoredDocument>();
   const attachments = new Map<string, StoredAttachment>();
+  const entities = new Map<string, WorkEntity>();
+  const foreshadows = new Map<string, Foreshadow>();
+  const styleSkills = new Map<string, StyleSkill>();
   let settings: ModelSettings = normalizeModelSettings(seed?.settings);
   let modelCatalog: ModelCatalog | null =
     seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);
@@ -141,6 +147,12 @@ export function createMemoryRepository(seed?: {
       for (const [key, document] of documents) {
         if (document.workspaceId === id) documents.delete(key);
       }
+      for (const [key, entity] of entities) {
+        if (entity.workId === id) entities.delete(key);
+      }
+      for (const [key, foreshadow] of foreshadows) {
+        if (foreshadow.workId === id) foreshadows.delete(key);
+      }
       for (const session of sessions.values()) {
         if (session.workspaceId === id) session.workspaceId = null;
       }
@@ -188,6 +200,56 @@ export function createMemoryRepository(seed?: {
       return { ...attachment };
     },
 
+    async listEntities(workId) {
+      return [...entities.values()]
+        .filter((entity) => entity.workId === workId)
+        .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id.localeCompare(b.id))
+        .map((entity) => ({ ...entity, aliases: [...entity.aliases] }));
+    },
+    async getEntity(workId, entityId) {
+      const entity = entities.get(entityId);
+      if (entity === undefined || entity.workId !== workId) return null;
+      return { ...entity, aliases: [...entity.aliases] };
+    },
+    async putEntity(entity) {
+      entities.set(entity.id, { ...entity, aliases: [...entity.aliases] });
+    },
+    async deleteEntity(workId, entityId) {
+      const entity = entities.get(entityId);
+      if (entity !== undefined && entity.workId === workId) entities.delete(entityId);
+    },
+
+    async listForeshadows(workId) {
+      return [...foreshadows.values()]
+        .filter((item) => item.workId === workId)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+        .map((item) => ({ ...item }));
+    },
+    async getForeshadow(workId, foreshadowId) {
+      const item = foreshadows.get(foreshadowId);
+      if (item === undefined || item.workId !== workId) return null;
+      return { ...item };
+    },
+    async putForeshadow(foreshadow) {
+      foreshadows.set(foreshadow.id, { ...foreshadow });
+    },
+    async deleteForeshadow(workId, foreshadowId) {
+      const item = foreshadows.get(foreshadowId);
+      if (item !== undefined && item.workId === workId) foreshadows.delete(foreshadowId);
+    },
+
+    async listStyleSkills() {
+      return [...styleSkills.values()]
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+        .map((skill) => ({ ...skill }));
+    },
+    async putStyleSkill(skill) {
+      styleSkills.set(skill.id, { ...skill });
+    },
+    async deleteStyleSkill(id) {
+      styleSkills.delete(id);
+    },
+
     async getSettings() {
       return { ...settings };
     },
@@ -212,6 +274,9 @@ export function createMemoryRepository(seed?: {
       messages.clear();
       documents.clear();
       attachments.clear();
+      entities.clear();
+      foreshadows.clear();
+      styleSkills.clear();
       settings = normalizeModelSettings(seed?.settings);
       modelCatalog = seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);
       preferences = normalizeGenerationPreferences({

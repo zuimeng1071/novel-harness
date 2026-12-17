@@ -21,6 +21,8 @@ import { newId } from './ids.js';
 import { buildSystemPrompt, buildTurnContext } from './prompts.js';
 import { createWritingTools, type WorkspaceBinding } from './tools.js';
 import { createControlTools } from './control-tools.js';
+import { createKnowledgeTools, knowledgeAccessForMode } from './knowledge-tools.js';
+import { latestChapterFromDocuments } from './foreshadows.js';
 import { trimMessagesForModel } from './history.js';
 import { createRetryingFetch } from './retrying-fetch.js';
 import { createHarnessModel, parseCustomHeaders } from './model-http.js';
@@ -72,7 +74,9 @@ export interface RunAgentTurnResult {
   retries: number;
 }
 
-type HarnessTools = ReturnType<typeof createWritingTools> & ReturnType<typeof createControlTools>;
+type HarnessTools = ReturnType<typeof createWritingTools> &
+  ReturnType<typeof createControlTools> &
+  ReturnType<typeof createKnowledgeTools>;
 
 function describeHttpFailure(status: number, rawDetail: string): string {
   let detail = rawDetail.trim();
@@ -305,11 +309,20 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     retryAttempts: preferences.maxRetries + 1,
     goalRound: input.userMetadata?.goalRound !== undefined,
   });
-  const tools: HarnessTools = { ...writingTools, ...controlTools };
-  const [works, docs, attachments] = await Promise.all([
+  const knowledgeTools = createKnowledgeTools({ repo, sessionId: session.id, binding, mode: session.mode });
+  const tools: HarnessTools = { ...writingTools, ...controlTools, ...knowledgeTools };
+  const knowledgeAccess = knowledgeAccessForMode(session.mode);
+  const [works, docs, attachments, entities, foreshadows, styleSkills] = await Promise.all([
     repo.listWorks(),
     session.workspaceId === null ? Promise.resolve([]) : repo.listDocuments(session.workspaceId),
     repo.listAttachments(session.id),
+    session.workspaceId !== null && knowledgeAccess.entities !== 'none'
+      ? repo.listEntities(session.workspaceId)
+      : Promise.resolve([]),
+    session.workspaceId !== null && knowledgeAccess.foreshadows !== 'none'
+      ? repo.listForeshadows(session.workspaceId)
+      : Promise.resolve([]),
+    knowledgeAccess.style ? repo.listStyleSkills() : Promise.resolve([]),
   ]);
   const work: Work | null = works.find((item) => item.id === session.workspaceId) ?? null;
   const system = buildSystemPrompt(session.mode, session.contextSummary, { planMode: session.planMode === true });
@@ -348,6 +361,10 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       goal: session.goal ?? null,
       todos: session.todos ?? [],
       attachments,
+      entities,
+      foreshadows,
+      latestChapter: latestChapterFromDocuments(docs),
+      styleSkills: knowledgeAccess.style ? styleSkills : [],
     });
     const modelMessages = await makeModelMessages(previousUi, tools, turnText, turnContext);
     const result = streamText({

@@ -2,6 +2,8 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import type { HarnessRepository } from './repository.js';
 import type { StoredDocument, Work } from './types.js';
+import { renderEntityDigest } from './entities.js';
+import { latestChapterFromDocuments, renderForeshadowDigest } from './foreshadows.js';
 import {
   buildStoryContext,
   chapterPath,
@@ -37,6 +39,13 @@ export const WRITING_TOOL_LABELS: Readonly<Record<string, string>> = {
   list_attachments: '查看附件列表',
   read_attachment: '读取附件',
   subagent: '子智能体调研',
+  list_entities: '查看设定实体',
+  get_entity: '读取设定卡',
+  save_entity: '保存设定卡',
+  list_foreshadows: '查看伏笔看板',
+  save_foreshadow: '记录伏笔',
+  resolve_foreshadow: '回收伏笔',
+  load_style_skill: '加载文风 Skill',
 };
 
 /** 一次对话运行期间的可变绑定：工具可新建/切换作品，下一个工具调用立刻生效。 */
@@ -263,13 +272,23 @@ export function createWritingTools(
 
     get_story_context: tool({
       description:
-        '汇总当前绑定作品的写作上下文：故事框架/大纲、人物、世界观、文风参考、连续性记忆、最近章节摘要与上一章结尾。写新章前、接着写或改章前先调用它。',
+        '汇总当前绑定作品的写作上下文：故事框架/大纲、人物、世界观、文风参考、连续性记忆、最近章节摘要、上一章结尾，以及结构化设定卡与伏笔看板。写新章前、接着写或改章前先调用它。',
       inputSchema: z.object({
         chapterNo: z.number().int().min(1).max(9999).optional().describe('准备写的章节序号；不传则取已有最大章号 + 1'),
       }),
       execute: async ({ chapterNo }) => {
-        const docs = await listDocumentsOf(await workspaceId());
-        return buildStoryContext(docs, chapterNo);
+        const id = await workspaceId();
+        const [docs, entities, foreshadows] = await Promise.all([
+          listDocumentsOf(id),
+          repo.listEntities(id),
+          repo.listForeshadows(id),
+        ]);
+        const sections = [buildStoryContext(docs, chapterNo)];
+        const entityDigest = renderEntityDigest(entities);
+        if (entityDigest !== '') sections.push(entityDigest);
+        const foreshadowDigest = renderForeshadowDigest(foreshadows, latestChapterFromDocuments(docs));
+        if (foreshadowDigest !== '') sections.push(foreshadowDigest);
+        return sections.join('\n\n');
       },
     }),
   };

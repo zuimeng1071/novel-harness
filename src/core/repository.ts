@@ -1,15 +1,18 @@
 import type {
   AttachmentRef,
+  Foreshadow,
   GoalState,
   ModelSettings,
   PlanReview,
   Session,
   SessionMode,
+  StyleSkill,
   StoredAttachment,
   StoredDocument,
   StoredMessage,
   TodoItem,
   Work,
+  WorkEntity,
 } from './types.js';
 import type { ModelCatalog } from './model-catalog.js';
 import type { GenerationPreferences } from './preferences.js';
@@ -65,6 +68,23 @@ export interface HarnessRepository {
   putAttachment(attachment: StoredAttachment): Promise<void>;
   listAttachments(sessionId: string): Promise<AttachmentRef[]>;
   getAttachment(sessionId: string, attachmentId: string): Promise<StoredAttachment | null>;
+
+  /** 作品级设定卡：以 workId 隔离；按 kind + name 排序。 */
+  listEntities(workId: string): Promise<WorkEntity[]>;
+  getEntity(workId: string, entityId: string): Promise<WorkEntity | null>;
+  putEntity(entity: WorkEntity): Promise<void>;
+  deleteEntity(workId: string, entityId: string): Promise<void>;
+
+  /** 作品级伏笔看板：以 workId 隔离；按 createdAt 升序。 */
+  listForeshadows(workId: string): Promise<Foreshadow[]>;
+  getForeshadow(workId: string, foreshadowId: string): Promise<Foreshadow | null>;
+  putForeshadow(foreshadow: Foreshadow): Promise<void>;
+  deleteForeshadow(workId: string, foreshadowId: string): Promise<void>;
+
+  /** 全局文风 Skills（不随作品删除）：一种文风一个 skill，模型按目录按需加载。 */
+  listStyleSkills(): Promise<StyleSkill[]>;
+  putStyleSkill(skill: StyleSkill): Promise<void>;
+  deleteStyleSkill(id: string): Promise<void>;
 
   getSettings(): Promise<ModelSettings>;
   saveSettings(settings: ModelSettings): Promise<void>;

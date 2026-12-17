@@ -41,6 +41,7 @@ import type {
 import { summarizeSessionUsage } from '../core/usage.js';
 import { createIdbRepository, openHarnessDatabase } from '../store/db.js';
 import { resolvePlatformFetch } from '../platform/fetch.js';
+import { seedBuiltinStyleSkills } from '../core/style-skills.js';
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -173,6 +174,8 @@ export function useHarness() {
         if (disposed) return;
         const repo = createIdbRepository(db);
         repoRef.current = repo;
+        await seedBuiltinStyleSkills(repo);
+        if (disposed) return;
         const [list, storedSettings, storedWorks, storedCatalog, storedPreferences] = await Promise.all([
           repo.listSessions(),
           repo.getSettings(),
