@@ -1,6 +1,7 @@
 import type { ModelSettings, Session } from '../core/types.js';
 import { sessionModeTitle } from '../store/memory.js';
 import { IconClose, IconEdit, IconPlus, IconSettings } from './icons.js';
+import { BACK_PRIORITY_SIDEBAR, useBackLayer } from './back-navigation.js';
 
 interface SidebarProps {
   sessions: Session[];
@@ -31,6 +32,7 @@ export function Sidebar({
   onDelete,
   onOpenSettings,
 }: SidebarProps) {
+  useBackLayer(open, onClose, BACK_PRIORITY_SIDEBAR);
   return (
     <>
       {open && <div className="sidebar-backdrop" onClick={onClose} role="presentation" />}

@@ -51,6 +51,7 @@ src/
     android-env.ts       键盘 inset / safe inset CSS 变量与原生文件保存声明
   app/
     App.tsx              页面骨架：侧栏、顶栏、Chat、WorkspacePanel、SettingsDialog
+    back-navigation.ts   Android 返回层级注册表、优先级消费、原生拦截同步
     useHarness.ts        应用状态与动作：加载、发送、停止、重试、压缩、绑定作品、设置
     Sidebar.tsx          会话列表 / 新建 / 重命名 / 删除
     Welcome.tsx          四模式欢迎卡
@@ -255,6 +256,7 @@ interface TurnUsageTelemetry {
 - **HTTP >=400**：先读最多约 1.2KB 错误正文并 `emitError("HTTP <status>：<detail>")`，不再把错误 JSON 当 SSE 灌入解析器；Android 12 不支持 `ByteArrayOutputStream.toString(Charset)`，用 `new String(toByteArray(), UTF_8)`。
 - **edge-to-edge 与安全区（`MainActivity`）**：所有版本调用 `WindowCompat.setDecorFitsSystemWindows(window, false)`，状态栏/导航栏透明、禁止对比度遮罩、`WindowInsetsControllerCompat` 启用深色图标；Android 12 真机 `targetSdk 35` 实测 WebView 铺满 1080×2400，`systemBars` 给出 top=36 CSS px、bottom=40 CSS px。
 - **inset 双路传递**：`ViewCompat.setOnApplyWindowInsetsListener(webView)` 读取 `systemBars()` 与 `ime()`（按 density 转 CSS px），更新 `volatile` 字段后 `evaluateJavascript` 推送 `__novelSetSafeInsets/__novelSetKeyboardInset`；同时注入 `window.__novelHost.getInsets()` 返回 JSON。`android-env.ts` 在启动、`pageshow`、`focus`、`resize`、`orientationchange`、`visibilitychange` 以及两个延迟点主动拉取，避免首屏 insets 回调早于页面脚本注册而丢失（实际修过此问题：冷启动/唤醒时 bottom 曾为 0）。写入 `--native-safe-top/bottom`、`--kb-inset`。
+- **返回键逐层收起（`MainActivity` + `back-navigation.ts`）**：`getOnBackPressedDispatcher().addCallback` 注册始终启用的 `OnBackPressedCallback`。`handleSystemBack` 顺序：`keyboardCssPx > 0` 时用 `InputMethodManager.hideSoftInputFromWindow` 收键盘；`backInterceptActive` 为真时调用 `webView.evaluateJavascript("window.__novelHandleBack && window.__novelHandleBack()")`；两者都不成立才进入主页面双返回：`SystemClock.uptimeMillis()` 距上次返回 ≤ `EXIT_CONFIRM_WINDOW_MS`（2000ms）则 `finishAndRemoveTask()`，否则记录时间并 `Toast.makeText(..., "再按一次返回退出", LENGTH_SHORT)`；`onResume` 清零计时。JS 侧 `back-navigation.ts` 维护层集合：`EnumSelect` / `WorkspaceSwitcher` 菜单优先级 200，`SettingsDialog` 100，`WorkspacePanel` 80，`Sidebar` 60；`registerBackLayer`/`useBackLayer` 在层变化时调用 `window.__novelHost.setBackIntercept(layers.length > 0)`；`consumeBackLayer` 取最高优先级（同优先级后注册者先），先移除层并同步原生拦截再调用处理函数，因此从原生回调返回后立即知道是否还有下一层；`pagehide` 清空层与拦截。`HostInsetsBridge` 新增 `@JavascriptInterface setBackIntercept(boolean)`。菜单/弹层/侧栏全部关闭后返回键自然落到双返回退出逻辑。
 - `FileSaveBridge` 支持原生导出；`FileSaveBridge`、`SseStreamBridge` 名已从旧项目改名。
 - `polyfills.ts` 在挂载前补 `AbortSignal.any` 与 `AbortSignal.prototype.throwIfAborted`（Android 12 WebView 缺少这些新 API）。
 - 构建：`pnpm build && pnpm exec cap sync android` 后用 Gradle `assembleDebug`；`pnpm android:build` 已串起并把 APK 复制到 `output/`，可用 `GRADLE_OFFLINE=1` 离线构建。SDK 路径放 `android/local.properties`（已忽略）或 `ANDROID_HOME`；JDK 用 `JAVA_HOME`（21）。
@@ -270,6 +272,7 @@ interface TurnUsageTelemetry {
   - 成功的 `write_chapter`/`write_document` 生成「已保存到作品」直达条，调用 `onOpenWorkspace`；
   - `metadata.retries > 0` 显示在过程摘要；`compactionNotice` 渲染为分隔线；`interrupted/error` 提示保留。
 - `Select.tsx` 是统一枚举下拉（role listbox、Esc/方向键/Enter/Space、外部点击关闭、对勾与高亮）；顶栏模式、思考强度、自动重试次数都使用它；没有原生 `<select>`。
+- 所有可返回收起的界面层通过 `useBackLayer(active, handler, priority)` 注册；菜单内嵌弹层时仍先收菜单。`installBackNavigation()` 在 `main.tsx` 挂载前安装 `window.__novelHandleBack` 并同步初始拦截状态。
 - 图标全部在 `icons.tsx`（内联 SVG 组件，继承 currentColor）；按钮/菜单/发送/停止/重试均用 SVG，不用字符/emoji。
 - CSS 响应式：
   - `:root` 定义 `--native-safe-top/bottom`、`--safe-top: max(--native-safe-top, env(safe-area-inset-top, 0px))`、`--safe-bottom` 同理、`--kb-inset`；`app-shell` 固定视口并留 `--safe-top`；`.app-main → .chat` column，`.chat__scroll { flex:1; min-height:0; overflow-y:auto }`，`.composer-wrap { flex:0 0 auto }` 永远贴底；
@@ -281,7 +284,7 @@ interface TurnUsageTelemetry {
 
 ## 测试与验证
 
-- `pnpm test`：69 个 Vitest 用例（以实际运行结果为准）：
+- `pnpm test`：72 个 Vitest 用例（以实际运行结果为准）：
   - `core.test.ts`：路径安全、字数、章节路径、故事上下文、历史裁剪、内存/IndexedDB 仓储（作品/会话/文档解耦与删除语义）、设置归一化。
   - `agent.test.ts`：自定义头解析、纯文本回复/标题/落库、工具写章+tool result、401 无空 assistant、多轮工具历史回放、停止保留部分、自动重试状态与 metadata。
   - `retrying-fetch.test.ts`：5xx/429 重试后成功、4xx 不重试、网络错误用尽、取消等待。
@@ -291,9 +294,10 @@ interface TurnUsageTelemetry {
   - `reasoning-preferences.test.ts`：通用思考强度超集与标签；DeepSeek/通用网关档位映射、default 不发字段；真实 `streamText` 请求体；偏好归一化/范围与整数校验；内存与 IndexedDB 持久化；`maxSteps`/`maxRetries`/`autoCompact`+阈值实际作用于 agent；`retryAttempts` 透传。
   - `usage.test.ts`：多步 usage 聚合（缓存/推理 token、耗时、TPS、上下文）；流式真实 usage 写入 metadata 并请求 `include_usage`；会话汇总、字符估算兜底、压缩提示/失败消息排除、格式化。
   - `session-affinity.test.ts`：域名识别仅命中已知平台；稳定键/超长哈希/一次性键；四类平台的请求头/请求体映射；自定义头大小写不敏感覆盖；reasoning 映射共存；同会话多轮与压缩摘要复用会话键；OpenRouter/xAI 不同平台的字段不混用；`testModelConnection` 的 `/models`→chat 回退共用一次性键；普通网关不附加。
+  - `back-navigation.test.ts`：返回层优先级（菜单→设置→作品面板→侧栏）；同优先级后注册先消费；消费前先移除并同步原生拦截；注销/`pagehide` 清空后 `setBackIntercept(false)`；无层时 `consumeBackLayer` 返回 false（交给原生双返回退出）。
 - 手动/自动化真机：
   - Electron 开发窗（CDP 9333）真实窗口操作 + 本地 mock 网关：绑定作品、写章、作品面板、`/compact`、503 自动重试状态、手动重试；模型设置迁移旧配置、测试连接（70ms/3 模型）、拉取/添加模型、11 个快捷模板、新建第二连接、切回旧连接与刷新持久化；本轮两 Tab、思考强度（保存刷新、实际请求 `reasoning_effort=high`）、参数校验/保存/刷新保持、未配置提醒与草稿保留、用量条 `1 轮 2 步 · 1.8k tok · 命中率 56.3% · 上下文 1%` 均验证。
-  - Android 真机（Lenovo L71091，Android 12，targetSdk 35，360×800 CSS）：通过 `adb` 安装 debug APK、`adb forward` 到 WebView CDP、`adb reverse` 到 PC mock；验证了作品/写章/作品面板、`/compact`、AbortSignal 垫片、503 首包前自动重试与手动重试；edge-to-edge 下 `host.getInsets` 返回 top=36/bottom=40，`--safe-*` 生效、状态栏/导航栏图标深色可见、侧栏/设置弹层均在安全区内；真实 LatinIME 键盘弹起时 host 报告 keyboard=303 CSS px、窗口 innerHeight 仍为 800、composer、紧凑用量条与设置弹层都位于键盘上方；模型设置测试连接经原生桥成功（42ms/3 模型），保存 `mock-writer` 后刷新/冷启动保持；本轮设置两 Tab、参数单列、模型思考强度保存并实际请求 `effort=high`、用量条 `8 轮 8 步 · 2k tok · 上下文 1%`、未配置提醒（166×27px）快捷跳设置与草稿保留、空草稿 composer 恢复 56px 单行均验证；早先 360×724 视口下欢迎页 2×2 与输入区常驻也通过。
+  - Android 真机（Lenovo L71091，Android 12，targetSdk 35，360×800 CSS）：通过 `adb` 安装 debug APK、`adb forward` 到 WebView CDP、`adb reverse` 到 PC mock；验证了作品/写章/作品面板、`/compact`、AbortSignal 垫片、503 首包前自动重试与手动重试；edge-to-edge 下 `host.getInsets` 返回 top=36/bottom=40，`--safe-*` 生效、状态栏/导航栏图标深色可见、侧栏/设置弹层均在安全区内；真实 LatinIME 键盘弹起时 host 报告 keyboard=303 CSS px、窗口 innerHeight 仍为 800、composer、紧凑用量条与设置弹层都位于键盘上方；模型设置测试连接经原生桥成功（42ms/3 模型），保存 `mock-writer` 后刷新/冷启动保持；本轮设置两 Tab、参数单列、模型思考强度保存并实际请求 `effort=high`、用量条 `8 轮 8 步 · 2k tok · 上下文 1%`、未配置提醒（166×27px）快捷跳设置与草稿保留、空草稿 composer 恢复 56px 单行均验证；早先 360×724 视口下欢迎页 2×2 与输入区常驻也通过。返回键真机实测：模式下拉/侧栏/作品面板/设置分别只收当前层；设置内重试下拉先于弹层关闭（两次返回：下拉→设置）；LatinIME keyboard=303 时返回先收键盘（→0）且应用保持前台；主页面第一次返回 Toast「再按一次返回退出」，等 2 秒后再按仍只提示，随后立即第二次返回进入系统桌面（`finishAndRemoveTask`，`topResumedActivity=com.zui.launcher`）。
 - **限制**：全部模型证据来自本地 mock OpenAI 兼容服务；没有用真实 DeepSeek/OpenAI 等厂商端点验证（无可用凭据），因此真实网关兼容性、真实上下文窗口/缓存命中与输出质量仍未验证。Electron 二进制在本机网络下载失败，当前开发环境使用手动复制的 Electron 45 二进制，不在 git 中。
 - 会话亲和是真实出站请求协议测试（注入 fetch 的 AI SDK `streamText`/`generateText` 捕获 headers/body），不是真实平台账号的缓存命中实测；OpenCode/OpenRouter/xAI/OpenAI 的线上账户需要作者填 Key 后观察底部命中率是否上升。真实网关若拒绝 `prompt_cache_key`（仅官方 OpenAI 域名发送）或需要额外供应商头，可用自定义请求头覆盖。
 

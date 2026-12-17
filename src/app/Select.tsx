@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { IconCheck, IconChevronDown } from './icons.js';
+import { BACK_PRIORITY_MENU, useBackLayer } from './back-navigation.js';
 
 export interface EnumOption<T> {
   value: T;
@@ -29,6 +30,14 @@ export function EnumSelect<T extends string | null>({
   const [active, setActive] = useState<T>(value);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  useBackLayer(
+    open,
+    () => {
+      setOpen(false);
+      triggerRef.current?.focus();
+    },
+    BACK_PRIORITY_MENU,
+  );
 
   useEffect(() => {
     if (!open) return undefined;

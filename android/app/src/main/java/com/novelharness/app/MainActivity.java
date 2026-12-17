@@ -3,11 +3,15 @@ package com.novelharness.app;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.Window;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import android.widget.Toast;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -33,6 +37,8 @@ public class MainActivity extends BridgeActivity {
 
     /** 供网页主动查询当前 insets 的原生对象。 */
     private static final String HOST_JS_INTERFACE_NAME = "__novelHost";
+    private static final long EXIT_CONFIRM_WINDOW_MS = 2000L;
+    private static final String EXIT_HINT = "再按一次返回退出";
 
     private int lastPushedKeyboardCssPx = -1;
     private int lastPushedSafeTopCssPx = -1;
@@ -42,12 +48,23 @@ public class MainActivity extends BridgeActivity {
     private volatile int safeTopCssPx = 0;
     private volatile int safeBottomCssPx = 0;
     private volatile int keyboardCssPx = 0;
+    /** 网页注册的菜单/弹层/侧栏是否能消费本次返回键。 */
+    private volatile boolean backInterceptActive = false;
+    private long lastExitBackAtMs = 0L;
+    private Toast exitToast;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         configureEdgeToEdge();
         installKeyboardInsetReporter();
+        installBackNavigation();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        lastExitBackAtMs = 0L;
     }
 
     /**
@@ -118,6 +135,75 @@ public class MainActivity extends BridgeActivity {
         ViewCompat.requestApplyInsets(webView);
     }
 
+    /**
+     * 系统返回键逐层收起：
+     * 1) 输入法弹起时先收起键盘；
+     * 2) 网页有菜单/弹层/侧栏时交给最近的 JS 层关闭（不回退到退出应用）；
+     * 3) 主页面第一次返回只显示提示，2 秒内再次返回才退出任务。
+     */
+    private void installBackNavigation() {
+        getOnBackPressedDispatcher().addCallback(
+            this,
+            new OnBackPressedCallback(true) {
+                @Override
+                public void handleOnBackPressed() {
+                    handleSystemBack();
+                }
+            }
+        );
+    }
+
+    private void handleSystemBack() {
+        if (hideSoftKeyboardIfVisible()) {
+            lastExitBackAtMs = 0L;
+            return;
+        }
+        if (backInterceptActive) {
+            lastExitBackAtMs = 0L;
+            WebView page = bridge == null ? null : bridge.getWebView();
+            if (page != null) {
+                page.evaluateJavascript(
+                    "window.__novelHandleBack && window.__novelHandleBack()",
+                    null
+                );
+            }
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (lastExitBackAtMs > 0L && now - lastExitBackAtMs <= EXIT_CONFIRM_WINDOW_MS) {
+            lastExitBackAtMs = 0L;
+            if (exitToast != null) {
+                exitToast.cancel();
+                exitToast = null;
+            }
+            finishAndRemoveTask();
+            return;
+        }
+        lastExitBackAtMs = now;
+        showExitHint();
+    }
+
+    private boolean hideSoftKeyboardIfVisible() {
+        WebView page = bridge == null ? null : bridge.getWebView();
+        if (keyboardCssPx <= 0 || page == null) {
+            return false;
+        }
+        InputMethodManager inputMethodManager =
+            (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (inputMethodManager != null) {
+            inputMethodManager.hideSoftInputFromWindow(page.getWindowToken(), 0);
+        }
+        return true;
+    }
+
+    private void showExitHint() {
+        if (exitToast != null) {
+            exitToast.cancel();
+        }
+        exitToast = Toast.makeText(getApplicationContext(), EXIT_HINT, Toast.LENGTH_SHORT);
+        exitToast.show();
+    }
+
     private void installHostBridge() {
         WebView webView = findViewById(com.getcapacitor.android.R.id.webview);
         if (webView == null) {
@@ -154,6 +240,11 @@ public class MainActivity extends BridgeActivity {
         public String getInsets() {
             return "{\"top\":" + safeTopCssPx + ",\"bottom\":" + safeBottomCssPx
                 + ",\"keyboard\":" + keyboardCssPx + "}";
+        }
+
+        @JavascriptInterface
+        public void setBackIntercept(boolean active) {
+            backInterceptActive = active;
         }
     }
 }

@@ -44,6 +44,10 @@
 
 ![Android 设置弹层避让键盘](docs/screenshots/android-settings-keyboard.png)
 
+Android 系统返回键：菜单/弹层/面板逐层收起，主页面第一次返回只显示「再按一次返回退出」，2 秒内再按一次才退出应用。
+
+![Android 两次返回退出提示](docs/screenshots/android-exit-toast.png)
+
 ## 功能
 
 - **会话**：新建空白会话、自动起标题、重命名、删除、切换；IndexedDB 本机持久化，刷新/重启恢复。
@@ -83,6 +87,7 @@
   - 轮数按用户消息，步数取 assistant 上报的模型步骤数，用量/缓存按当前会话累计，TPS 与上下文取最近一轮。
 - **界面细节**：所有按钮图标使用内联 SVG，不用 emoji/字符；枚举下拉（模式、思考强度、自动重试次数）使用统一自定义组件，不再是浏览器默认 `<select>`；手机输入区常驻、2×2 欢迎卡。
 - **Android 系统栏与键盘适配**：强制 edge-to-edge；原生读取状态栏/导航栏/IME insets，通过 `window.__novelHost.getInsets()` 主动拉取 + 原生回调双路更新 CSS 变量；`safe-top` / `safe-bottom` 同时兼容 `env(safe-area-inset-*)`；底部让位用 `max(--kb-inset, --safe-bottom)`，不会在键盘或导航栏上重复叠加；侧栏、作品面板、设置弹层都避开系统栏；真实系统键盘（303 CSS px）弹起时输入区仍完整可见。
+- **Android 返回键逐层收起**：系统返回键不再直接退出应用；键盘/输入法 > 下拉菜单 > 设置弹层 > 作品面板 > 侧栏；全部收起后回到主页面，第一次返回显示 Toast「再按一次返回退出」，2 秒内再次返回才退出任务，超时自动重置。菜单/弹层/侧栏通过统一 `useBackLayer` 注册，原生 `MainActivity` 的 `OnBackPressedCallback` 在有界面层时调用 `window.__novelHandleBack()` 交给最近的 JS 层关闭，无层时执行双返回退出逻辑；iOS/桌面浏览器不受影响。
 
 ## 快速开始
 
@@ -133,11 +138,11 @@ pnpm android:build
 
 ```bash
 pnpm typecheck
-pnpm test       # 69 个用例（以实际输出为准）
+pnpm test       # 72 个用例（以实际输出为准）
 pnpm build
 ```
 
-测试覆盖：路径安全/字数/故事上下文/历史裁剪；内存与 IndexedDB 仓储（会话、作品、文档解耦、删除语义、模型目录与偏好持久化、设置归一化）；模型目录（11 个快捷模板、连接/模型分层与回退、旧设置迁移、空 Key 的未配置判定、思考强度归一）；模型服务（自定义头与 Authorization 优先级、`/models` 解析与排序、测试连接、404 回退 chat、401 不掩盖、原生桥 HTTP 错误映射）；agent 流式回复、工具写章、401、历史回放、取消；自动重试（5xx/429、4xx 不重试、网络错误、取消等待、重试次数偏好）；原生流桥首块前 reject/重试/首块后错误/取消；作品新建与切换；稳定上下文布局、自动/手动压缩（阈值与开关偏好）；通用思考强度枚举/协议映射/实际请求体；用量遥测（多步聚合、缓存/推理 token、TPS、上下文、字符估算兜底、格式化）；会话亲和（平台域名识别、超长 id 哈希、请求头大小写覆盖、OpenCode Console/Go、OpenRouter、xAI、OpenAI 实际请求头/请求体、agent 多轮与压缩共用会话键、模型测试的一次性键与回退复用）。
+测试覆盖：路径安全/字数/故事上下文/历史裁剪；内存与 IndexedDB 仓储（会话、作品、文档解耦、删除语义、模型目录与偏好持久化、设置归一化）；模型目录（11 个快捷模板、连接/模型分层与回退、旧设置迁移、空 Key 的未配置判定、思考强度归一）；模型服务（自定义头与 Authorization 优先级、`/models` 解析与排序、测试连接、404 回退 chat、401 不掩盖、原生桥 HTTP 错误映射）；agent 流式回复、工具写章、401、历史回放、取消；自动重试（5xx/429、4xx 不重试、网络错误、取消等待、重试次数偏好）；原生流桥首块前 reject/重试/首块后错误/取消；作品新建与切换；稳定上下文布局、自动/手动压缩（阈值与开关偏好）；通用思考强度枚举/协议映射/实际请求体；用量遥测（多步聚合、缓存/推理 token、TPS、上下文、字符估算兜底、格式化）；会话亲和（平台域名识别、超长 id 哈希、请求头大小写覆盖、OpenCode Console/Go、OpenRouter、xAI、OpenAI 实际请求头/请求体、agent 多轮与压缩共用会话键、模型测试的一次性键与回退复用）；Android 返回层级（优先级、同优先级后注册先关闭、注册/注销同步原生拦截、pagehide 重置）。
 
 ## 验证状态（如实）
 
@@ -148,6 +153,7 @@ pnpm build
 - **会话亲和（本轮自动化验证）**：通过真实 AI SDK `streamText` + 注入 fetch 验证四类平台的出站请求：OpenCode Console/Go 带 `x-opencode-session`（同一会话多轮保持一致）、OpenRouter 带 `x-session-id`、xAI 带 `x-grok-conv-id`、OpenAI 官方 body 带 `prompt_cache_key`；普通网关与 DeepSeek 不附加；自定义 `X-OpenCode-Session` 大小写不敏感覆盖自动值且思考强度映射仍生效；agent 两轮与压缩摘要请求复用 `session.id`，testModelConnection 的 `/models`→chat 回退共用同一一次性亲和键。**未用真实 OpenCode/OpenRouter/xAI/OpenAI 账号端点做线上 smoke**，实际缓存命中仍需真实账号观测。
 - **Android 真机 Lenovo L71091（Android 12，targetSdk 35）**：同 mock 经 `adb reverse` 验证—新建并绑定《雨夜行》→ 写第一章 → 产物直达条/作品面板；`/compact` 提交给 mock 并显示压缩提示；注入 503 后原生桥首包前报错、自动重试成功并显示「自动重试 1 次」；手动重试成功且不重复用户消息。模型设置中「测试连接」经原生桥成功（42 ms / 3 个模型），添加 `mock-writer` 并保存后刷新/冷启动保持；新 edge-to-edge 布局下状态栏/导航栏图标清晰、内容避让，侧栏/设置弹层均在安全区内；切到真实 LatinIME 键盘（insets=303 CSS px）时输入区上移到键盘上方，设置弹层（高 441 CSS px）仍完整显示在键盘上方；360×800 欢迎页 2×2 且输入区常驻。
 - **本轮 Android 真机验证**：安装最终 APK 后，设置齿轮 SVG、两个 Tab、单列参数卡、模型思考强度「高」保存并生效（mock 日志 `effort=high`）；手机上发消息后用量条显示 `8 轮 8 步 · 用量 2k tok · 上下文 1%`，输入框清空后高度回到单行；真实 LatinIME 键盘弹起时（keyboard=303/263 CSS px）输入区、紧凑用量条均在键盘上方（用量条底 489 / 键盘顶 497）且设置弹层缩到 481px、底部按钮仍可见；未配置 DeepSeek 时出现 `还没有配置模型 | 去配置`（166×27px），点提醒进入设置并切回已配置模型后提醒消失；安全区 top=36 / bottom=40 保持。
+- **Android 返回键（本轮真机逐项验证）**：安装本版 APK（Lenovo L71091 / Android 12）；模式菜单展开时按返回只收起菜单；侧栏展开时按返回只收起侧栏；作品面板打开时按返回只收起面板；设置内先展开重试次数下拉，按返回第一次只收起下拉（设置仍在），第二次才关闭设置；均停留在 `MainActivity` 未退出。真实 LatinIME 键盘弹起（keyboard=303）时按返回先收起键盘（keyboard=0）且应用仍在主页面。主页面第一次按返回出现 Toast「再按一次返回退出」且应用保持前台；等待超过 2 秒后再按一次仍只提示不退出；紧接着再按一次回到系统桌面（`finishAndRemoveTask`，任务从最近使用中移除）。
 - **未验证**：真实 DeepSeek/OpenAI/Claude/Gemini 端点与真实 Key（本会话没有可用凭据）；真实模型下的工具调用稳定性、真实上下文缓存命中与计费。若你有可用网关，可在设置里填入后按同样的写章流程做首次真实 smoke。
 
 ## 已知未做 / 后续

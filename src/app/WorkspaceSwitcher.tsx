@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Work } from '../core/types.js';
 import { IconBook, IconCheck, IconChevronDown, IconPlus } from './icons.js';
+import { BACK_PRIORITY_MENU, useBackLayer } from './back-navigation.js';
 
 interface WorkspaceSwitcherProps {
   works: Work[];
@@ -26,6 +27,7 @@ export function WorkspaceSwitcher({
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  useBackLayer(open, () => setOpen(false), BACK_PRIORITY_MENU);
 
   const current = works.find((work) => work.id === currentWorkId) ?? null;
 

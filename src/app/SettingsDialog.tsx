@@ -33,6 +33,7 @@ import {
 import { resolvePlatformFetch } from '../platform/fetch.js';
 import { EnumSelect } from './Select.js';
 import { SettingsParameters } from './SettingsParameters.js';
+import { BACK_PRIORITY_SETTINGS, useBackLayer } from './back-navigation.js';
 import {
   IconAlert,
   IconCheck,
@@ -528,6 +529,7 @@ export function SettingsDialog({ open, catalog, preferences, onClose, onSave }: 
   const configVersionRef = useRef(0);
   const testTokenRef = useRef(0);
   const fetchTokenRef = useRef(0);
+  useBackLayer(open, onClose, BACK_PRIORITY_SETTINGS);
 
   useEffect(() => {
     if (!open) {

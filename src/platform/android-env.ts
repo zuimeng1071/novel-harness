@@ -5,6 +5,8 @@ export interface AndroidFileBridge {
 interface AndroidHostInsets {
   /** 返回 JSON：{ top, bottom, keyboard }，单位 CSS px；由 MainActivity 注入。 */
   getInsets?: () => string;
+  /** 由 JS 告知原生当前是否有菜单/弹层可消费返回键。 */
+  setBackIntercept?: (active: boolean) => void;
 }
 
 declare global {

@@ -3,6 +3,7 @@ import type { HarnessRepository } from '../core/repository.js';
 import type { Session, StoredDocument } from '../core/types.js';
 import { countChars, normalizeDocumentPath, titleFromPath } from '../core/workspace.js';
 import { IconClose, IconPlus, IconTrash } from './icons.js';
+import { BACK_PRIORITY_WORKSPACE, useBackLayer } from './back-navigation.js';
 
 interface WorkspacePanelProps {
   open: boolean;
@@ -66,6 +67,7 @@ export function WorkspacePanel({
   const [baseline, setBaseline] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  useBackLayer(open, onClose, BACK_PRIORITY_WORKSPACE);
 
   const selected = documents.find((doc) => doc.path === selectedPath) ?? documents[0] ?? null;
 
