@@ -78,7 +78,6 @@ export function App() {
               messages={h.messages}
               liveMessage={h.liveMessage}
               running={h.running}
-              mode={session.mode}
               error={h.error}
               onSend={(text, attachments) => h.sendMessage(text, attachments)}
               onStop={h.stop}

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { ChatMessage, GoalState, PlanReview, SessionMode, TodoItem } from '../core/types.js';
+import type { ChatMessage, GoalState, PlanReview, TodoItem } from '../core/types.js';
 import type { SessionUsageSummary } from '../core/usage.js';
-import { SKILLS } from '../core/modes.js';
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_FILES,
@@ -28,7 +27,6 @@ interface ChatProps {
   messages: ChatMessage[];
   liveMessage: ChatMessage | null;
   running: boolean;
-  mode: SessionMode | null;
   error: string | null;
   onSend: (text: string, attachments?: readonly AttachmentInput[]) => Promise<boolean>;
   onStop: () => void;
@@ -51,7 +49,7 @@ interface ChatProps {
   onApprovePlan?: () => Promise<boolean>;
 }
 
-const FALLBACK_PLACEHOLDER = '说说你想写的东西，或者问我任何写作上的事……';
+const COMPOSER_PLACEHOLDER = '/调用指令或直接对话';
 const LIVE_PLACEHOLDER: ChatMessage = {
   id: 'live-assistant',
   role: 'assistant',
@@ -63,7 +61,6 @@ export function Chat({
   messages,
   liveMessage,
   running,
-  mode,
   error,
   onSend,
   onStop,
@@ -188,7 +185,6 @@ export function Chat({
     setAttachError(errorMessage);
   }
 
-  const placeholder = mode === null ? FALLBACK_PLACEHOLDER : SKILLS[mode].placeholder;
   const pendingPlanReview = planMode && planReview !== null && planReview.submittedAt !== dismissedPlanAt;
   const canSend = (draft.trim() !== '' || pending.length > 0) && !sending;
 
@@ -325,7 +321,7 @@ export function Chat({
             ref={textareaRef}
             value={draft}
             rows={1}
-            placeholder={placeholder}
+            placeholder={COMPOSER_PLACEHOLDER}
             aria-label="输入消息"
             onChange={(event) => {
               setDraft(event.target.value);
