@@ -1,5 +1,10 @@
 import type { ModelSettings, Session, SessionMode, StoredDocument, StoredMessage, Work } from '../core/types.js';
 import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
+import {
+  DEFAULT_GENERATION_PREFERENCES,
+  normalizeGenerationPreferences,
+  type GenerationPreferences,
+} from '../core/preferences.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { newId } from '../core/ids.js';
 import type { CreateSessionInput, HarnessRepository } from '../core/repository.js';
@@ -21,6 +26,7 @@ export function normalizeModelSettings(raw: Partial<ModelSettings> | null | unde
 export function createMemoryRepository(seed?: {
   settings?: Partial<ModelSettings>;
   catalog?: ModelCatalog;
+  preferences?: Partial<GenerationPreferences>;
 }): HarnessRepository & { reset(): void } {
   const sessions = new Map<string, Session>();
   const works = new Map<string, Work>();
@@ -29,6 +35,10 @@ export function createMemoryRepository(seed?: {
   let settings: ModelSettings = normalizeModelSettings(seed?.settings);
   let modelCatalog: ModelCatalog | null =
     seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);
+  let preferences: GenerationPreferences = normalizeGenerationPreferences({
+    ...DEFAULT_GENERATION_PREFERENCES,
+    ...seed?.preferences,
+  });
 
   const docKey = (workspaceId: string, path: string): string => `${workspaceId}\u0000${path}`;
   const touch = (id: string, at: number): void => {
@@ -157,6 +167,12 @@ export function createMemoryRepository(seed?: {
     async saveModelCatalog(catalog) {
       modelCatalog = normalizeModelCatalog(catalog);
     },
+    async getGenerationPreferences() {
+      return { ...preferences };
+    },
+    async saveGenerationPreferences(next) {
+      preferences = normalizeGenerationPreferences(next);
+    },
     reset() {
       sessions.clear();
       works.clear();
@@ -164,6 +180,10 @@ export function createMemoryRepository(seed?: {
       documents.clear();
       settings = normalizeModelSettings(seed?.settings);
       modelCatalog = seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);
+      preferences = normalizeGenerationPreferences({
+        ...DEFAULT_GENERATION_PREFERENCES,
+        ...seed?.preferences,
+      });
     },
   };
 }

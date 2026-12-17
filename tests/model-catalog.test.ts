@@ -6,6 +6,7 @@ import {
   createConnectionFromPreset,
   createDefaultModelCatalog,
   ensureActiveModelSelection,
+  isActiveModelConfigured,
   isDefaultLegacySettings,
   normalizeModelCatalog,
   resolveActiveModel,
@@ -124,7 +125,47 @@ describe('provider presets and catalog', () => {
       apiKey: 'legacy-key',
       model: 'legacy-model',
       headersJson: '{"X-Route":"old"}',
+      reasoningEffort: 'default',
     });
+  });
+
+  it('keeps a normalized universal reasoning effort on each model and defaults invalid values', () => {
+    const catalog = createDefaultModelCatalog(100);
+    const first = catalog.connections[0]!.models[0]!;
+    first.reasoningEffort = 'xhigh';
+    expect(resolveActiveModel(catalog)?.settings.reasoningEffort).toBe('xhigh');
+    const normalized = normalizeModelCatalog({
+      ...catalog,
+      connections: catalog.connections.map((connection) => ({
+        ...connection,
+        models: connection.models.map((model, index) =>
+          index === 0 ? { ...model, reasoningEffort: 'turbo' } : model,
+        ),
+      })),
+    });
+    expect(normalized.connections[0]?.models.map((model) => model.reasoningEffort)).toEqual([
+      'default',
+      'default',
+    ]);
+    expect(resolveActiveModel(normalized)?.settings.reasoningEffort).toBe('default');
+  });
+
+  it('flags the active model as unconfigured when a key-required preset has an empty API key', () => {
+    const deepseek = createDefaultModelCatalog(100);
+    expect(isActiveModelConfigured(deepseek)).toBe(false);
+    deepseek.connections[0]!.apiKey = '  sk-test  ';
+    expect(isActiveModelConfigured(deepseek)).toBe(true);
+    deepseek.connections[0]!.apiKey = '   ';
+    expect(isActiveModelConfigured(deepseek)).toBe(false);
+
+    const local = createConnectionFromPreset('ollama', { now: 10 });
+    local.models.push({ id: 'local-model', modelId: 'qwen3', createdAt: 10, updatedAt: 10 });
+    expect(
+      isActiveModelConfigured({ connections: [local], activeConnectionId: local.id, activeModelId: 'local-model' }),
+    ).toBe(true);
+    expect(
+      isActiveModelConfigured({ connections: [local], activeConnectionId: local.id, activeModelId: null }),
+    ).toBe(false);
   });
 });
 

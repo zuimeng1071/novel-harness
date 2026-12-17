@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { ChatMessage, SessionMode } from '../core/types.js';
+import type { SessionUsageSummary } from '../core/usage.js';
 import { SKILLS } from '../core/modes.js';
 import { MessageView } from './MessageView.js';
-import { IconAlert, IconArrowUp, IconRefresh, IconStop } from './icons.js';
+import { UsageBar } from './UsageBar.js';
+import { IconAlert, IconArrowUp, IconPlug, IconRefresh, IconStop } from './icons.js';
 
 interface ChatProps {
   messages: ChatMessage[];
@@ -18,6 +20,9 @@ interface ChatProps {
   onOpenWorkspace?: () => void;
   canRetry?: boolean;
   onRetry?: () => void;
+  usageSummary?: SessionUsageSummary | null;
+  needsModelConfig?: boolean;
+  onOpenSettings?: () => void;
 }
 
 const FALLBACK_PLACEHOLDER = '说说你想写的东西，或者问我任何写作上的事……';
@@ -41,6 +46,9 @@ export function Chat({
   onOpenWorkspace,
   canRetry = false,
   onRetry,
+  usageSummary = null,
+  needsModelConfig = false,
+  onOpenSettings,
 }: ChatProps) {
   const [draft, setDraft] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -64,12 +72,20 @@ export function Chat({
     const element = textareaRef.current;
     if (element === null) return;
     element.style.height = 'auto';
+    if (element.value.trim() === '') {
+      element.style.height = '';
+      return;
+    }
     element.style.height = `${Math.min(element.scrollHeight, 220)}px`;
   }
 
   function submit(): void {
     const text = draft.trim();
     if (text === '' || running) return;
+    if (needsModelConfig) {
+      onOpenSettings?.();
+      return;
+    }
     onSend(text);
     setDraft('');
     requestAnimationFrame(resizeTextarea);
@@ -132,6 +148,18 @@ export function Chat({
       </div>
 
       <div className="composer-wrap">
+        {needsModelConfig && !running && (
+          <button
+            type="button"
+            className="config-reminder"
+            onClick={onOpenSettings}
+            aria-label="还没有配置模型，去配置"
+          >
+            <IconPlug size={14} />
+            <span className="config-reminder__text">还没有配置模型</span>
+            <span className="config-reminder__action">去配置</span>
+          </button>
+        )}
         <div className={`composer${running ? ' composer--running' : ''}`}>
           <textarea
             ref={textareaRef}
@@ -162,7 +190,7 @@ export function Chat({
             </button>
           )}
         </div>
-        <div className="composer__hint">Enter 发送 · Shift+Enter 换行 · /compact 压缩上下文 · 内容保存在本机</div>
+        {usageSummary !== null && <UsageBar summary={usageSummary} running={running} />}
       </div>
     </div>
   );

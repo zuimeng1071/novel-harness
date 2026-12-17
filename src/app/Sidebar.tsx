@@ -1,11 +1,12 @@
 import type { ModelSettings, Session } from '../core/types.js';
 import { sessionModeTitle } from '../store/memory.js';
-import { IconArrowRight, IconClose, IconEdit, IconPlus } from './icons.js';
+import { IconClose, IconEdit, IconPlus, IconSettings } from './icons.js';
 
 interface SidebarProps {
   sessions: Session[];
   currentId: string | null;
   settings: ModelSettings | null;
+  configured?: boolean;
   connectionName?: string | null;
   open: boolean;
   onClose: () => void;
@@ -20,6 +21,7 @@ export function Sidebar({
   sessions,
   currentId,
   settings,
+  configured = true,
   connectionName = null,
   open,
   onClose,
@@ -101,13 +103,18 @@ export function Sidebar({
           })}
         </nav>
         <div className="sidebar__footer">
-          <button type="button" className="model-button" onClick={onOpenSettings}>
-            <span className={`model-button__dot${settings === null ? ' model-button__dot--unset' : ''}`} aria-hidden="true" />
+          <button
+            type="button"
+            className="model-button"
+            onClick={onOpenSettings}
+            aria-label={`配置模型与参数${connectionName ? `，当前连接 ${connectionName}` : ''}`}
+          >
+            <span className={`model-button__dot${settings === null || !configured ? ' model-button__dot--unset' : ''}`} aria-hidden="true" />
             <span className="model-button__text">
               <span className="model-button__label">{connectionName ?? '模型设置'}</span>
               <span className="model-button__value">{settings?.model || '未配置模型'}</span>
             </span>
-            <span className="model-button__arrow"><IconArrowRight size={15} /></span>
+            <span className="model-button__gear" aria-hidden="true"><IconSettings size={17} /></span>
           </button>
         </div>
       </aside>

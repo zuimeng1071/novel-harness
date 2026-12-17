@@ -6,33 +6,39 @@
 
 ## 界面
 
-桌面：执行过程、产物直达条、最终正文都在消息流里；顶栏是统一自定义下拉与作品绑定菜单。
+桌面会话：执行过程、产物直达条、最终正文都在消息流里；底部实时显示当前会话的轮、步、速度、用量、缓存命中率与上下文占用。
 
-![桌面聊天界面](docs/screenshots/desktop-chat.png)
+![桌面会话与用量条](docs/screenshots/desktop-usage.png)
 
-桌面：自动重试耗尽后的错误卡片，可「重试这一步」，不重复用户气泡。
-
-![桌面错误与手动重试](docs/screenshots/desktop-error-retry.png)
-
-手机（360×724 CSS）：欢迎页四模式 2×2 紧凑排列，输入区常驻底部无需滚动。
-
-![手机欢迎页](docs/screenshots/android-welcome.png)
-
-手机：绑定作品后的对话，过程摘要、已保存到作品、最终回复；输入区仍在底部可见。
-
-![手机对话页](docs/screenshots/android-chat.png)
-
-模型与连接（桌面）：多条连接各带自己的模型；测试连接直接显示延迟与发现模型数。Android 真机键盘弹起时输入区同样保持在键盘上方。
+设置入口改为左下角齿轮 SVG；设置弹层分「模型与连接 / 参数」两个 Tab。模型与连接：多连接、快捷厂商模板、测试连接、获取模型列表、显示/隐藏 Key。
 
 ![桌面模型与连接](docs/screenshots/desktop-settings-connection.png)
 
-新建连接时的快捷厂商模板（只预填地址与示例模型，不含密钥）：
+每个模型可单独设置通用思考强度（跟随模型默认 / 关闭 / 极低 / 低 / 中 / 高 / 极高 / 最高），请求前按网关协议映射。
 
-![桌面快捷厂商模板](docs/screenshots/desktop-settings-presets.png)
+![桌面思考强度](docs/screenshots/desktop-settings-tuning.png)
 
-![手机设置弹层](docs/screenshots/android-settings.png)
+参数 Tab：自动压缩开关与阈值、上下文窗口、单轮最大步骤、自动重试次数；全部真实生效并保存在本机。
+
+![桌面参数](docs/screenshots/desktop-settings-params.png)
+
+没有可用的当前模型（未选模型，或所选厂商需要 Key 但 Key 为空）时，只在输入区上方显示一条「还没有配置模型 · 去配置」；点击提醒或直接发送都会直达设置，并保留输入草稿。
+
+![桌面模型未配置提醒](docs/screenshots/desktop-config-reminder.png)
+
+手机设置弹层：两个 Tab 等宽、内容区独立滚动、底部保存按钮常驻安全区；参数在窄屏改为单列。
+
+![手机模型与连接](docs/screenshots/android-settings.png)
+
+![手机参数](docs/screenshots/android-settings-params.png)
+
+手机底部用量收成「轮 · 步 · 用量 tok · 上下文 %」，位于输入区下方、导航栏之上；真实键盘弹起时输入区、用量条和设置弹层仍保持在键盘上方。
+
+![手机会话与用量条](docs/screenshots/android-usage.png)
 
 ![Android 键盘与安全区](docs/screenshots/android-safe-keyboard.png)
+
+![Android 设置弹层避让键盘](docs/screenshots/android-settings-keyboard.png)
 
 ## 功能
 
@@ -42,19 +48,30 @@
 - **四种技能**：脑洞 / 框架 / 短篇 / 长篇；模式是提示词技能，不锁工具、不自动强制流程。
 - **8 个写作工具**：`list_works`、`create_work`、`switch_work`、`list_documents`、`read_document`、`write_document`、`write_chapter`、`get_story_context`。
 - **过程可视化**：assistant 的执行过程汇总成可折叠块（步骤数、自动重试次数）；思考单独折叠；工具步骤显示中文标签、状态图标、结果摘要，展开可看参数/结果；流式时自动展开。
-- **自动重试**：首包输出前遇到网络错误或 408/409/425/429/5xx，自动重试最多 3 次尝试（700ms → 1.4s）；界面实时显示「请求未成功，X 后自动重试（第 N/2 次）…」，成功后过程摘要显示「自动重试 1 次」。有输出后不重放。
+- **自动重试**：首包输出前遇到网络错误或 408/409/425/429/5xx，按「自动重试次数」（默认 2 次，可设 0–4 次；700ms → 1.4s）重试；界面实时显示「请求未成功，X 后自动重试（第 N/2 次）…」，成功后过程摘要显示「自动重试 1 次」。有输出后不重放。
 - **手动重试**：失败卡片「重试这一步」重发上一条用户消息，不重复气泡、不改标题，并排除失败的残缺回复。取消保留已生成内容并标 interrupted。
 - **上下文管理**：
-  - 自动压缩：可见历史超过 40,000 字符时用当前模型压缩较老部分（保留最后至少一轮原文与约 14k 字符预算）；`/compact` 手动压缩全部可见历史；聊天记录仍保留可回看。
+  - 自动压缩：可在参数 Tab 开启/关闭并设置阈值（默认 40,000 字符，可设 16,000–400,000）；超过时用当前模型压缩较老部分（保留最后至少一轮原文与约 14k 字符预算）；`/compact` 手动压缩全部可见历史；聊天记录仍保留可回看。
   - 缓存友好布局：system 只含基础/技能/摘要；每轮变化的作品文档上下文只附在末尾独立消息、不落库；历史原文保持稳定，便于模型侧前缀缓存。
   - 详情与当前限制见 [`docs/architecture.md`](docs/architecture.md) 与 [`docs/product.md`](docs/product.md)。
 - **模型配置**：
+  - **设置弹层**：左下角齿轮 SVG 打开「设置」，分「模型与连接」「参数」两个 Tab；桌面两栏、手机单列滚动；底部固定「取消 / 保存并使用」；
   - **连接与模型分层**：一条连接保存名称、厂商模板、Base URL、API Key、自定义请求头；模型作为独立条目挂在连接下；可建多条连接，在模型列表里点一个模型即切换为当前使用，聊天使用当前连接+模型；
   - **快捷厂商模板**：DeepSeek 官方、OpenAI 官方、OpenRouter、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关；只预填地址和示例模型名，不含密钥；DeepSeek 默认带 `deepseek-flash` / `deepseek-v4-pro` 可选项；
   - **测试连接**：`GET /models` 不消耗生成额度，显示延迟与模型数；只有明确不支持 `/models`（404/405/501）且已有模型名时，才发一条极短的非流式 chat 请求验证模型可用；401/403/429/网络错误直接给出明确失败原因，不掩盖问题；
   - **获取模型列表**：拉取 `/models`，搜索/添加/切换模型；也支持手动添加、移除、显示/隐藏 API Key；
-  - 旧版扁平设置自动迁移为一条连接 + 一个模型；**不发送 temperature 等采样参数**（调研见下）。
-- **界面细节**：所有按钮图标使用内联 SVG，不用 emoji/字符；枚举下拉（模式）使用统一自定义组件，不再是浏览器默认 `<select>`；手机输入区常驻、2×2 欢迎卡。
+  - **通用思考强度**：每个模型单独保存一份统一枚举（`default` 跟随模型默认、`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）；`default` 时不向请求体添加任何思考/强度字段；参考 DSH 的分层，按网关映射而不是硬塞厂商字段：
+    - DeepSeek 官方（`api.deepseek.com`）：`off → thinking.type=disabled`；其余折到 `thinking.type=enabled` + `reasoning_effort=low|high|max`（minimal/low→low，medium/high/xhigh→high，max→max）；
+    - 其他 OpenAI 兼容网关：`off → reasoning_effort="none"`，其余档位按所选名称发送（不保证每个模型都支持全部档位，以网关报错为准）；
+  - **参数 Tab**：自动压缩开关与阈值、上下文窗口（用于底部占用百分比，默认 128000 tokens）、单轮最大步骤（1–24，默认 8）、自动重试次数（0–4，默认 2）；带数值范围/整数校验，保存前不合法会切回参数 Tab 并提示；
+  - **未配置提醒**：未选模型或需要 Key 的模板 Key 为空时，输入区上方只显示「还没有配置模型 · 去配置」；点提醒或在输入框发送都会打开设置并保留草稿；本地/自定义模板允许空 Key；
+  - 旧版扁平设置自动迁移为一条连接 + 一个模型；设置只显示真实生效的参数。
+- **底部用量条（参考 DSH）**：
+  - 从 AI SDK 逐步 `usage` 汇总本轮真实数据并写入 assistant 消息 metadata：输入/输出/总 token、缓存命中输入、推理 token、步数、模型响应耗时、TPS、最后一次请求的上下文 token；请求开启 `stream_options.include_usage`；
+  - 缓存命中 token 识别 OpenAI `prompt_tokens_details.cached_tokens`、DeepSeek `prompt_cache_hit_tokens` 等原始 usage 字段；
+  - 桌面显示「轮 · 步 · 速度 tok/s · 用量 tok · 命中率 · 上下文 %（当前/窗口）」；手机 CSS 收成「轮 · 步 · 用量 tok · 上下文 %」；无上报数据的历史消息用字符粗估上下文并标 `≈`，用量/命中率显示「—」；生成中在条尾显示「生成中」；
+  - 轮数按用户消息，步数取 assistant 上报的模型步骤数，用量/缓存按当前会话累计，TPS 与上下文取最近一轮。
+- **界面细节**：所有按钮图标使用内联 SVG，不用 emoji/字符；枚举下拉（模式、思考强度、自动重试次数）使用统一自定义组件，不再是浏览器默认 `<select>`；手机输入区常驻、2×2 欢迎卡。
 - **Android 系统栏与键盘适配**：强制 edge-to-edge；原生读取状态栏/导航栏/IME insets，通过 `window.__novelHost.getInsets()` 主动拉取 + 原生回调双路更新 CSS 变量；`safe-top` / `safe-bottom` 同时兼容 `env(safe-area-inset-*)`；底部让位用 `max(--kb-inset, --safe-bottom)`，不会在键盘或导航栏上重复叠加；侧栏、作品面板、设置弹层都避开系统栏；真实系统键盘（303 CSS px）弹起时输入区仍完整可见。
 
 ## 快速开始
@@ -72,7 +89,9 @@ pnpm test
 
 首次打开是未绑定作品的会话：可直接聊天，或从欢迎卡选技能；要让模型保存内容，在顶栏「未绑定作品」菜单里新建/选择一部作品，或直接对模型说“新建一本书叫…”/“换到《…》”。
 
-在左下角的当前连接入口（显示「连接名 / 模型名」）打开「模型与连接」：选一个快捷厂商模板，填入 API Key，点「测试连接」确认可达；用「获取模型列表」拉取并添加模型，再「保存并使用」。也可以新建多个连接（例如写作与备用网关）分别保存密钥和模型。设置保存在本机 IndexedDB，Key 不加密、不写日志、不随作品导出。
+点左下角的齿轮 SVG 打开「设置」：在「模型与连接」选一个快捷厂商模板，填入 API Key，点「测试连接」确认可达；用「获取模型列表」拉取并添加模型，选一个模型作为当前使用，并在其下选择思考强度；再到「参数」按需要调整自动压缩、上下文窗口、最大步骤与重试次数，最后「保存并使用」。也可以新建多个连接（例如写作与备用网关）分别保存密钥和模型。设置保存在本机 IndexedDB，Key 不加密、不写日志、不随作品导出。
+
+没有配置好模型时不会出现长错误说明，只有一条「还没有配置模型 · 去配置」；点它即可跳到设置。
 
 ## Android 构建
 
@@ -94,52 +113,43 @@ pnpm android:build
 
 ## 数据与隐私
 
-- 全部数据在本机 IndexedDB：库名 `novel-harness`（v3，stores：`sessions`、`works`、`messages`、`documents`、`settings`、`modelCatalog`）。无服务端、无账号、无云同步。
+- 全部数据在本机 IndexedDB：库名 `novel-harness`（v3，stores：`sessions`、`works`、`messages`、`documents`、`settings`、`modelCatalog`）。`settings` store 保存旧 `model`、`preferences`；`modelCatalog` 保存连接、模型、思考强度和当前选中对；消息 metadata 保存每轮用量。无服务端、无账号、无云同步。
 - v1→v2 自动迁移：旧的每会话工作区变成可复用作品记录，文档 id 不变。
 - v2→v3：新增 `modelCatalog`；旧的扁平模型设置按连接+模型迁移（未改动的默认设置会得到带 DeepSeek 快捷模型的连接）。
 - API Key 明文存在本机 settings 中；不写日志、不进作品导出；共享设备/公共电脑请勿保存敏感 Key。
 - 删除会话只删聊天记录，不删除作品/文档；作品删除仓储能力已存在但当前 UI 未暴露。
 
-## 调研：为什么移除温度
-
-厂商方向（2025–2026）已经从采样温度转向推理强度/思考模式：
-
-- DeepSeek 思考模式下 `temperature` 等采样参数不起作用（[DeepSeek 思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)）；
-- OpenAI 推理模型不接受任意 `temperature`，推理开启时只支持默认值或忽略采样参数（[OpenAI Reasoning guide](https://platform.openai.com/docs/guides/reasoning)）；
-- Anthropic 新模型迁移指南建议省略 `temperature`/`top_p`/`top_k`（[Claude migration guide](https://platform.claude.com/docs/zh-TW/models/opus-5-5/migration-guide#3)）；
-- Gemini 2.5 仍可传温度，但默认 1.0，没有“写小说要 0.8”的证据。
-
-结论：通用 OpenAI 兼容写作 harness 不发送 temperature，使用模型默认值；设置里不再出现温度滑杆或“不传温度”复选框。完整记录见 [`docs/research.md`](docs/research.md) 第 5 节。
-
 ## 测试
 
 ```bash
 pnpm typecheck
-pnpm test       # 43 个用例（以实际输出为准）
+pnpm test       # 59 个用例（以实际输出为准）
 pnpm build
 ```
 
-测试覆盖：路径安全/字数/故事上下文/历史裁剪；内存与 IndexedDB 仓储（会话、作品、文档解耦、删除语义、模型目录持久化、设置归一化）；模型目录（快捷模板、连接/模型分层与回退、旧设置迁移）；模型服务（自定义头与 Authorization 优先级、`/models` 解析与排序、测试连接、404 回退 chat 且不带 temperature、401 不掩盖、原生桥 HTTP 错误映射）；agent 流式回复、工具写章、401、历史回放、取消；自动重试（5xx/429、4xx 不重试、网络错误、取消等待）；原生流桥首块前 reject/重试/首块后错误/取消；作品新建与切换；稳定上下文布局、自动/手动压缩；手动重试不重复用户消息并排除失败残缺回复。
+测试覆盖：路径安全/字数/故事上下文/历史裁剪；内存与 IndexedDB 仓储（会话、作品、文档解耦、删除语义、模型目录与偏好持久化、设置归一化）；模型目录（快捷模板、连接/模型分层与回退、旧设置迁移、空 Key 的未配置判定、思考强度归一）；模型服务（自定义头与 Authorization 优先级、`/models` 解析与排序、测试连接、404 回退 chat、401 不掩盖、原生桥 HTTP 错误映射）；agent 流式回复、工具写章、401、历史回放、取消；自动重试（5xx/429、4xx 不重试、网络错误、取消等待、重试次数偏好）；原生流桥首块前 reject/重试/首块后错误/取消；作品新建与切换；稳定上下文布局、自动/手动压缩（阈值与开关偏好）；通用思考强度枚举/协议映射/实际请求体；用量遥测（多步聚合、缓存/推理 token、TPS、上下文、字符估算兜底、格式化）。
 
 ## 验证状态（如实）
 
 已用本地 mock OpenAI 兼容网关完成：
 
 - **Electron 桌面真窗口**（CDP 驱动）：新建并绑定《长夜行》→ 发送写章请求 → `write_chapter` 工具步骤/思考/最终回复 → 「已保存到作品」→ 作品面板显示并编辑文档；`/compact` 显示压缩提示；注入 503 触发首包前自动重试并显示重试状态与重试次数 metadata；错误卡片「重试这一步」成功且用户气泡不重复；模型设置迁移旧配置、测试连接（70 ms / 3 个模型）、拉取并添加模型、9 个快捷厂商模板、新建第二个连接并保存、切回旧连接后刷新仍保持；输入框与设置弹层均无误。
+- **本轮设置/参数/用量（桌面 Electron + 本地 mock）**：「模型与连接 / 参数」两 Tab 生效；单模型思考强度选「高」保存后刷新保持，下一轮真实请求体带 `reasoning_effort=high`（mock 日志可核）；参数校验（单轮步骤 1.5 → 提示必须整数且不关闭弹层）、保存并刷新后自动压缩/阈值/窗口/步骤/重试值保持；未配置 DeepSeek（无 Key）时显示简短提醒，点发送打开设置并保留草稿，点提醒/配置自定义模型后提醒消失；用量条显示 `1 轮 2 步 · 速度 … tok/s · 用量 1.8k tok · 命中率 56.3% · 上下文 1%`（与 mock 回传 usage 一致；mock 的 TPS 为本地瞬时速度，只验证计算链路）。
 - **Android 真机 Lenovo L71091（Android 12，targetSdk 35）**：同 mock 经 `adb reverse` 验证—新建并绑定《雨夜行》→ 写第一章 → 产物直达条/作品面板；`/compact` 提交给 mock 并显示压缩提示；注入 503 后原生桥首包前报错、自动重试成功并显示「自动重试 1 次」；手动重试成功且不重复用户消息。模型设置中「测试连接」经原生桥成功（42 ms / 3 个模型），添加 `mock-writer` 并保存后刷新/冷启动保持；新 edge-to-edge 布局下状态栏/导航栏图标清晰、内容避让，侧栏/设置弹层均在安全区内；切到真实 LatinIME 键盘（insets=303 CSS px）时输入区上移到键盘上方，设置弹层（高 441 CSS px）仍完整显示在键盘上方；360×800 欢迎页 2×2 且输入区常驻。
+- **本轮 Android 真机验证**：安装最终 APK 后，设置齿轮 SVG、两个 Tab、单列参数卡、模型思考强度「高」保存并生效（mock 日志 `effort=high`）；手机上发消息后用量条显示 `8 轮 8 步 · 用量 2k tok · 上下文 1%`，输入框清空后高度回到单行；真实 LatinIME 键盘弹起时（keyboard=303/263 CSS px）输入区、紧凑用量条均在键盘上方（用量条底 489 / 键盘顶 497）且设置弹层缩到 481px、底部按钮仍可见；未配置 DeepSeek 时出现 `还没有配置模型 | 去配置`（166×27px），点提醒进入设置并切回已配置模型后提醒消失；安全区 top=36 / bottom=40 保持。
 - **未验证**：真实 DeepSeek/OpenAI/Claude/Gemini 端点与真实 Key（本会话没有可用凭据）；真实模型下的工具调用稳定性、真实上下文缓存命中与计费。若你有可用网关，可在设置里填入后按同样的写章流程做首次真实 smoke。
 
 ## 已知未做 / 后续
 
-- 真实模型 smoke、真实网关兼容性/输出质量验证、用量与缓存命中统计（当前无 token/cache 仪表盘）；
+- 真实模型 smoke、真实网关兼容性/输出质量验证；用量条已实现按会话的 token/缓存/TPS/上下文实时展示，尚无跨会话历史统计图表；
 - 作品重命名/删除 UI（仓储已有）、作品导入/合并、zip 导出（当前仅 MD/JSON 单文档/作品导出）；
 - 多设备同步、云同步、登录；提示词/插件市场；向量检索；
-- 模型用途分工（例如写作/摘要分别指定不同模型，目前只区分连接与当前模型）；远端模型列表缓存；各厂商原生协议（Anthropic/Responses 等，目前统一 OpenAI 兼容 `/models` + `/chat/completions`）；
+- 模型用途分工（例如写作/摘要分别指定不同模型，目前只区分连接与当前模型）；思考强度按具体模型能力裁剪选项（当前统一枚举 + 网关映射，超出模型支持范围时由网关报错）；远端模型列表缓存；各厂商原生协议（Anthropic/Responses 等，目前统一 OpenAI 兼容 `/models` + `/chat/completions`）；
 - 质量闸、章节契约、自动审校/重写、候选审批队列、后台自动摘要任务——按产品边界明确不做；
-- 上下文压缩阈值为字符粗估常量（`compaction.ts`），不是精确 tokenizer 计数；后续可做成按模型配置。
+- 自动压缩阈值为字符粗估（可在参数 Tab 配置 16k–400k），不是精确 tokenizer 计数；底部上下文占用优先用模型上报，无 usage 的历史消息用「0.6 token/字符」粗估并标 `≈`。
 
 ## 文档
 
 - [`docs/product.md`](docs/product.md)：当前产品规格、工具、重试、压缩与界面验收。
-- [`docs/architecture.md`](docs/architecture.md)：代码结构、数据模型、AI SDK 链路、缓存布局、重试/压缩/平台桥。
-- [`docs/research.md`](docs/research.md)：DSH/星月写作调研、旧项目教训、温度参数调研与决定。
+- [`docs/architecture.md`](docs/architecture.md)：代码结构、数据模型、AI SDK 链路、缓存布局、重试/压缩、思考强度与用量遥测、平台桥。
+- [`docs/research.md`](docs/research.md)：DSH/星月写作调研、旧项目教训、思考强度与连接参考。

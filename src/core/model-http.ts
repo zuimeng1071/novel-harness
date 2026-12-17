@@ -1,5 +1,6 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { ModelSettings } from './types.js';
+import { applyReasoningToBody, normalizeReasoningEffort } from './reasoning.js';
 
 /** 规范化用户填写的接口根地址：去掉首尾空白/末尾斜线；误贴完整 /chat/completions 时退回根地址。 */
 export function normalizeBaseUrl(raw: string): string {
@@ -46,7 +47,15 @@ export function createHarnessModel(settings: ModelSettings, fetchImpl?: typeof f
     name: 'novel-harness',
     baseURL: baseUrl,
     apiKey: settings.apiKey,
+    // 流式回复也要在末尾回传 usage，底部会话用量才有真实数据；不支持该选项的网关会返回明确错误。
+    includeUsage: true,
     headers: parseCustomHeaders(settings.headersJson),
+    transformRequestBody: (body) =>
+      applyReasoningToBody(
+        body as Record<string, unknown>,
+        baseUrl,
+        normalizeReasoningEffort(settings.reasoningEffort),
+      ),
     ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
   });
   return provider.chatModel(settings.model.trim());

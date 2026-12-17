@@ -6,13 +6,20 @@ import {
   catalogFromLegacySettings,
   createDefaultModelCatalog,
   EMPTY_MODEL_CATALOG,
+  isActiveModelConfigured,
   isDefaultLegacySettings,
   normalizeModelCatalog,
   resolveActiveModel,
   type ModelCatalog,
 } from '../core/model-catalog.js';
 import type { HarnessRepository } from '../core/repository.js';
+import {
+  DEFAULT_GENERATION_PREFERENCES,
+  normalizeGenerationPreferences,
+  type GenerationPreferences,
+} from '../core/preferences.js';
 import type { ChatMessage, ModelSettings, Session, SessionMode, StoredDocument, StoredMessage, Work } from '../core/types.js';
+import { summarizeSessionUsage } from '../core/usage.js';
 import { createIdbRepository, openHarnessDatabase } from '../store/db.js';
 import { resolvePlatformFetch } from '../platform/fetch.js';
 
@@ -34,6 +41,7 @@ export function useHarness() {
   const [documents, setDocuments] = useState<StoredDocument[]>([]);
   const [catalog, setCatalog] = useState<ModelCatalog>(EMPTY_MODEL_CATALOG);
   const [settings, setSettings] = useState<ModelSettings | null>(null);
+  const [preferences, setPreferences] = useState<GenerationPreferences>(DEFAULT_GENERATION_PREFERENCES);
   const [running, setRunning] = useState(false);
   const [liveMessage, setLiveMessage] = useState<ChatMessage | null>(null);
   const [runStatus, setRunStatus] = useState<string | null>(null);
@@ -44,6 +52,7 @@ export function useHarness() {
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
+  const modelConfigured = isActiveModelConfigured(catalog);
 
   const loadSession = useCallback(async (id: string): Promise<void> => {
     const repo = repoRef.current;
@@ -77,11 +86,12 @@ export function useHarness() {
         if (disposed) return;
         const repo = createIdbRepository(db);
         repoRef.current = repo;
-        const [list, storedSettings, storedWorks, storedCatalog] = await Promise.all([
+        const [list, storedSettings, storedWorks, storedCatalog, storedPreferences] = await Promise.all([
           repo.listSessions(),
           repo.getSettings(),
           repo.listWorks(),
           repo.getModelCatalog(),
+          repo.getGenerationPreferences(),
         ]);
         if (disposed) return;
         const initialCatalog =
@@ -95,6 +105,7 @@ export function useHarness() {
         const normalizedCatalog = normalizeModelCatalog(initialCatalog);
         setCatalog(normalizedCatalog);
         setSettings(resolveActiveModel(normalizedCatalog)?.settings ?? null);
+        setPreferences(normalizeGenerationPreferences(storedPreferences));
         setWorks(storedWorks);
         let all = list;
         if (all.length === 0) {
@@ -237,8 +248,8 @@ export function useHarness() {
     const repo = repoRef.current;
     const session = currentSession;
     if (repo === null || session === null || running) return;
-    if (settings === null || settings.baseUrl.trim() === '' || settings.model.trim() === '') {
-      setError('先在左下角模型设置里选择可用连接和模型，再压缩上下文。');
+    if (!modelConfigured || settings === null) {
+      setError(null);
       setSettingsOpen(true);
       return;
     }
@@ -258,6 +269,7 @@ export function useHarness() {
         mode: 'manual',
         fetchImpl: resolvePlatformFetch(),
         signal: controller.signal,
+        retryAttempts: preferences.maxRetries + 1,
       });
       if (runToken !== runTokenRef.current) return;
       const [list, storedMessages] = await Promise.all([repo.listSessions(), repo.listMessages(session.id)]);
@@ -281,15 +293,15 @@ export function useHarness() {
         setRunStatus(null);
       }
     }
-  }, [currentSession, running, settings]);
+  }, [currentSession, modelConfigured, preferences.maxRetries, running, settings]);
 
   const executeTurn = useCallback(
     async (text: string, retryLastUser: boolean): Promise<void> => {
       const repo = repoRef.current;
       const session = currentSession;
       if (repo === null || session === null || running) return;
-      if (settings === null || settings.baseUrl.trim() === '' || settings.model.trim() === '') {
-        setError('先在左下角模型设置里选择连接、填写 API Key 并添加模型，再开始写作。');
+      if (!modelConfigured || settings === null) {
+        setError(null);
         setSettingsOpen(true);
         return;
       }
@@ -321,6 +333,7 @@ export function useHarness() {
           userText: text,
           retryLastUser,
           settings,
+          preferences,
           fetchImpl: resolvePlatformFetch(),
           signal: controller.signal,
           onUpdate: (message) => {
@@ -366,7 +379,7 @@ export function useHarness() {
         }
       }
     },
-    [currentSession, running, settings],
+    [currentSession, modelConfigured, preferences, running, settings],
   );
 
   const sendMessage = useCallback(
@@ -389,18 +402,29 @@ export function useHarness() {
     abortRef.current?.abort();
   }, []);
 
-  const saveCatalog = useCallback(async (next: ModelCatalog): Promise<void> => {
+  const saveSettings = useCallback(
+    async (next: ModelCatalog, nextPreferences: GenerationPreferences): Promise<void> => {
     const repo = repoRef.current;
     if (repo === null) return;
     const normalized = normalizeModelCatalog(next);
+    const normalizedPreferences = normalizeGenerationPreferences(nextPreferences);
     await repo.saveModelCatalog(normalized);
+    await repo.saveGenerationPreferences(normalizedPreferences);
     setCatalog(normalized);
     setSettings(resolveActiveModel(normalized)?.settings ?? null);
+    setPreferences(normalizedPreferences);
   }, []);
 
   const handleDocumentsChanged = useCallback((next: StoredDocument[]): void => {
     setDocuments(next);
   }, []);
+  const usageSummary = summarizeSessionUsage(messages, {
+    contextWindowTokens: preferences.contextWindowTokens,
+    ...(currentSession?.contextCutoffMessageId === undefined
+      ? {}
+      : { contextCutoffMessageId: currentSession.contextCutoffMessageId }),
+    ...(currentSession?.contextSummary === undefined ? {} : { contextSummary: currentSession.contextSummary }),
+  });
 
   return {
     ready,
@@ -412,6 +436,9 @@ export function useHarness() {
     documents,
     catalog,
     settings,
+    preferences,
+    usageSummary,
+    needsModelConfig: !modelConfigured,
     activeConnectionName:
       catalog.connections.find((connection) => connection.id === catalog.activeConnectionId)?.name ?? null,
     running,
@@ -439,7 +466,7 @@ export function useHarness() {
     sendMessage,
     retryLast,
     stop,
-    saveCatalog,
+    saveSettings,
     handleDocumentsChanged,
   };
 }

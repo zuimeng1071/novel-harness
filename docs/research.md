@@ -80,7 +80,7 @@ DSH 的插件生态已有小说工作台类插件（如把书库、人物、大�
 4. **Gemini 2.5 系列**：仍接受 0–2 的 temperature，但参数默认值是 1.0（Google Cloud 模型文档）；没有针对“写小说”必须调到 0.8 的证据。来源：<https://docs.cloud.google.com/gemini/platform/models/gemini/2-5-flash?hl=en>。
 5. **产品判断**：一个通用 OpenAI 兼容写作 harness 面对不同模型/网关/是否思考模式，无法用单一温度值给出普适最佳；错误值会成为兼容性故障源。大多数作者也不需要采样滑杆；保留它只会增加误配和“看似可调、实际无效”的噪音。
 
-因此实现：`ModelSettings` 删除 `temperature`；`runAgentTurn`/`compactSessionContext` 不传温度；设置弹层移除滑杆与“不传”复选框，改为说明一行；相关测试断言请求体不含 `temperature`。若未来需要某供应商特有的采样参数，应在确认目标模型支持后做成显式高级能力，而不是恢复全局滑杆。
+因此实现：`ModelSettings` 删除 `temperature`；`runAgentTurn`/`compactSessionContext` 不传温度；设置界面不展示采样参数，也不再解释未提供的参数；相关测试断言请求体不含 `temperature`。若未来需要某供应商特有的采样参数，应在确认目标模型支持后做成显式高级能力，而不是恢复全局滑杆。
 
 ---
 
@@ -94,4 +94,7 @@ DSH 的插件生态已有小说工作台类插件（如把书库、人物、大�
 - 快捷模板：DeepSeek 官方、OpenAI 官方、OpenRouter、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关；模板只预填地址与示例模型，不含密钥。
 - 新连接可「测试连接」：`/models` 无生成成本；404/405/501 且已有模型名时才用极短 chat 请求回退验证；401/403/429/网络错误直接显示原因。
 - 「获取模型列表」读取 `/models`，结果可搜索，点击添加并切换；也支持手动增删模型、显示/隐藏 Key、删除连接。
+- 设置入口参考 DSH 用齿轮 SVG；设置弹层分「模型与连接 / 参数」两个 Tab。参数 Tab 放真实生效的自动压缩开关/阈值、上下文窗口、单轮最大步骤、自动重试次数；未配置模型或 Key 时只在输入区上方给一条可点击的「还没有配置模型 · 去配置」快捷提醒，不写长说明。
+- 思考强度参考 DSH 的通用档位（默认跟随模型 / off / minimal / low / medium / high / xhigh / max），挂在每个模型条目上；本项目没有远端模型能力目录，因此展示统一超集，请求前按网关协议折叠映射（DeepSeek 官方用 `thinking.type` + `reasoning_effort`，其他 OpenAI 兼容用 `reasoning_effort`；`default` 完全不发）。
+- 底部用量条参考 DSH：从 AI SDK steps usage 聚合当前会话的轮、步、TPS、总 token、缓存命中率与上下文占用；桌面显示全量，手机收成轮/步/用量/上下文；缓存字段兼容 OpenAI `prompt_tokens_details.cached_tokens`、DeepSeek `prompt_cache_hit_tokens` 等。当前仅会话级展示，跨会话统计图表尚未做。
 - 旧版扁平设置自动迁移；当前 UI 仍只有一个“当前使用”槽位，尚未做按用途（写作/摘要/压缩）分别指定模型的 DSH 式条目分工；该能力列在 README 的后续项。

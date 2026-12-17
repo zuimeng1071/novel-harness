@@ -3,6 +3,7 @@ import type { CreateSessionInput, HarnessRepository } from '../core/repository.j
 import { newId } from '../core/ids.js';
 import type { ModelSettings, Session, StoredDocument, StoredMessage, Work } from '../core/types.js';
 import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
+import { normalizeGenerationPreferences, type GenerationPreferences } from '../core/preferences.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { normalizeModelSettings } from './memory.js';
 
@@ -11,7 +12,7 @@ const DATABASE_VERSION = 3;
 
 interface SettingsRow {
   key: string;
-  value: ModelSettings;
+  value: ModelSettings | GenerationPreferences;
 }
 
 interface ModelCatalogRow {
@@ -252,7 +253,7 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       const row = await db.get('settings', 'model');
       return row === undefined
         ? { ...DEFAULT_MODEL_SETTINGS }
-        : normalizeModelSettings(row.value);
+        : normalizeModelSettings(row.value as Partial<ModelSettings>);
     },
     async saveSettings(settings) {
       const normalized = normalizeModelSettings(settings);
@@ -264,6 +265,13 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
     },
     async saveModelCatalog(catalog) {
       await db.put('modelCatalog', { key: 'catalog', value: normalizeModelCatalog(catalog) });
+    },
+    async getGenerationPreferences() {
+      const row = await db.get('settings', 'preferences');
+      return normalizeGenerationPreferences(row?.value);
+    },
+    async saveGenerationPreferences(preferences) {
+      await db.put('settings', { key: 'preferences', value: normalizeGenerationPreferences(preferences) });
     },
   };
 }

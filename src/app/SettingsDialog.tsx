@@ -19,7 +19,20 @@ import {
   PROVIDER_PRESETS,
   type ProviderPreset,
 } from '../core/provider-presets.js';
+import {
+  normalizeGenerationPreferences,
+  validateGenerationPreferences,
+  type GenerationPreferences,
+} from '../core/preferences.js';
+import {
+  normalizeReasoningEffort,
+  REASONING_EFFORT_LABELS,
+  REASONING_EFFORT_OPTIONS,
+  type ReasoningEffort,
+} from '../core/reasoning.js';
 import { resolvePlatformFetch } from '../platform/fetch.js';
+import { EnumSelect } from './Select.js';
+import { SettingsParameters } from './SettingsParameters.js';
 import {
   IconAlert,
   IconCheck,
@@ -30,20 +43,27 @@ import {
   IconPlus,
   IconPlug,
   IconRefresh,
+  IconSliders,
   IconTrash,
 } from './icons.js';
 
 interface SettingsDialogProps {
   open: boolean;
   catalog: ModelCatalog;
+  preferences: GenerationPreferences;
   onClose: () => void;
-  onSave: (catalog: ModelCatalog) => Promise<void> | void;
+  onSave: (catalog: ModelCatalog, preferences: GenerationPreferences) => Promise<void> | void;
 }
 
 type TestState = { status: 'idle' | 'running' | 'success' | 'error'; message: string };
 type ModelField = 'name' | 'baseUrl' | 'apiKey' | 'headersJson';
+type SettingsTab = 'models' | 'parameters';
 
 const IDLE_TEST: TestState = { status: 'idle', message: '' };
+const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
+  { id: 'models', label: '模型与连接' },
+  { id: 'parameters', label: '参数' },
+];
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -310,6 +330,7 @@ interface ModelsProps {
   onAddManual: (event: FormEvent<HTMLFormElement>) => void;
   modelError: string | null;
   onSelectModel: (modelId: string) => void;
+  onSetEffort: (profileId: string, effort: ReasoningEffort) => void;
   onRemoveModel: (profileId: string) => void;
   onFetch: () => void;
   fetching: boolean;
@@ -330,6 +351,7 @@ function ModelsSection({
   onAddManual,
   modelError,
   onSelectModel,
+  onSetEffort,
   onRemoveModel,
   onFetch,
   fetching,
@@ -345,6 +367,10 @@ function ModelsSection({
       ? fetched?.models ?? []
       : fetched.models.filter((model) => model.toLowerCase().includes(query));
   const existingIds = new Set(connection.models.map((model) => model.modelId));
+  const activeProfile =
+    showActiveTag && isActive
+      ? connection.models.find((model) => model.id === activeModelId)
+      : undefined;
   return (
     <section className="model-section" aria-labelledby="models-heading">
       <div className="model-section__head">
@@ -380,6 +406,11 @@ function ModelsSection({
                 >
                   <span className="model-radio" aria-hidden="true">{current && <IconCheck size={12} />}</span>
                   <span className="model-row__id">{model.modelId}</span>
+                  {normalizeReasoningEffort(model.reasoningEffort) !== 'default' && (
+                    <span className="model-row__effort">
+                      {REASONING_EFFORT_LABELS[normalizeReasoningEffort(model.reasoningEffort)]}
+                    </span>
+                  )}
                   {current && <span className="model-row__tag">当前</span>}
                 </button>
                 <button
@@ -394,6 +425,30 @@ function ModelsSection({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {connection.models.length > 0 && (
+        <div className={`model-tuning${activeProfile === undefined ? ' model-tuning--empty' : ''}`}>
+          {activeProfile === undefined ? (
+            <span className="model-tuning__hint">点一个模型设为当前，再设置它的思考强度。</span>
+          ) : (
+            <>
+              <div className="model-tuning__copy">
+                <span className="model-tuning__title">思考强度</span>
+                <span className="model-tuning__hint">
+                  {activeProfile.modelId} · 统一档位按当前网关映射；跟随模型默认时不发送。
+                </span>
+              </div>
+              <EnumSelect
+                label="思考强度"
+                className="model-tuning__select"
+                value={normalizeReasoningEffort(activeProfile.reasoningEffort)}
+                options={REASONING_EFFORT_OPTIONS}
+                onChange={(next) => onSetEffort(activeProfile.id, next)}
+              />
+            </>
+          )}
         </div>
       )}
 
@@ -455,9 +510,11 @@ function ModelsSection({
   );
 }
 
-/** 模型连接设置：多条连接、连接下的模型、测试连接、获取模型列表、厂商快捷模板。 */
-export function SettingsDialog({ open, catalog, onClose, onSave }: SettingsDialogProps) {
+/** 设置弹层：模型与连接、对话与上下文参数两个 Tab。 */
+export function SettingsDialog({ open, catalog, preferences, onClose, onSave }: SettingsDialogProps) {
   const [draft, setDraft] = useState<ModelCatalog>(catalog);
+  const [draftPreferences, setDraftPreferences] = useState<GenerationPreferences>(preferences);
+  const [activeTab, setActiveTab] = useState<SettingsTab>('models');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [manualModel, setManualModel] = useState('');
@@ -479,6 +536,8 @@ export function SettingsDialog({ open, catalog, onClose, onSave }: SettingsDialo
     }
     const fresh = cloneModelCatalog(catalog);
     setDraft(fresh);
+    setDraftPreferences({ ...normalizeGenerationPreferences(preferences) });
+    setActiveTab('models');
     setSelectedId(catalog.activeConnectionId ?? fresh.connections[0]?.id ?? null);
     setShowKey(false);
     setManualModel('');
@@ -490,7 +549,7 @@ export function SettingsDialog({ open, catalog, onClose, onSave }: SettingsDialo
     setSaving(false);
     setSaveError(null);
     configVersionRef.current += 1;
-  }, [open, catalog]);
+  }, [open, catalog, preferences]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -608,6 +667,20 @@ export function SettingsDialog({ open, catalog, onClose, onSave }: SettingsDialo
     addModel(modelId);
   }
 
+  function setModelEffort(profileId: string, effort: ReasoningEffort): void {
+    if (selectedId === null) return;
+    updateConnection(selectedId, (connection) => ({
+      ...connection,
+      models: connection.models.map((model) =>
+        model.id === profileId
+          ? { ...model, reasoningEffort: normalizeReasoningEffort(effort), updatedAt: Date.now() }
+          : model,
+      ),
+      updatedAt: Date.now(),
+    }));
+    setModelError(null);
+  }
+
   function removeModel(profileId: string): void {
     if (selectedId === null) return;
     setDraft((previous) =>
@@ -706,9 +779,16 @@ export function SettingsDialog({ open, catalog, onClose, onSave }: SettingsDialo
 
   async function handleSave(): Promise<void> {
     setSaveError(null);
+    const preferenceError = validateGenerationPreferences(draftPreferences);
+    if (preferenceError !== null) {
+      setActiveTab('parameters');
+      setSaveError(preferenceError);
+      return;
+    }
     for (const connection of draft.connections) {
       const error = fullConnectionError(connection);
       if (error !== null) {
+        setActiveTab('models');
         setSelectedId(connection.id);
         setSaveError(`连接「${connection.name.trim() || '未命名连接'}」：${error}`);
         return;
@@ -716,12 +796,14 @@ export function SettingsDialog({ open, catalog, onClose, onSave }: SettingsDialo
     }
     const normalized = normalizeModelCatalog(draft);
     if (resolveActiveModel(normalized) === null) {
+      setActiveTab('models');
       setSaveError('至少需要一个模型作为当前使用模型。请在连接里添加模型（可点「获取模型列表」或手动添加）。');
       return;
     }
+    const normalizedPreferences = normalizeGenerationPreferences(draftPreferences);
     setSaving(true);
     try {
-      await onSave(normalized);
+      await onSave(normalized, normalizedPreferences);
       onClose();
     } catch (error) {
       setSaveError(messageOf(error));
@@ -741,16 +823,43 @@ export function SettingsDialog({ open, catalog, onClose, onSave }: SettingsDialo
       <div className="modal settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div className="modal__header settings-dialog__header">
           <div>
-            <div className="modal__eyebrow">MODEL CONNECTIONS</div>
-            <h2 id="settings-title">模型与连接</h2>
-            <p className="settings-dialog__sub">连接是网关与密钥，模型挂在连接下；对话使用当前选中的一对。</p>
+            <div className="modal__eyebrow">HARNESS SETTINGS</div>
+            <h2 id="settings-title">设置</h2>
+            <p className="settings-dialog__sub">模型连接、思考强度与对话参数。</p>
           </div>
           <button type="button" className="icon-button icon-button--light" aria-label="关闭设置" onClick={onClose}>
             <IconClose size={18} />
           </button>
         </div>
 
-        <div className="settings-layout">
+        <div className="settings-tabs" role="tablist" aria-label="设置分类">
+          {SETTINGS_TABS.map((tab) => (
+            <button
+              type="button"
+              role="tab"
+              id={`settings-tab-${tab.id}`}
+              key={tab.id}
+              aria-selected={activeTab === tab.id}
+              aria-controls={`settings-panel-${tab.id}`}
+              className={`settings-tabs__tab${activeTab === tab.id ? ' settings-tabs__tab--active' : ''}`}
+              onClick={() => {
+                setActiveTab(tab.id);
+                setSaveError(null);
+              }}
+            >
+              {tab.id === 'models' ? <IconPlug size={15} /> : <IconSliders size={15} />}
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {activeTab === 'models' ? (
+        <div
+          className="settings-layout"
+          id="settings-panel-models"
+          role="tabpanel"
+          aria-labelledby="settings-tab-models"
+        >
           <ConnectionList
             connections={draft.connections}
             selectedId={selectedId}
@@ -785,6 +894,7 @@ export function SettingsDialog({ open, catalog, onClose, onSave }: SettingsDialo
                   onAddManual={handleManualAdd}
                   modelError={modelError}
                   onSelectModel={selectModel}
+                  onSetEffort={setModelEffort}
                   onRemoveModel={removeModel}
                   onFetch={() => void handleFetchModels()}
                   fetching={fetching}
@@ -798,6 +908,16 @@ export function SettingsDialog({ open, catalog, onClose, onSave }: SettingsDialo
             )}
           </section>
         </div>
+        ) : (
+          <div
+            className="settings-params-scroll"
+            id="settings-panel-parameters"
+            role="tabpanel"
+            aria-labelledby="settings-tab-parameters"
+          >
+            <SettingsParameters value={draftPreferences} onChange={setDraftPreferences} />
+          </div>
+        )}
 
         {saveError !== null && (
           <div className="settings-save-error" role="alert">
@@ -806,7 +926,6 @@ export function SettingsDialog({ open, catalog, onClose, onSave }: SettingsDialo
           </div>
         )}
         <div className="modal__footer settings-dialog__footer">
-          <span className="settings-dialog__footer-note">不发送 temperature 等采样参数，使用模型默认值。</span>
           <button type="button" className="button button--ghost" onClick={onClose}>取消</button>
           <button type="button" className="button button--primary" disabled={saving} onClick={() => void handleSave()}>
             {saving ? '保存中…' : '保存并使用'}

@@ -8,15 +8,23 @@ import {
   type UIMessageChunk,
 } from 'ai';
 import type { HarnessRepository } from './repository.js';
-import type { ChatMessage, ModelSettings, Session, StoredMessage, Work } from './types.js';
+import type {
+  ChatMessage,
+  ModelSettings,
+  Session,
+  StoredMessage,
+  TurnUsageTelemetry,
+  Work,
+} from './types.js';
 import { newId } from './ids.js';
 import { buildSystemPrompt, buildTurnContext } from './prompts.js';
 import { createWritingTools, type WorkspaceBinding } from './tools.js';
 import { trimMessagesForModel } from './history.js';
 import { createRetryingFetch } from './retrying-fetch.js';
 import { createHarnessModel, parseCustomHeaders } from './model-http.js';
+import { normalizeGenerationPreferences, type GenerationPreferences } from './preferences.js';
+import { buildTurnTelemetry, type UsageStepLike } from './usage.js';
 import {
-  AUTO_COMPACT_TRIGGER_CHARS,
   compactSessionContext,
   messagesAfterCutoff,
   visibleContextChars,
@@ -44,6 +52,8 @@ export interface RunAgentTurnInput {
   now?: () => number;
   /** 重试上一条失败的用户消息：不重复落库、不重复插入对话气泡。 */
   retryLastUser?: boolean;
+  /** 对话与上下文参数；缺省字段取默认值。 */
+  preferences?: Partial<GenerationPreferences>;
   /** 测试可替换上下文压缩器；默认调用当前模型。 */
   summarize?: (input: CompactionInput) => Promise<string>;
 }
@@ -190,6 +200,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   if (settings.baseUrl.trim() === '') throw new Error('请先在设置里填写模型 Base URL');
   if (settings.model.trim() === '') throw new Error('请先在设置里填写模型名');
   parseCustomHeaders(settings.headersJson);
+  const preferences = normalizeGenerationPreferences(input.preferences ?? {});
 
   let session: Session = input.session;
   let existingVisible: ChatMessage[] = [];
@@ -210,7 +221,11 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   } else {
     const beforeMessages = await repo.listMessages(session.id);
     const beforeVisible = messagesAfterCutoff(beforeMessages, session);
-    if (beforeVisible.length > 2 && visibleContextChars(beforeVisible) > AUTO_COMPACT_TRIGGER_CHARS) {
+    if (
+      preferences.autoCompact &&
+      beforeVisible.length > 2 &&
+      visibleContextChars(beforeVisible) > preferences.autoCompactThresholdChars
+    ) {
       input.onStatus?.('上下文较长，正在自动压缩…');
       try {
         await compactSessionContext({
@@ -221,6 +236,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           ...(input.fetchImpl === undefined ? {} : { fetchImpl: input.fetchImpl }),
           ...(input.signal === undefined ? {} : { signal: input.signal }),
           ...(input.summarize === undefined ? {} : { summarize: input.summarize }),
+          thresholdChars: preferences.autoCompactThresholdChars,
+          retryAttempts: preferences.maxRetries + 1,
           now,
         });
       } catch (error) {
@@ -270,6 +287,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   let error: string | null = null;
   let aborted = false;
   let retries = 0;
+  let usage: TurnUsageTelemetry | null = null;
   let retryStatusVisible = false;
   const messageId = newId('msg');
   const assistantCreatedAt = Math.max(now(), latestMessageAt + 1);
@@ -277,7 +295,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   try {
     const baseFetch = input.fetchImpl ?? globalThis.fetch.bind(globalThis);
     const fetchWithRetry = createRetryingFetch(baseFetch, {
-      maxAttempts: 3,
+      maxAttempts: preferences.maxRetries + 1,
       baseDelayMs: 700,
       onRetry: (event) => {
         retries = event.attempt;
@@ -295,7 +313,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       system,
       messages: modelMessages,
       tools,
-      stopWhen: isStepCount(input.maxSteps ?? DEFAULT_MAX_STEPS),
+      stopWhen: isStepCount(input.maxSteps ?? preferences.maxSteps),
       maxRetries: 0,
       ...(input.signal === undefined ? {} : { abortSignal: input.signal }),
       onError: ({ error: streamError }) => {
@@ -330,6 +348,11 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
         else error = describeError(streamError);
       });
     }
+    try {
+      usage = buildTurnTelemetry((await result.steps) as unknown as UsageStepLike[]);
+    } catch {
+      // 中断或流错误时用量可能不完整；不阻断已有内容保存
+    }
   } catch (caught) {
     if (isAbort(caught) || input.signal?.aborted === true) {
       aborted = true;
@@ -351,6 +374,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           status,
           ...(error !== null && !aborted ? { error } : {}),
           ...(retries > 0 ? { retries } : {}),
+          ...(usage !== null && usage.steps > 0 ? { usage } : {}),
         },
       };
       await repo.putMessage(stored);

@@ -127,6 +127,8 @@ export interface CompactionInput {
   previousSummary?: string;
   transcript?: string;
   prompt?: string;
+  /** 摘要请求自身的自动重试总尝试次数（含首次）。 */
+  maxAttempts?: number;
   settings: ModelSettings;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
@@ -134,7 +136,10 @@ export interface CompactionInput {
 
 async function summarizeWithModel(input: CompactionInput): Promise<string> {
   const baseFetch = input.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const fetchWithRetry = createRetryingFetch(baseFetch, { maxAttempts: 3, baseDelayMs: 700 });
+  const fetchWithRetry = createRetryingFetch(baseFetch, {
+    maxAttempts: Math.max(1, Math.trunc(input.maxAttempts ?? 3)),
+    baseDelayMs: 700,
+  });
   const model = createHarnessModel(input.settings, fetchWithRetry);
   const prompt = input.prompt ?? buildCompactionPrompt(input.previousSummary, []);
   const { text } = await generateText({
@@ -155,6 +160,10 @@ export interface CompactSessionInput {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   now?: () => number;
+  /** 自动压缩阈值（字符）；不传用 AUTO_COMPACT_TRIGGER_CHARS。 */
+  thresholdChars?: number;
+  /** 摘要请求自身的自动重试总尝试次数（含首次）；不传为 3。 */
+  retryAttempts?: number;
   /** 测试可替换；默认调用当前设置的模型。 */
   summarize?: (input: CompactionInput) => Promise<string>;
 }
@@ -196,8 +205,9 @@ export async function compactSessionContext(input: CompactSessionInput): Promise
   if (visible.length === 0) return failedResult('empty', beforeChars, 0);
 
   let target: StoredMessage[];
+  const thresholdChars = Math.max(1, input.thresholdChars ?? AUTO_COMPACT_TRIGGER_CHARS);
   if (input.mode === 'auto') {
-    if (beforeChars <= AUTO_COMPACT_TRIGGER_CHARS) {
+    if (beforeChars <= thresholdChars) {
       return failedResult('below-threshold', beforeChars, visible.length);
     }
     target = splitAutoCompaction(visible).older;
@@ -219,6 +229,7 @@ export async function compactSessionContext(input: CompactSessionInput): Promise
       settings: input.settings,
       ...(input.fetchImpl === undefined ? {} : { fetchImpl: input.fetchImpl }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
+      ...(input.retryAttempts === undefined ? {} : { maxAttempts: input.retryAttempts }),
     })).trim();
     if (summary === '') return failedResult('failed', beforeChars, target.length, '压缩模型没有返回摘要');
   } catch (error) {

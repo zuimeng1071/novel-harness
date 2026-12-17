@@ -1,5 +1,6 @@
 import { newId } from './ids.js';
 import { normalizeBaseUrl } from './model-http.js';
+import { normalizeReasoningEffort, type ReasoningEffort } from './reasoning.js';
 import {
   DEFAULT_PROVIDER_PRESET_ID,
   getProviderPreset,
@@ -14,6 +15,8 @@ export interface ModelProfile {
   modelId: string;
   /** 可选显示名；不填就显示 modelId。 */
   label?: string;
+  /** 通用思考强度枚举；default 表示请求里不发送，跟随模型默认。 */
+  reasoningEffort?: ReasoningEffort;
   createdAt: number;
   updatedAt: number;
 }
@@ -50,9 +53,13 @@ export const EMPTY_MODEL_CATALOG: ModelCatalog = {
   activeModelId: null,
 };
 
-export function createModelProfile(modelId: string, now = Date.now()): ModelProfile {
+export function createModelProfile(
+  modelId: string,
+  now = Date.now(),
+  reasoningEffort: ReasoningEffort = 'default',
+): ModelProfile {
   const clean = modelId.trim();
-  return { id: newId('model'), modelId: clean, createdAt: now, updatedAt: now };
+  return { id: newId('model'), modelId: clean, reasoningEffort, createdAt: now, updatedAt: now };
 }
 
 /** 从厂商预设新建一条连接（不落库）；只带模板信息，不含任何密钥。 */
@@ -188,10 +195,12 @@ export function normalizeModelCatalog(raw: unknown, now = Date.now()): ModelCata
       const label = typeof modelObject.label === 'string' && modelObject.label.trim() !== ''
         ? modelObject.label.trim()
         : undefined;
+      const reasoningEffort = normalizeReasoningEffort(modelObject.reasoningEffort);
       models.push({
         id: profileId,
         modelId,
         ...(label === undefined ? {} : { label }),
+        reasoningEffort,
         createdAt,
         updatedAt,
       });
@@ -244,16 +253,30 @@ export function resolveActiveModel(catalog: ModelCatalog): ResolvedModel | null 
   if (connection === undefined) return null;
   const model = connection.models.find((item) => item.id === catalog.activeModelId);
   if (model === undefined) return null;
+  const baseUrl = normalizeBaseUrl(connection.baseUrl);
+  if (baseUrl === '') return null;
   return {
     connection,
     model,
     settings: {
-      baseUrl: normalizeBaseUrl(connection.baseUrl),
+      baseUrl,
       apiKey: connection.apiKey,
       model: model.modelId,
       headersJson: connection.headersJson,
+      reasoningEffort: normalizeReasoningEffort(model.reasoningEffort),
     },
   };
+}
+
+/**
+ * 当前模型是否已具备发起请求的最小配置：有可用的 baseUrl/模型，并且
+ * 需要密钥的厂商模板已填写 API Key（Ollama/LM Studio/自定义允许留空）。
+ */
+export function isActiveModelConfigured(catalog: ModelCatalog): boolean {
+  const active = resolveActiveModel(catalog);
+  if (active === null) return false;
+  const preset = getProviderPreset(active.connection.presetId) ?? getProviderPreset('custom')!;
+  return preset.apiKeyOptional || active.settings.apiKey.trim() !== '';
 }
 
 /** 弹层删掉当前连接/模型后：把 active 回退到第一条有模型的连接。 */

@@ -19,6 +19,7 @@ export function App() {
         sessions={h.sessions}
         currentId={session?.id ?? null}
         settings={h.settings}
+        configured={!h.needsModelConfig}
         connectionName={h.activeConnectionName}
         open={h.sidebarOpen}
         onClose={() => h.setSidebarOpen(false)}
@@ -85,6 +86,9 @@ export function App() {
               canRetry={h.canRetry}
               onRetry={() => void h.retryLast()}
               onOpenWorkspace={() => h.setWorkspaceOpen(true)}
+              usageSummary={h.usageSummary}
+              needsModelConfig={h.needsModelConfig}
+              onOpenSettings={() => h.setSettingsOpen(true)}
               emptyContent={<Welcome onPickMode={(mode) => void h.chooseMode(mode)} />}
             />
 
@@ -107,8 +111,9 @@ export function App() {
       <SettingsDialog
         open={h.settingsOpen}
         catalog={h.catalog}
+        preferences={h.preferences}
         onClose={() => h.setSettingsOpen(false)}
-        onSave={h.saveCatalog}
+        onSave={h.saveSettings}
       />
     </div>
   );
