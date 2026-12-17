@@ -31,8 +31,9 @@ src/
     tools.ts             createWritingTools：8 个 AI SDK tool + 路径校验
     workspace.ts         路径规范化、字数、章节路径、故事上下文汇总
     history.ts           trimMessagesForModel（60k 字符兜底裁剪）
-    model-http.ts        normalizeBaseUrl / endpointUrl / parseCustomHeaders / createHarnessModel
-    provider-presets.ts  9 个快捷厂商模板（DeepSeek/OpenAI/OpenRouter/…/自定义）
+    model-http.ts        normalizeBaseUrl / endpointUrl / parseCustomHeaders / createHarnessModel（会话亲和、includeUsage、思考强度）
+    session-affinity.ts  平台识别、稳定会话键/超长哈希、请求头与 OpenAI 请求体亲和字段、自定义头优先
+    provider-presets.ts  11 个快捷厂商模板（DeepSeek/OpenAI/OpenRouter/OpenCode Console/Go/…/自定义）
     model-catalog.ts     连接+模型数据结构、默认目录、旧设置迁移、规范化、当前模型解析
     model-service.ts     fetchModelList、testModelConnection、/models 解析、HTTP/网络错误映射
     reasoning.ts         通用思考强度枚举、DSH 式档位说明、按网关协议映射请求字段、缓存/推理 token 兜底
@@ -151,16 +152,17 @@ interface TurnUsageTelemetry {
 
 ## 模型配置与连接服务
 
-- **预设**（`provider-presets.ts`）：9 个 OpenAI 兼容模板，按顺序 DeepSeek 官方（默认）、OpenAI 官方、OpenRouter、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关。模板只含地址、示例模型名、Key 占位提示和说明，不含任何密钥；`inferProviderPresetId` 供旧设置迁移与兜底使用。
+- **预设**（`provider-presets.ts`）：11 个 OpenAI 兼容模板，按顺序 DeepSeek 官方（默认）、OpenAI 官方、OpenRouter、OpenCode Console（`https://opencode.ai/inference/openai/v1`）、OpenCode Go（`https://opencode.ai/inference/go/openai/v1`）、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关。模板只含地址、示例模型名、Key 占位提示和说明，不含任何密钥；`inferProviderPresetId` 供旧设置迁移与兜底使用。OpenCode Console 按量付费，免费模型仅 OpenCode 客户端内可用；Go 订阅要求每请求带会话亲和头。
 - **目录**（`model-catalog.ts`）：`normalizeModelCatalog` 清洗 id/空值/重复模型、去重并保证 active 指向有效连接+模型；`resolveActiveModel` 产出 agent/compaction 使用的 `ModelSettings`；`ensureActiveModelSelection` 在删除当前模型/连接后回退到第一条有模型连接。app 的 `useHarness` 持有 `catalog` 派生 `settings` 与 `activeConnectionName`，`saveCatalog` 持久化后再解析；`Sidebar` 底部显示「连接名 / 模型 ID」。
 - **已配置判定**（`isActiveModelConfigured`）：`resolveActiveModel` 非空，并且模板允许空 Key（Ollama/LM Studio/自定义）或当前连接的 API Key 非空；`useHarness` 的 `needsModelConfig = !modelConfigured` 驱动提醒、发送/压缩入口和侧栏状态点。默认 DeepSeek 连接 Key 为空即视为未配置，避免客户端发出必然 401 的请求。
 - **设置弹层**（`SettingsDialog.tsx`）：打开时深拷贝 catalog 与 preferences 为草稿（取消不污染当前状态）；左下角齿轮 SVG 打开，标题「设置」，两个 Tab「模型与连接」「参数」共享底部固定保存/取消；出错时按归属切回对应 Tab。模型与连接里新建连接先选预设，再填连接名/URL/Key/自定义头；模型区可点击切换当前、移除、手动添加、从网关拉取后搜索添加（已存在则切为当前）；当前模型下方用统一 `EnumSelect` 选择思考强度（作为该 model profile 字段保存）。保存前校验连接名称、URL 协议、请求头 JSON、参数为范围内整数，并保证当前有模型；参数 Tab 的校验提示由 `validateGenerationPreferences` 生成。设置弹层通过 `field-with-action` 眼睛图标 SVG 切换 Key 明文/密码显示。
 - **思考强度**（`reasoning.ts`）：`REASONING_EFFORTS = default/off/minimal/low/medium/high/xhigh/max`（参考 DSH 的通用档位命名；DSH 按模型声明可选子集，本项目无远端模型能力目录，所以展示统一超集，由 `reasoningWireFor(baseUrl, effort)` 按网关折叠：DeepSeek 官方映射 `thinking.type` + `reasoning_effort=low|high|max`，其他 OpenAI 兼容映射 `reasoning_effort=none|minimal|...|max`；`default` 不发字段）。`createHarnessModel` 把映射函数挂到 provider 的 `transformRequestBody`，聊天与摘要请求都自动生效；`cachedTokensFromUsage` / `reasoningTokensFromUsage` 从归一字段和 raw usage 兜底取缓存/推理 token。
+- **会话亲和**（`session-affinity.ts`）：prompt cache 是上游后端本地/按路由的；需要粘性路由的平台用同一会话 key 固定后端。`sessionAffinityKindFor(baseUrl)` 只识别 `opencode.ai`（含子域）、`openrouter.ai`、`api.x.ai`、`api.openai.com`。`sessionAffinityKey(id)` 去空白、≤64 字符原样保留，超长用 FNV-1a 生成确定性 `pck_<h1>_<h2>`；一次性键为 `oneshot-<uuid>`。`sessionAffinityHeaders`：OpenCode → `x-opencode-session`，OpenRouter → `x-session-id`，xAI → `x-grok-conv-id`，OpenAI 不在头里；`applySessionAffinityToBody` 仅给 OpenAI 官方 Chat Completions 加 `prompt_cache_key`（尊重已有值）。`mergeSessionAffinityHeaders` 让用户自定义同名请求头（大小写不敏感）覆盖自动值。`createHarnessModel(settings, fetch, {sessionId})` 在 provider 静态 headers + `transformRequestBody` 同时应用思考强度与亲和字段；agent 的每轮、压缩摘要都传 `{sessionId: session.id}`；测试连接/模型列表用一次性键且 `/models`→chat 回退复用同一键。DeepSeek/Gemini 等自动缓存平台不附加字段，避免未知参数 400。
 - **生成偏好**（`preferences.ts`）：默认 `autoCompact=true`、阈值 40,000 字符、最大步骤 8、重试次数 2、上下文窗口 128,000 tokens；`normalizeGenerationPreferences` 供读取/测试兜底，`validateGenerationPreferences` 在保存前做范围与整数校验（阈值下限 16,000 高于保留最近原文预算 14,000）。`useHarness.saveSettings(catalog, preferences)` 同时写入 `modelCatalog` 与 `settings/preferences`。
 - **模型服务**（`model-service.ts`）：
   - `fetchModelList`: `GET {normalizeBaseUrl(baseUrl)}/models`；`normalizeBaseUrl` 去掉末尾 `/` 与误贴的 `/chat/completions`；解析 `data[]`/`models[]`/字符串数组，去重排序；
   - `testModelConnection`: 先 `/models`（无生成成本）；遇到 `ModelCatalogHttpError` 404/405/501 且提供了 `modelId` 时才回退 `POST /chat/completions`（`stream:false`、单条短 prompt，不带 temperature）；401/403/429/网络错误不掩盖；
-  - 请求头：自定义头优先，没有显式 `Authorization` 才注入 `Bearer apiKey`；15s 超时（chat 回退 35s），可传入 AbortSignal；网络错误映射成含排查提示的可读文本，绝不拼接密钥。
+  - 请求头：自定义头优先，没有显式 `Authorization` 才注入 `Bearer apiKey`；`buildModelRequestHeaders(config, accept, affinityKey)` 合并自动亲和头（用户同名头覆盖），模型服务 options 可传 `affinityKey`，不传则生成一次性键；15s 超时（chat 回退 35s），可传入 AbortSignal；网络错误映射成含排查提示的可读文本，绝不拼接密钥。
   - Electron/Android 原生桥在首块前把 HTTP 错误 reject 为 `HTTP <status>：<body>`；`requestText` 将它还原为带 `status` 的 `ModelCatalogHttpError`，因此 GET `/models` 在原生桥下同样能触发 404→chat 回退和友好错误提示。
   - 所有测试使用注入的假 fetch；桌面与 Android 原生桥实测了 GET `/models`、测试连接和模型拉取。
 
@@ -174,7 +176,7 @@ interface TurnUsageTelemetry {
    - `system = buildSystemPrompt(session.mode, session.contextSummary)`：基础提示 + 技能 + 摘要，稳定；
    - 历史：`trimMessagesForModel([...existingVisible, currentUserUi], 60_000)`（从最旧端按字符裁剪，保持用户轮次边界）；
    - 之前消息经 `convertToModelMessages()` 转换；随后追加 `{role:'user', content: 用户原文}` 与 `{role:'user', content: buildTurnContext(...)}` 两条独立消息。
-4. `createHarnessModel(settings, fetchWithRetry)`（`includeUsage:true`、`transformRequestBody` 注入思考强度）→ `streamText({ model, system, messages, tools, stopWhen: isStepCount(input.maxSteps ?? preferences.maxSteps), maxRetries: 0 })`。工具循环（模型 → 工具执行 → tool result 回模型）全部由 AI SDK 驱动；每个工具用 zod 定义 inputSchema。
+4. `createHarnessModel(settings, fetchWithRetry, {sessionId: session.id})`（`includeUsage:true`、`transformRequestBody` 注入思考强度 + 会话亲和字段）→ `streamText({ model, system, messages, tools, stopWhen: isStepCount(input.maxSteps ?? preferences.maxSteps), maxRetries: 0 })`。工具循环（模型 → 工具执行 → tool result 回模型）全部由 AI SDK 驱动；每个工具用 zod 定义 inputSchema；同一会话的全部模型步骤共享亲和键。
 5. `result.stream` 经 `toUIMessageStream()` 转成 UI 消息流，`readUIMessageStream()` 收快照；每次快照 `onUpdate` 给 UI。
 6. 流消费完后 `await result.steps`，`buildTurnTelemetry` 聚合各步 usage（汇总 input/output/total/cached/reasoning、步数、响应耗时、TPS、最后一步 input+output 作为 contextTokens）写入 `metadata.usage`；取不到时为 null 不阻断保存。正常/部分内容保存为 assistant `StoredMessage`（`metadata.status`、`retries`、`usage`）；空回复不保存 assistant；中断保留已生成部分 `interrupted`；错误保存已有内容为 `error`，UI 错误卡片可重试。
 7. 最终返回 `{ assistantMessage, error, aborted, title, retries }`；`useHarness` 重新读 sessions/messages/documents/works 作为唯一状态源。
@@ -199,7 +201,7 @@ interface TurnUsageTelemetry {
 
 ### 压缩
 
-`compactSessionContext({repo, session, settings, mode:'auto'|'manual', fetchImpl, signal, now, summarize?})`：
+`compactSessionContext({repo, session, settings, mode:'auto'|'manual', fetchImpl, signal, now, summarize?})`：摘要请求通过 `createHarnessModel(..., {sessionId: input.session.id})` 沿用所属会话的亲和键，避免压缩把缓存带到另一个后端：
 
 - `manual`：压缩全部可见消息；`auto`：仅超阈值且可见条数 >2 时压缩较老部分（`splitAutoCompaction` 从尾部保留至少 2 条/约 14,000 字符；最后一轮 user+assistant 总是保留）。阈值是字符估算，不是 tokenizer。
 - 用 `generateText` + 当前模型 + `COMPACTION_SYSTEM_PROMPT` 生成合并摘要（旧摘要 + 被选消息的文本与工具结果）；测试可注入 `summarize` 避免真实模型。
@@ -279,19 +281,21 @@ interface TurnUsageTelemetry {
 
 ## 测试与验证
 
-- `pnpm test`：59 个 Vitest 用例（以实际运行结果为准）：
+- `pnpm test`：69 个 Vitest 用例（以实际运行结果为准）：
   - `core.test.ts`：路径安全、字数、章节路径、故事上下文、历史裁剪、内存/IndexedDB 仓储（作品/会话/文档解耦与删除语义）、设置归一化。
   - `agent.test.ts`：自定义头解析、纯文本回复/标题/落库、工具写章+tool result、401 无空 assistant、多轮工具历史回放、停止保留部分、自动重试状态与 metadata。
   - `retrying-fetch.test.ts`：5xx/429 重试后成功、4xx 不重试、网络错误用尽、取消等待。
   - `platform-fetch.test.ts`：原生桥首块前错误触发 fetch reject 进而重试、401 不重试、首块后错误进入流、首块前取消。
   - `harness-advanced.test.ts`：未绑定会话工具新建/绑定作品；工具切换作品；稳定前缀/独立动态上下文；手动/自动压缩与阈值；摘要进入系统提示；重试/手动重试不重复用户消息、排除失败残缺回复。
-  - `model-catalog.test.ts`：9 个快捷模板与默认 DeepSeek；目录规范化/连接模型隔离/active 回退；默认与自定义旧设置迁移；每模型思考强度归一；空 Key 未配置判定（含本地模板例外）；内存与 IndexedDB 持久化；请求头优先级；`/models` 解析排序与测试连接、404 chat 回退、原生桥 HTTP 错误映射、401 不掩盖、网络/非 JSON 错误。
+  - `model-catalog.test.ts`：11 个快捷模板（含 OpenCode Console/Go 地址）与默认 DeepSeek；目录规范化/连接模型隔离/active 回退；默认与自定义旧设置迁移；每模型思考强度归一；空 Key 未配置判定（含本地模板例外）；内存与 IndexedDB 持久化；请求头优先级；`/models` 解析排序与测试连接、404 chat 回退、原生桥 HTTP 错误映射、401 不掩盖、网络/非 JSON 错误。
   - `reasoning-preferences.test.ts`：通用思考强度超集与标签；DeepSeek/通用网关档位映射、default 不发字段；真实 `streamText` 请求体；偏好归一化/范围与整数校验；内存与 IndexedDB 持久化；`maxSteps`/`maxRetries`/`autoCompact`+阈值实际作用于 agent；`retryAttempts` 透传。
   - `usage.test.ts`：多步 usage 聚合（缓存/推理 token、耗时、TPS、上下文）；流式真实 usage 写入 metadata 并请求 `include_usage`；会话汇总、字符估算兜底、压缩提示/失败消息排除、格式化。
+  - `session-affinity.test.ts`：域名识别仅命中已知平台；稳定键/超长哈希/一次性键；四类平台的请求头/请求体映射；自定义头大小写不敏感覆盖；reasoning 映射共存；同会话多轮与压缩摘要复用会话键；OpenRouter/xAI 不同平台的字段不混用；`testModelConnection` 的 `/models`→chat 回退共用一次性键；普通网关不附加。
 - 手动/自动化真机：
-  - Electron 开发窗（CDP 9333）真实窗口操作 + 本地 mock 网关：绑定作品、写章、作品面板、`/compact`、503 自动重试状态、手动重试；模型设置迁移旧配置、测试连接（70ms/3 模型）、拉取/添加模型、9 个快捷模板、新建第二连接、切回旧连接与刷新持久化；本轮两 Tab、思考强度（保存刷新、实际请求 `reasoning_effort=high`）、参数校验/保存/刷新保持、未配置提醒与草稿保留、用量条 `1 轮 2 步 · 1.8k tok · 命中率 56.3% · 上下文 1%` 均验证。
+  - Electron 开发窗（CDP 9333）真实窗口操作 + 本地 mock 网关：绑定作品、写章、作品面板、`/compact`、503 自动重试状态、手动重试；模型设置迁移旧配置、测试连接（70ms/3 模型）、拉取/添加模型、11 个快捷模板、新建第二连接、切回旧连接与刷新持久化；本轮两 Tab、思考强度（保存刷新、实际请求 `reasoning_effort=high`）、参数校验/保存/刷新保持、未配置提醒与草稿保留、用量条 `1 轮 2 步 · 1.8k tok · 命中率 56.3% · 上下文 1%` 均验证。
   - Android 真机（Lenovo L71091，Android 12，targetSdk 35，360×800 CSS）：通过 `adb` 安装 debug APK、`adb forward` 到 WebView CDP、`adb reverse` 到 PC mock；验证了作品/写章/作品面板、`/compact`、AbortSignal 垫片、503 首包前自动重试与手动重试；edge-to-edge 下 `host.getInsets` 返回 top=36/bottom=40，`--safe-*` 生效、状态栏/导航栏图标深色可见、侧栏/设置弹层均在安全区内；真实 LatinIME 键盘弹起时 host 报告 keyboard=303 CSS px、窗口 innerHeight 仍为 800、composer、紧凑用量条与设置弹层都位于键盘上方；模型设置测试连接经原生桥成功（42ms/3 模型），保存 `mock-writer` 后刷新/冷启动保持；本轮设置两 Tab、参数单列、模型思考强度保存并实际请求 `effort=high`、用量条 `8 轮 8 步 · 2k tok · 上下文 1%`、未配置提醒（166×27px）快捷跳设置与草稿保留、空草稿 composer 恢复 56px 单行均验证；早先 360×724 视口下欢迎页 2×2 与输入区常驻也通过。
 - **限制**：全部模型证据来自本地 mock OpenAI 兼容服务；没有用真实 DeepSeek/OpenAI 等厂商端点验证（无可用凭据），因此真实网关兼容性、真实上下文窗口/缓存命中与输出质量仍未验证。Electron 二进制在本机网络下载失败，当前开发环境使用手动复制的 Electron 45 二进制，不在 git 中。
+- 会话亲和是真实出站请求协议测试（注入 fetch 的 AI SDK `streamText`/`generateText` 捕获 headers/body），不是真实平台账号的缓存命中实测；OpenCode/OpenRouter/xAI/OpenAI 的线上账户需要作者填 Key 后观察底部命中率是否上升。真实网关若拒绝 `prompt_cache_key`（仅官方 OpenAI 域名发送）或需要额外供应商头，可用自定义请求头覆盖。
 
 ## 已知未做/后续
 

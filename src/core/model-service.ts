@@ -1,4 +1,9 @@
 import { endpointUrl, normalizeBaseUrl, parseCustomHeaders } from './model-http.js';
+import {
+  createOneShotAffinityKey,
+  mergeSessionAffinityHeaders,
+  sessionAffinityKey,
+} from './session-affinity.js';
 
 export interface EndpointConfig {
   baseUrl: string;
@@ -26,6 +31,8 @@ export interface ModelServiceOptions {
   /** 单次请求超时；测试连接回退到 chat 时允许调用方传更大值。 */
   timeoutMs?: number;
   now?: () => number;
+  /** 会话亲和键；测试连接/模型列表不传时生成一次性键（仅发往需要的平台）。 */
+  affinityKey?: string;
 }
 
 export class ModelCatalogHttpError extends Error {
@@ -97,10 +104,14 @@ function assertEndpoint(config: EndpointConfig): string {
   return baseUrl;
 }
 
-/** 生成请求头：自定义头优先；没有显式 Authorization 时才加 Bearer API Key。 */
-export function buildModelRequestHeaders(config: EndpointConfig, accept = 'application/json'): Record<string, string> {
+/** 生成请求头：自定义头优先（含大小写不敏感覆盖亲和头）；没有显式 Authorization 时才加 Bearer API Key。 */
+export function buildModelRequestHeaders(
+  config: EndpointConfig,
+  accept = 'application/json',
+  affinityKey: string = createOneShotAffinityKey(),
+): Record<string, string> {
   const custom = parseCustomHeaders(config.headersJson);
-  const headers: Record<string, string> = {};
+  const headers = mergeSessionAffinityHeaders(config.baseUrl, custom, sessionAffinityKey(affinityKey));
   let hasAuthorization = false;
   let hasAccept = false;
   for (const [name, value] of Object.entries(custom)) {
@@ -207,7 +218,7 @@ export function parseModelListResponse(bodyText: string): string[] {
 /** 拉取模型列表（GET {baseUrl}/models）。失败抛错，错误信息可直接显示给作者。 */
 export async function fetchModelList(config: EndpointConfig, options: ModelServiceOptions = {}): Promise<ModelListResult> {
   const baseUrl = assertEndpoint(config);
-  const headers = buildModelRequestHeaders(config);
+  const headers = buildModelRequestHeaders(config, 'application/json', options.affinityKey ?? createOneShotAffinityKey());
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const response = await requestText(
     endpointUrl(baseUrl, 'models'),
@@ -237,7 +248,7 @@ async function testChatCompletion(
   options: ModelServiceOptions,
 ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
   const baseUrl = assertEndpoint(config);
-  const headers = buildModelRequestHeaders(config, 'application/json');
+  const headers = buildModelRequestHeaders(config, 'application/json', options.affinityKey ?? createOneShotAffinityKey());
   const response = await requestText(
     endpointUrl(baseUrl, 'chat/completions'),
     {
@@ -279,9 +290,11 @@ export async function testModelConnection(
   config: EndpointConfig,
   options: ModelServiceOptions & { modelId?: string | null } = {},
 ): Promise<ConnectionTestResult> {
+  const affinityKey = options.affinityKey ?? createOneShotAffinityKey();
+  const requestOptions: ModelServiceOptions = { ...options, affinityKey };
   let modelListResult: ModelListResult | null = null;
   try {
-    modelListResult = await fetchModelList(config, options);
+    modelListResult = await fetchModelList(config, requestOptions);
   } catch (error) {
     if (isSignalAborted(options.signal) || isAbortError(error)) throw error;
     const canFallback =
@@ -305,7 +318,7 @@ export async function testModelConnection(
       };
     }
     try {
-      const chat = await testChatCompletion(config, modelId, options);
+      const chat = await testChatCompletion(config, modelId, requestOptions);
       return {
         ok: chat.ok,
         latencyMs: chat.latencyMs,

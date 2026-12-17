@@ -25,13 +25,19 @@ import { createIdbRepository, openHarnessDatabase, deleteHarnessDatabase } from 
 
 describe('provider presets and catalog', () => {
   it('ships multiple quick provider templates with DeepSeek as default and no embedded secrets', () => {
-    expect(PROVIDER_PRESETS.length).toBeGreaterThanOrEqual(6);
+    expect(PROVIDER_PRESETS).toHaveLength(11);
     expect(PROVIDER_PRESETS[0]?.id).toBe(DEFAULT_PROVIDER_PRESET_ID);
     expect(PROVIDER_PRESETS.map((preset) => preset.id)).toEqual(
-      expect.arrayContaining(['deepseek', 'openai', 'openrouter', 'siliconflow', 'ollama', 'custom']),
+      expect.arrayContaining(['deepseek', 'openai', 'openrouter', 'opencode', 'opencode-go', 'siliconflow', 'ollama', 'custom']),
     );
     expect(PROVIDER_PRESETS.find((preset) => preset.id === 'deepseek')?.baseUrl).toBe('https://api.deepseek.com/v1');
     expect(PROVIDER_PRESETS.find((preset) => preset.id === 'ollama')?.apiKeyOptional).toBe(true);
+    expect(PROVIDER_PRESETS.find((preset) => preset.id === 'opencode')?.baseUrl).toBe(
+      'https://opencode.ai/inference/openai/v1',
+    );
+    expect(PROVIDER_PRESETS.find((preset) => preset.id === 'opencode-go')?.baseUrl).toBe(
+      'https://opencode.ai/inference/go/openai/v1',
+    );
     expect(JSON.stringify(PROVIDER_PRESETS)).not.toMatch(/sk-[A-Za-z0-9]{10,}/);
   });
 

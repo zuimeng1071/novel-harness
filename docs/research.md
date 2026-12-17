@@ -91,10 +91,11 @@ DSH 的插件生态已有小说工作台类插件（如把书库、人物、大�
 本项目的落地（限定为 OpenAI 兼容协议）：
 
 - `ModelConnection`（名称、厂商模板、Base URL、API Key、自定义请求头）下挂多个 `ModelProfile`；`ModelCatalog.activeConnectionId / activeModelId` 标记当前聊天使用的模型；可同时保存多条连接并切换。
-- 快捷模板：DeepSeek 官方、OpenAI 官方、OpenRouter、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关；模板只预填地址与示例模型，不含密钥。
+- 快捷模板（11 个）：DeepSeek 官方、OpenAI 官方、OpenRouter、OpenCode Console、OpenCode Go、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关；模板只预填地址与示例模型，不含密钥。OpenCode 两个模板分别对应 `/inference/openai/v1` 与 `/inference/go/openai/v1`。
 - 新连接可「测试连接」：`/models` 无生成成本；404/405/501 且已有模型名时才用极短 chat 请求回退验证；401/403/429/网络错误直接显示原因。
 - 「获取模型列表」读取 `/models`，结果可搜索，点击添加并切换；也支持手动增删模型、显示/隐藏 Key、删除连接。
 - 设置入口参考 DSH 用齿轮 SVG；设置弹层分「模型与连接 / 参数」两个 Tab。参数 Tab 放真实生效的自动压缩开关/阈值、上下文窗口、单轮最大步骤、自动重试次数；未配置模型或 Key 时只在输入区上方给一条可点击的「还没有配置模型 · 去配置」快捷提醒，不写长说明。
 - 思考强度参考 DSH 的通用档位（默认跟随模型 / off / minimal / low / medium / high / xhigh / max），挂在每个模型条目上；本项目没有远端模型能力目录，因此展示统一超集，请求前按网关协议折叠映射（DeepSeek 官方用 `thinking.type` + `reasoning_effort`，其他 OpenAI 兼容用 `reasoning_effort`；`default` 完全不发）。
 - 底部用量条参考 DSH：从 AI SDK steps usage 聚合当前会话的轮、步、TPS、总 token、缓存命中率与上下文占用；桌面显示全量，手机收成轮/步/用量/上下文；缓存字段兼容 OpenAI `prompt_tokens_details.cached_tokens`、DeepSeek `prompt_cache_hit_tokens` 等。当前仅会话级展示，跨会话统计图表尚未做。
+- 会话亲和参考各平台 prompt-cache 文档（OpenCode Console/Go `x-opencode-session`；OpenRouter `x-session-id`；xAI Chat Completions `x-grok-conv-id`；OpenAI Chat Completions body `prompt_cache_key`）。同一会话的工具步骤、后续轮次、压缩摘要共用会话键；超长 id 哈希到 64 字符内；自定义头覆盖自动值；DeepSeek/Gemini/自建中转不附加字段。OpenCode Go 要求每个请求携带该头，测试连接/模型列表用一次性键。
 - 旧版扁平设置自动迁移；当前 UI 仍只有一个“当前使用”槽位，尚未做按用途（写作/摘要/压缩）分别指定模型的 DSH 式条目分工；该能力列在 README 的后续项。

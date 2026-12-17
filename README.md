@@ -14,6 +14,10 @@
 
 ![桌面模型与连接](docs/screenshots/desktop-settings-connection.png)
 
+新建连接时的快捷模板现有 11 个，新增 OpenCode Console / OpenCode Go；它们会自动带上会话亲和头。
+
+![手机快捷厂商模板](docs/screenshots/android-presets.png)
+
 每个模型可单独设置通用思考强度（跟随模型默认 / 关闭 / 极低 / 低 / 中 / 高 / 极高 / 最高），请求前按网关协议映射。
 
 ![桌面思考强度](docs/screenshots/desktop-settings-tuning.png)
@@ -57,13 +61,19 @@
 - **模型配置**：
   - **设置弹层**：左下角齿轮 SVG 打开「设置」，分「模型与连接」「参数」两个 Tab；桌面两栏、手机单列滚动；底部固定「取消 / 保存并使用」；
   - **连接与模型分层**：一条连接保存名称、厂商模板、Base URL、API Key、自定义请求头；模型作为独立条目挂在连接下；可建多条连接，在模型列表里点一个模型即切换为当前使用，聊天使用当前连接+模型；
-  - **快捷厂商模板**：DeepSeek 官方、OpenAI 官方、OpenRouter、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关；只预填地址和示例模型名，不含密钥；DeepSeek 默认带 `deepseek-flash` / `deepseek-v4-pro` 可选项；
+  - **快捷厂商模板（11 个）**：DeepSeek 官方、OpenAI 官方、OpenRouter、OpenCode Console、OpenCode Go、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关；只预填地址和示例模型名，不含密钥；DeepSeek 默认带 `deepseek-flash` / `deepseek-v4-pro` 可选项；OpenCode 两个模板分别使用 `/inference/openai/v1`（按量）与 `/inference/go/openai/v1`（Go）；
   - **测试连接**：`GET /models` 不消耗生成额度，显示延迟与模型数；只有明确不支持 `/models`（404/405/501）且已有模型名时，才发一条极短的非流式 chat 请求验证模型可用；401/403/429/网络错误直接给出明确失败原因，不掩盖问题；
   - **获取模型列表**：拉取 `/models`，搜索/添加/切换模型；也支持手动添加、移除、显示/隐藏 API Key；
   - **通用思考强度**：每个模型单独保存一份统一枚举（`default` 跟随模型默认、`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）；`default` 时不向请求体添加任何思考/强度字段；参考 DSH 的分层，按网关映射而不是硬塞厂商字段：
     - DeepSeek 官方（`api.deepseek.com`）：`off → thinking.type=disabled`；其余折到 `thinking.type=enabled` + `reasoning_effort=low|high|max`（minimal/low→low，medium/high/xhigh→high，max→max）；
     - 其他 OpenAI 兼容网关：`off → reasoning_effort="none"`，其余档位按所选名称发送（不保证每个模型都支持全部档位，以网关报错为准）；
   - **参数 Tab**：自动压缩开关与阈值、上下文窗口（用于底部占用百分比，默认 128000 tokens）、单轮最大步骤（1–24，默认 8）、自动重试次数（0–4，默认 2）；带数值范围/整数校验，保存前不合法会切回参数 Tab 并提示；
+  - **会话亲和（缓存路由）**：同一个会话 id 自动带到所有模型请求，保持上游 prompt cache 复用；只对明确支持的平台生效：
+    - OpenCode Console / Go（`opencode.ai`）：`x-opencode-session`；
+    - OpenRouter：`x-session-id`（等价于 body `session_id`，本项目用头）；
+    - xAI Chat Completions（`api.x.ai`）：`x-grok-conv-id`；
+    - OpenAI 官方（`api.openai.com`）：请求体 `prompt_cache_key`（≤64 字符）；
+    - 同一轮的工具步骤、后续轮次、自动/手动压缩摘要共用当前 `session.id`；测试连接/获取模型列表用一次性 `oneshot-...`（OpenCode Go 要求每个请求都带）；超长会话 id 归一为确定性的 `pck_...` 短哈希；用户自定义同名请求头（大小写不敏感）优先；其他网关不发送任何额外字段（DeepSeek / Gemini 等为自动缓存，显式 Anthropic `cache_control` 不在当前 OpenAI 兼容路径内）。
   - **未配置提醒**：未选模型或需要 Key 的模板 Key 为空时，输入区上方只显示「还没有配置模型 · 去配置」；点提醒或在输入框发送都会打开设置并保留草稿；本地/自定义模板允许空 Key；
   - 旧版扁平设置自动迁移为一条连接 + 一个模型；设置只显示真实生效的参数。
 - **底部用量条（参考 DSH）**：
@@ -123,11 +133,11 @@ pnpm android:build
 
 ```bash
 pnpm typecheck
-pnpm test       # 59 个用例（以实际输出为准）
+pnpm test       # 69 个用例（以实际输出为准）
 pnpm build
 ```
 
-测试覆盖：路径安全/字数/故事上下文/历史裁剪；内存与 IndexedDB 仓储（会话、作品、文档解耦、删除语义、模型目录与偏好持久化、设置归一化）；模型目录（快捷模板、连接/模型分层与回退、旧设置迁移、空 Key 的未配置判定、思考强度归一）；模型服务（自定义头与 Authorization 优先级、`/models` 解析与排序、测试连接、404 回退 chat、401 不掩盖、原生桥 HTTP 错误映射）；agent 流式回复、工具写章、401、历史回放、取消；自动重试（5xx/429、4xx 不重试、网络错误、取消等待、重试次数偏好）；原生流桥首块前 reject/重试/首块后错误/取消；作品新建与切换；稳定上下文布局、自动/手动压缩（阈值与开关偏好）；通用思考强度枚举/协议映射/实际请求体；用量遥测（多步聚合、缓存/推理 token、TPS、上下文、字符估算兜底、格式化）。
+测试覆盖：路径安全/字数/故事上下文/历史裁剪；内存与 IndexedDB 仓储（会话、作品、文档解耦、删除语义、模型目录与偏好持久化、设置归一化）；模型目录（11 个快捷模板、连接/模型分层与回退、旧设置迁移、空 Key 的未配置判定、思考强度归一）；模型服务（自定义头与 Authorization 优先级、`/models` 解析与排序、测试连接、404 回退 chat、401 不掩盖、原生桥 HTTP 错误映射）；agent 流式回复、工具写章、401、历史回放、取消；自动重试（5xx/429、4xx 不重试、网络错误、取消等待、重试次数偏好）；原生流桥首块前 reject/重试/首块后错误/取消；作品新建与切换；稳定上下文布局、自动/手动压缩（阈值与开关偏好）；通用思考强度枚举/协议映射/实际请求体；用量遥测（多步聚合、缓存/推理 token、TPS、上下文、字符估算兜底、格式化）；会话亲和（平台域名识别、超长 id 哈希、请求头大小写覆盖、OpenCode Console/Go、OpenRouter、xAI、OpenAI 实际请求头/请求体、agent 多轮与压缩共用会话键、模型测试的一次性键与回退复用）。
 
 ## 验证状态（如实）
 
@@ -135,6 +145,7 @@ pnpm build
 
 - **Electron 桌面真窗口**（CDP 驱动）：新建并绑定《长夜行》→ 发送写章请求 → `write_chapter` 工具步骤/思考/最终回复 → 「已保存到作品」→ 作品面板显示并编辑文档；`/compact` 显示压缩提示；注入 503 触发首包前自动重试并显示重试状态与重试次数 metadata；错误卡片「重试这一步」成功且用户气泡不重复；模型设置迁移旧配置、测试连接（70 ms / 3 个模型）、拉取并添加模型、9 个快捷厂商模板、新建第二个连接并保存、切回旧连接后刷新仍保持；输入框与设置弹层均无误。
 - **本轮设置/参数/用量（桌面 Electron + 本地 mock）**：「模型与连接 / 参数」两 Tab 生效；单模型思考强度选「高」保存后刷新保持，下一轮真实请求体带 `reasoning_effort=high`（mock 日志可核）；参数校验（单轮步骤 1.5 → 提示必须整数且不关闭弹层）、保存并刷新后自动压缩/阈值/窗口/步骤/重试值保持；未配置 DeepSeek（无 Key）时显示简短提醒，点发送打开设置并保留草稿，点提醒/配置自定义模型后提醒消失；用量条显示 `1 轮 2 步 · 速度 … tok/s · 用量 1.8k tok · 命中率 56.3% · 上下文 1%`（与 mock 回传 usage 一致；mock 的 TPS 为本地瞬时速度，只验证计算链路）。
+- **会话亲和（本轮自动化验证）**：通过真实 AI SDK `streamText` + 注入 fetch 验证四类平台的出站请求：OpenCode Console/Go 带 `x-opencode-session`（同一会话多轮保持一致）、OpenRouter 带 `x-session-id`、xAI 带 `x-grok-conv-id`、OpenAI 官方 body 带 `prompt_cache_key`；普通网关与 DeepSeek 不附加；自定义 `X-OpenCode-Session` 大小写不敏感覆盖自动值且思考强度映射仍生效；agent 两轮与压缩摘要请求复用 `session.id`，testModelConnection 的 `/models`→chat 回退共用同一一次性亲和键。**未用真实 OpenCode/OpenRouter/xAI/OpenAI 账号端点做线上 smoke**，实际缓存命中仍需真实账号观测。
 - **Android 真机 Lenovo L71091（Android 12，targetSdk 35）**：同 mock 经 `adb reverse` 验证—新建并绑定《雨夜行》→ 写第一章 → 产物直达条/作品面板；`/compact` 提交给 mock 并显示压缩提示；注入 503 后原生桥首包前报错、自动重试成功并显示「自动重试 1 次」；手动重试成功且不重复用户消息。模型设置中「测试连接」经原生桥成功（42 ms / 3 个模型），添加 `mock-writer` 并保存后刷新/冷启动保持；新 edge-to-edge 布局下状态栏/导航栏图标清晰、内容避让，侧栏/设置弹层均在安全区内；切到真实 LatinIME 键盘（insets=303 CSS px）时输入区上移到键盘上方，设置弹层（高 441 CSS px）仍完整显示在键盘上方；360×800 欢迎页 2×2 且输入区常驻。
 - **本轮 Android 真机验证**：安装最终 APK 后，设置齿轮 SVG、两个 Tab、单列参数卡、模型思考强度「高」保存并生效（mock 日志 `effort=high`）；手机上发消息后用量条显示 `8 轮 8 步 · 用量 2k tok · 上下文 1%`，输入框清空后高度回到单行；真实 LatinIME 键盘弹起时（keyboard=303/263 CSS px）输入区、紧凑用量条均在键盘上方（用量条底 489 / 键盘顶 497）且设置弹层缩到 481px、底部按钮仍可见；未配置 DeepSeek 时出现 `还没有配置模型 | 去配置`（166×27px），点提醒进入设置并切回已配置模型后提醒消失；安全区 top=36 / bottom=40 保持。
 - **未验证**：真实 DeepSeek/OpenAI/Claude/Gemini 端点与真实 Key（本会话没有可用凭据）；真实模型下的工具调用稳定性、真实上下文缓存命中与计费。若你有可用网关，可在设置里填入后按同样的写章流程做首次真实 smoke。
@@ -145,6 +156,7 @@ pnpm build
 - 作品重命名/删除 UI（仓储已有）、作品导入/合并、zip 导出（当前仅 MD/JSON 单文档/作品导出）；
 - 多设备同步、云同步、登录；提示词/插件市场；向量检索；
 - 模型用途分工（例如写作/摘要分别指定不同模型，目前只区分连接与当前模型）；思考强度按具体模型能力裁剪选项（当前统一枚举 + 网关映射，超出模型支持范围时由网关报错）；远端模型列表缓存；各厂商原生协议（Anthropic/Responses 等，目前统一 OpenAI 兼容 `/models` + `/chat/completions`）；
+- 会话亲和目前覆盖 OpenCode Console/Go、OpenRouter、xAI Chat Completions、OpenAI 官方；未知/自建网关不自动注入（可手动填自定义请求头）；Anthropic 等原生协议的显式 `cache_control` 缓存尚未接入；
 - 质量闸、章节契约、自动审校/重写、候选审批队列、后台自动摘要任务——按产品边界明确不做；
 - 自动压缩阈值为字符粗估（可在参数 Tab 配置 16k–400k），不是精确 tokenizer 计数；底部上下文占用优先用模型上报，无 usage 的历史消息用「0.6 token/字符」粗估并标 `≈`。
 

@@ -77,7 +77,7 @@
 ## 模型配置（连接 + 模型）
 
 - **连接与模型分层**：`ModelCatalog` 保存多条 `ModelConnection`（名称、厂商模板、Base URL、API Key、可选自定义请求头 JSON）和当前 `activeConnectionId / activeModelId`；每个连接下有多条 `ModelProfile（modelId）`。聊天、压缩、测试都只使用当前选中的那一对；切换连接编辑不会误切当前模型，只有点模型/添加模型才把那一对设为当前。
-- **快捷厂商模板**：DeepSeek 官方（默认，带 `deepseek-flash` / `deepseek-v4-pro` 示例项）、OpenAI 官方、OpenRouter、硅基流动、阿里云百炼（兼容模式）、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关。模板只预填根地址与示例模型，不含 Key；本地模板 Key 可留空。
+- **快捷厂商模板（11 个）**：DeepSeek 官方（默认，带 `deepseek-flash` / `deepseek-v4-pro` 示例项）、OpenAI 官方、OpenRouter、OpenCode Console（`https://opencode.ai/inference/openai/v1`）、OpenCode Go（`https://opencode.ai/inference/go/openai/v1`）、硅基流动、阿里云百炼（兼容模式）、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关。模板只预填根地址与示例模型，不含 Key；本地模板 Key 可留空。
 - **设置弹层（齿轮 SVG 入口）**：标题「设置」，分「模型与连接」「参数」两个 Tab（带 SVG 图标、选中下划线）；左下角模型入口与聊天底部的未配置提醒都可打开。桌面两栏、手机单列滚动；底部固定取消/保存并使用并避让系统栏/键盘。
 - **模型与连接 Tab**：连接列表 + 新建连接（快捷模板选择）；编辑连接名、Base URL、API Key（可显示/隐藏）、折叠的自定义请求头；模型列表（当前高亮、点击设为当前、可移除、可手动添加）；下方按当前模型选择「思考强度」；底部删除连接。弹层打开时编辑草稿，取消不污染当前状态。
 - **测试连接**：优先 `GET {baseUrl}/models`，不消耗生成额度；成功显示延迟与发现模型数且可直接把模型放进选择列表。只有网关明确不支持 `/models`（404/405/501）且已有模型名时，才发一条极短的非流式 `POST /chat/completions` 验证模型可用；401/403/429/网络异常直接报明确原因，不回退、不掩盖。
@@ -93,6 +93,12 @@
   - 单轮最大步骤（1–24，默认 8）；自动重试次数（0–4，默认 2；与首包前最多尝试次数 = 次数 + 1；摘要请求继承同一重试预算）；
   - 数值须为范围内的整数；校验失败切回参数 Tab 并在底部显示原因，不关闭弹层。偏好保存在 `settings` store 的 `preferences` key。
 - **未配置提醒（简化提示）**：当没有可用的当前模型（`resolveActiveModel` 为空），或所选厂商模板需要 API Key 而 Key 为空（`isActiveModelConfigured=false`；Ollama/LM Studio/自定义允许为空）时，输入区上方只显示紧凑的「还没有配置模型 · 去配置」；点击提醒或在输入框发送/`/compact` 都会直接打开设置，发送时不清空草稿、不产生长错误文案。侧栏状态点同时变为灰色。保存好模型后提醒自动消失。
+- **会话亲和与缓存路由**：同一会话的稳定 key 自动随模型请求发送，避免网关在多后端之间漂移导致 prompt cache 失效：
+  - OpenCode Console / Go（host 为 `opencode.ai` 或子域，含两个快捷模板）：HTTP 头 `x-opencode-session`；Go 计划要求每个请求携带；测试连接/模型列表用一次性键；
+  - OpenRouter：HTTP 头 `x-session-id`（与请求体 `session_id` 等价；项目不改 body）；
+  - xAI 官方 Chat Completions（`api.x.ai`）：HTTP 头 `x-grok-conv-id`；其 `prompt_cache_key` 仅用于 Responses API，本项目不发送；
+  - OpenAI 官方（`api.openai.com`）：请求体 `prompt_cache_key`（归一 ≤64 字符）；
+  - 同一轮工具步骤、后续对话轮次、自动/手动压缩摘要共用会话 `session.id`；超长 id 变成确定性 `pck_...` 短哈希（≤64）；用户自定义请求头中显式写出同名头（大小写不敏感）时以用户值为准；其他网关（如 DeepSeek/Gemini/自建）不附加任何亲和字段；已识别平台外的类似功能不猜测、不注入。
 - 自定义请求头只在请求时注入，不写日志、不进导出；自定义 `Authorization` 头优先于 API Key。API Key 明文保存在本机 IndexedDB 中，不加密；不应在共享设备上使用，也不随作品导出。
 
 ## 界面
@@ -130,8 +136,9 @@
 
 ## 验收与当前证据
 
-- `pnpm typecheck`、`pnpm test`、`pnpm build` 通过；59 个 Vitest 用例覆盖路径安全/字数/历史裁剪、内存与 IndexedDB 仓储（含模型目录与偏好）、作品绑定切换、自动/手动上下文压缩、前缀缓存消息布局、自动重试与手动重试、原生流桥在首块前 reject 的契约，以及模型连接/模型目录、预设、迁移、测试连接与 `/models` 回退、通用思考强度协议映射、偏好校验/生效、用量遥测与估算兜底。
-- 桌面 Electron 真机窗口已用本地 mock OpenAI 兼容网关验证：新建并绑定《长夜行》→ 写第一章 → 过程块/思考/工具结果 → 作品面板查看 → `/compact`；注入 503 后可见自动重试状态，失败卡片可手动重试且不重复用户消息。模型设置验证了旧配置迁移、测试连接（70 ms / 3 个模型）、拉取并添加模型、9 个快捷模板、新建第二个连接并保存、切回旧连接与刷新持久化。
+- `pnpm typecheck`、`pnpm test`、`pnpm build` 通过；69 个 Vitest 用例覆盖路径安全/字数/历史裁剪、内存与 IndexedDB 仓储（含模型目录与偏好）、作品绑定切换、自动/手动上下文压缩、前缀缓存消息布局、自动重试与手动重试、原生流桥在首块前 reject 的契约，以及模型连接/模型目录、11 个预设、迁移、测试连接与 `/models` 回退、通用思考强度协议映射、偏好校验/生效、用量遥测与估算兜底、四类平台会话亲和与自定义头覆盖。
+- 桌面 Electron 真机窗口已用本地 mock OpenAI 兼容网关验证：新建并绑定《长夜行》→ 写第一章 → 过程块/思考/工具结果 → 作品面板查看 → `/compact`；注入 503 后可见自动重试状态，失败卡片可手动重试且不重复用户消息。模型设置验证了旧配置迁移、测试连接（70 ms / 3 个模型）、拉取并添加模型、快捷模板（现为 11 个，新增 OpenCode Console / Go）、新建第二个连接并保存、切回旧连接与刷新持久化。
 - Android 真机（Lenovo L71091 / Android 12，targetSdk 35）已用同一 mock 验证：新建并绑定《雨夜行》→ 写第一章 → 作品面板；`/compact` 成功；注入 503 后原生桥自动重试成功并显示「自动重试 1 次」，手动重试不重复用户消息；模型设置测试连接经原生桥成功（42 ms / 3 个模型）、添加 `mock-writer` 保存后刷新/冷启动保持。edge-to-edge 下状态栏/导航栏图标可见、`top=36 / bottom=40`，侧栏、设置弹层均在安全区内；切到真实 LatinIME 键盘 `keyboard=303` 后输入区上移到键盘上方，设置弹层收缩到 441px 仍完整显示。早先 360×724 的欢迎页 2×2 + 输入区常驻也通过。
 - 本轮新增验证（同一 mock 回传 usage）：桌面设置两个 Tab 与校验、单模型思考强度「高」保存刷新保持且请求体带 `reasoning_effort=high`、自动压缩/阈值/窗口/步骤/重试偏好保存刷新保持；未配置提醒点击发送保留草稿、点击去配置进入设置、配置后提醒消失；桌面底部用量条显示 `1 轮 2 步 · 用量 1.8k tok · 命中率 56.3% · 上下文 1%`，手机收成 `8 轮 8 步 · 用量 2k tok · 上下文 1%`，真实键盘下（keyboard=303；数字键盘 263）设置弹层缩到 481px、底部按钮与焦点输入仍完整可见；Android 上未配置 DeepSeek 提醒显示（166×27px）并成功快捷跳回设置。
+- 会话亲和（本轮自动化验证，真实 AI SDK + 注入 fetch）：OpenCode Console 与 Go 均带 `x-opencode-session` 且同会话多轮值一致；OpenRouter 带 `x-session-id`、xAI 带 `x-grok-conv-id`、OpenAI 官方 body 带 `prompt_cache_key`；普通网关/DeepSeek 不附加；用户自定义同名头大小写不敏感覆盖；agent 多轮与压缩摘要共用一个会话键；testModelConnection 的 `/models`→chat 回退复用一次性键。未用真实 OpenCode/OpenRouter/xAI/OpenAI 账号做线上缓存命中实测。
 - **未做真实模型厂商验证**：所有运行证据来自本地 mock；没有可用的真实网关凭据用于本轮烟测。详见 README 的「验证状态」。

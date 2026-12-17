@@ -305,7 +305,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
         input.onStatus?.(`请求未成功，${wait}后自动重试（第 ${event.attempt}/${retryTotal} 次）…`);
       },
     });
-    const model = createHarnessModel(settings, fetchWithRetry);
+    const model = createHarnessModel(settings, fetchWithRetry, { sessionId: session.id });
     const turnContext = buildTurnContext({ works, work, documents: docs });
     const modelMessages = await makeModelMessages(previousUi, tools, turnText, turnContext);
     const result = streamText({

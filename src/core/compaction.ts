@@ -129,6 +129,8 @@ export interface CompactionInput {
   prompt?: string;
   /** 摘要请求自身的自动重试总尝试次数（含首次）。 */
   maxAttempts?: number;
+  /** 所属会话 id；摘要请求沿用同一会话亲和键以复用缓存。 */
+  sessionId?: string;
   settings: ModelSettings;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
@@ -140,7 +142,9 @@ async function summarizeWithModel(input: CompactionInput): Promise<string> {
     maxAttempts: Math.max(1, Math.trunc(input.maxAttempts ?? 3)),
     baseDelayMs: 700,
   });
-  const model = createHarnessModel(input.settings, fetchWithRetry);
+  const model = createHarnessModel(input.settings, fetchWithRetry, {
+    ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+  });
   const prompt = input.prompt ?? buildCompactionPrompt(input.previousSummary, []);
   const { text } = await generateText({
     model,
@@ -227,6 +231,7 @@ export async function compactSessionContext(input: CompactSessionInput): Promise
       previousSummary: input.session.contextSummary,
       prompt,
       settings: input.settings,
+      sessionId: input.session.id,
       ...(input.fetchImpl === undefined ? {} : { fetchImpl: input.fetchImpl }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
       ...(input.retryAttempts === undefined ? {} : { maxAttempts: input.retryAttempts }),
