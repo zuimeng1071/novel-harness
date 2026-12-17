@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { ChatMessage, GoalState, PlanReview, TodoItem } from '../core/types.js';
+import type { ChatMessage, GoalState, PlanReview, StyleSkill, TodoItem } from '../core/types.js';
+import type { HarnessRepository } from '../core/repository.js';
 import type { SessionUsageSummary } from '../core/usage.js';
+import { filterSlashItems, type SlashItem } from '../core/slash-commands.js';
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_FILES,
@@ -47,6 +49,7 @@ interface ChatProps {
   onGoalAction?: (action: GoalAction) => void;
   onExitPlan?: () => void;
   onApprovePlan?: () => Promise<boolean>;
+  repo?: HarnessRepository | null;
 }
 
 const COMPOSER_PLACEHOLDER = '/调用指令或直接对话';
@@ -81,12 +84,16 @@ export function Chat({
   onGoalAction,
   onExitPlan,
   onApprovePlan,
+  repo = null,
 }: ChatProps) {
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<AttachmentInput[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [dismissedPlanAt, setDismissedPlanAt] = useState<number | null>(null);
+  const [slashSkills, setSlashSkills] = useState<StyleSkill[]>([]);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -96,7 +103,31 @@ export function Chat({
     setPending([]);
     setAttachError(null);
     setDismissedPlanAt(null);
+    setSlashDismissedFor(null);
+    setSlashIndex(0);
   }, [sessionId]);
+
+  const slashActive = !running && !sending && draft.startsWith('/') && !/\s/.test(draft) && draft !== slashDismissedFor;
+
+  useEffect(() => {
+    if (!slashActive || repo === null) return undefined;
+    let cancelled = false;
+    repo
+      .listStyleSkills()
+      .then((skills) => {
+        if (!cancelled) setSlashSkills(skills.filter((skill) => skill.enabled));
+      })
+      .catch(() => {
+        if (!cancelled) setSlashSkills([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [slashActive, repo]);
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [draft, slashActive]);
 
   useEffect(() => {
     if (focusSignal > 0) {
@@ -133,6 +164,8 @@ export function Chat({
         setDraft('');
         setPending([]);
         setAttachError(null);
+        setSlashDismissedFor(null);
+        setSlashIndex(0);
         requestAnimationFrame(resizeTextarea);
       }
     } catch (caught) {
@@ -143,10 +176,49 @@ export function Chat({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.nativeEvent.isComposing) return;
+    if (slashActive && slashItems.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setSlashIndex((activeSlashIndex + 1) % slashItems.length);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setSlashIndex((activeSlashIndex - 1 + slashItems.length) % slashItems.length);
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        applySlash(slashItems[activeSlashIndex]!);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setSlashDismissedFor(draft);
+        return;
+      }
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       void submit();
     }
+  }
+
+  function applySlash(item: SlashItem): void {
+    setDraft(item.insertText);
+    setSlashDismissedFor(null);
+    setSlashIndex(0);
+    setAttachError(null);
+    requestAnimationFrame(() => {
+      const element = textareaRef.current;
+      if (element === null) return;
+      element.focus();
+      const end = item.insertText.length;
+      element.setSelectionRange(end, end);
+      resizeTextarea();
+    });
   }
 
   async function handleFiles(fileList: FileList | null): Promise<void> {
@@ -187,6 +259,8 @@ export function Chat({
 
   const pendingPlanReview = planMode && planReview !== null && planReview.submittedAt !== dismissedPlanAt;
   const canSend = (draft.trim() !== '' || pending.length > 0) && !sending;
+  const slashItems = slashActive ? filterSlashItems(draft, slashSkills) : [];
+  const activeSlashIndex = slashItems.length === 0 ? 0 : Math.min(slashIndex, slashItems.length - 1);
 
   return (
     <div className="chat">
@@ -296,6 +370,53 @@ export function Chat({
             ))}
           </div>
         )}
+        {slashActive && (
+          <div className="slash-menu" id="composer-slash-menu" role="listbox" aria-label="命令与文风 Skills">
+            <div className="slash-menu__head">
+              <span>命令与文风 Skills</span>
+              <small>↑↓ 选择 · Enter / Tab 填入 · Esc 关闭</small>
+            </div>
+            {slashItems.length === 0 ? (
+              <div className="slash-menu__empty">没有匹配「{draft}」的命令或已启用文风 Skill。</div>
+            ) : (
+              <div className="slash-menu__list">
+                {slashItems.map((item, index) => {
+                  const active = index === activeSlashIndex;
+                  return (
+                    <button
+                      key={item.id}
+                      id={`composer-slash-item-${index}`}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={`slash-item${active ? ' slash-item--active' : ''}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onMouseEnter={() => setSlashIndex(index)}
+                      onClick={() => applySlash(item)}
+                    >
+                      <span className={`slash-item__badge${item.kind === 'skill' ? ' slash-item__badge--skill' : ''}`}>
+                        {item.kind === 'skill' ? '文风' : '命令'}
+                      </span>
+                      <span className="slash-item__body">
+                        <span className="slash-item__title">
+                          {item.kind === 'skill' ? (
+                            <>
+                              <strong>{item.label}</strong>
+                              <code>{item.token}</code>
+                            </>
+                          ) : (
+                            <code>{item.token}</code>
+                          )}
+                        </span>
+                        <span className="slash-item__hint">{item.hint}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
         <div className={`composer${running ? ' composer--running' : ''}`}>
           <input
             ref={fileInputRef}
@@ -323,8 +444,15 @@ export function Chat({
             rows={1}
             placeholder={COMPOSER_PLACEHOLDER}
             aria-label="输入消息"
+            aria-autocomplete="list"
+            aria-haspopup="listbox"
+            aria-controls={slashActive ? 'composer-slash-menu' : undefined}
+            aria-expanded={slashActive}
+            aria-activedescendant={slashActive && slashItems.length > 0 ? `composer-slash-item-${activeSlashIndex}` : undefined}
             onChange={(event) => {
-              setDraft(event.target.value);
+              const value = event.target.value;
+              setDraft(value);
+              if (slashDismissedFor !== null && value !== slashDismissedFor) setSlashDismissedFor(null);
               resizeTextarea();
             }}
             onKeyDown={handleKeyDown}

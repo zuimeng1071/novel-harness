@@ -7,6 +7,8 @@ import {
 } from '../core/style-skills.js';
 import type { StyleSkill } from '../core/types.js';
 import { IconFileText, IconPlus, IconTrash } from './icons.js';
+import { InfoTip } from './InfoTip.js';
+import { renderMarkdown } from './markdown.js';
 
 interface StyleSkillsSettingsProps {
   repo: HarnessRepository | null;
@@ -35,6 +37,7 @@ export function StyleSkillsSettings({ repo }: StyleSkillsSettingsProps) {
   const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [rawSkillIds, setRawSkillIds] = useState<ReadonlySet<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   async function refresh(): Promise<void> {
@@ -163,7 +166,12 @@ export function StyleSkillsSettings({ repo }: StyleSkillsSettingsProps) {
       <div className="style-library__head">
         <div>
           <div className="style-library__eyebrow">STYLE SKILLS</div>
-          <h3>文风 Skills <span className="style-library__count">{skills.length} 个 · {enabledCount} 启用</span></h3>
+          <div className="style-library__title-row">
+            <h3>文风 Skills <span className="style-library__count">{skills.length} 个 · {enabledCount} 启用</span></h3>
+            <InfoTip label="文风 Skills 说明">
+              一种文风一个 Skill。每轮只自动附带启用 Skill 的目录（名称与适用说明）；模型判断合适时再调用 <code>load_style_skill</code> 加载完整指引，不会把全部文风塞进上下文。预设：末日废土、种田经营、修仙问道、古龙风、悬疑冷峻、都市烟火，可启停；也可导入旧文风库 JSON、样段 Markdown/TXT 或完整 Skill JSON。导入与开关即时生效。输入框输入 <code>/</code> 可选择已启用文风 Skill。
+            </InfoTip>
+          </div>
         </div>
         <button
           type="button"
@@ -187,10 +195,6 @@ export function StyleSkillsSettings({ repo }: StyleSkillsSettingsProps) {
         />
       </div>
 
-      <p className="style-library__hint">
-        一种文风一个 Skill。每轮只自动附带启用 Skill 的<strong>目录</strong>（名称与适用说明）；模型判断合适时再调用 <code>load_style_skill</code> 加载完整指引，不会把全部文风塞进上下文。当前预设：末日废土、种田经营、修仙问道、古龙风、悬疑冷峻、都市烟火，可启停；也可导入旧文风库 JSON、样段 Markdown/TXT 或完整 Skill JSON。导入与开关即时生效。
-      </p>
-
       {notice !== null && <p className="style-library__notice" role="status">{notice}</p>}
       {error !== null && <p className="style-library__error" role="alert">{error}</p>}
       {repo === null && <p className="style-library__empty">本地仓储尚未就绪，暂时不能管理文风 Skills。</p>}
@@ -205,6 +209,7 @@ export function StyleSkillsSettings({ repo }: StyleSkillsSettingsProps) {
         <ul className="style-sample-list" aria-label="文风 Skills 列表">
           {skills.map((skill) => {
             const switchLabel = `文风 Skill ${skill.title}（${skill.name}）`;
+            const showRaw = rawSkillIds.has(skill.id);
             return (
               <li key={skill.id} className={`style-skill${skill.enabled ? '' : ' style-skill--off'}`}>
                 <div className="style-skill__row">
@@ -230,7 +235,32 @@ export function StyleSkillsSettings({ repo }: StyleSkillsSettingsProps) {
                     <p className="style-skill__desc">{skill.description}</p>
                     <details className="style-skill__details">
                       <summary>查看 Skill 指引</summary>
-                      <pre className="style-skill__content">{skill.content}</pre>
+                      <div className="style-skill__details-toolbar">
+                        <span className="entity-field-label">指引正文</span>
+                        <button
+                          type="button"
+                          className={`mini-toggle${showRaw ? ' mini-toggle--active' : ''}`}
+                          aria-pressed={showRaw}
+                          onClick={() =>
+                            setRawSkillIds((previous) => {
+                              const next = new Set(previous);
+                              if (next.has(skill.id)) next.delete(skill.id);
+                              else next.add(skill.id);
+                              return next;
+                            })
+                          }
+                        >
+                          {showRaw ? 'MD 预览' : '看原文'}
+                        </button>
+                      </div>
+                      {showRaw ? (
+                        <pre className="style-skill__content">{skill.content}</pre>
+                      ) : (
+                        <div
+                          className="style-skill__content style-skill__content--markdown markdown-body"
+                          dangerouslySetInnerHTML={{ __html: renderMarkdown(skill.content) }}
+                        />
+                      )}
                     </details>
                   </div>
                   {!skill.builtin && (

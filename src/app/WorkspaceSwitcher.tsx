@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Work } from '../core/types.js';
 import { IconBook, IconCheck, IconChevronDown, IconPlus } from './icons.js';
+import { InfoTip } from './InfoTip.js';
 import { BACK_PRIORITY_MENU, useBackLayer } from './back-navigation.js';
 
 interface WorkspaceSwitcherProps {
@@ -98,7 +99,10 @@ export function WorkspaceSwitcher({
         <div className="work-menu" role="dialog" aria-label="作品绑定">
           <div className="work-menu__head">
             <span className="work-menu__eyebrow">WORKSPACE</span>
-            <strong>这场对话作用于哪部作品？</strong>
+            <strong>
+              这场对话作用于哪部作品？
+              <InfoTip label="作品绑定说明">不绑定也能正常聊天；绑定后才能通过工具把章节和设定存进作品。</InfoTip>
+            </strong>
           </div>
 
           <div className="work-menu__list" role="listbox" aria-label="已有作品">
@@ -155,9 +159,6 @@ export function WorkspaceSwitcher({
                 解除绑定
               </button>
             </div>
-          )}
-          {current === null && (
-            <div className="work-menu__hint">不绑定也能正常聊天；绑定后才能通过工具把章节和设定存进作品。</div>
           )}
         </div>
       )}

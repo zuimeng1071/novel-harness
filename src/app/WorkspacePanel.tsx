@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import type { HarnessRepository } from '../core/repository.js';
 import type { EntityKind, Foreshadow, Session, StoredDocument, WorkEntity } from '../core/types.js';
 import { ENTITY_KINDS, ENTITY_KIND_LABELS } from '../core/entities.js';
+import { buildExportFile, EXPORT_FORMATS, type ExportFormat } from '../core/export.js';
 import {
   FORESHADOW_STALE_AFTER_CHAPTERS,
   FORESHADOW_STATUS_LABELS,
@@ -9,8 +10,10 @@ import {
   latestChapterFromDocuments,
 } from '../core/foreshadows.js';
 import { countChars, normalizeDocumentPath, titleFromPath } from '../core/workspace.js';
-import { IconClose, IconPlus, IconTrash } from './icons.js';
+import { IconChevronDown, IconClose, IconPlus, IconTrash } from './icons.js';
 import { BACK_PRIORITY_WORKSPACE, useBackLayer } from './back-navigation.js';
+import { InfoTip } from './InfoTip.js';
+import { renderMarkdown } from './markdown.js';
 
 interface WorkspacePanelProps {
   open: boolean;
@@ -29,16 +32,19 @@ type ForeshadowFilter = 'open' | 'resolved' | 'all';
 
 const ENTITY_KIND_RANK = new Map(ENTITY_KINDS.map((kind, index) => [kind, index]));
 
-function downloadText(filename: string, text: string, mime: string): void {
+function base64Of(bytes: Uint8Array): string {
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function downloadBytes(filename: string, bytes: Uint8Array, mime: string): void {
   const nativeFiles = window.__novelFiles;
   if (nativeFiles !== undefined) {
     try {
-      const bytes = new TextEncoder().encode(text);
-      let binary = '';
-      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-      }
-      const result = nativeFiles.saveFile(filename, mime.split(';')[0] ?? mime, btoa(binary));
+      const result = nativeFiles.saveFile(filename, mime.split(';')[0] ?? mime, base64Of(bytes));
       if (result.startsWith('ok:')) {
         window.alert(`已导出到：${result.slice(3)}`);
       } else {
@@ -50,7 +56,7 @@ function downloadText(filename: string, text: string, mime: string): void {
       return;
     }
   }
-  const blob = new Blob([text], { type: mime });
+  const blob = new Blob([new Uint8Array(bytes).buffer], { type: mime });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -59,10 +65,6 @@ function downloadText(filename: string, text: string, mime: string): void {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function fileStem(title: string): string {
-  return title.replace(/[\\/:*?"<>|]/g, '_').trim() || 'novel-harness';
 }
 
 function clipChars(text: string, maxChars: number): string {
@@ -99,6 +101,9 @@ export function WorkspacePanel({
   const [baseline, setBaseline] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [docPreview, setDocPreview] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [entityMarkdown, setEntityMarkdown] = useState(true);
   const [tab, setTab] = useState<WorkspaceTab>('docs');
   const [entities, setEntities] = useState<WorkEntity[]>([]);
   const [foreshadows, setForeshadows] = useState<Foreshadow[]>([]);
@@ -120,7 +125,31 @@ export function WorkspacePanel({
     setExpandedEntityId(null);
     setExpandedForeshadowId(null);
     setKnowledgeError(null);
+    setDocPreview(false);
+    setExportOpen(false);
   }, [workspaceId]);
+
+  useEffect(() => {
+    if (!open) {
+      setExportOpen(false);
+      return undefined;
+    }
+    if (!exportOpen) return undefined;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (!(event.target instanceof Element) || event.target.closest('.workspace-export') === null) {
+        setExportOpen(false);
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setExportOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [exportOpen, open]);
 
   // 打开面板（或换书）时读取设定卡与伏笔；模型写完后重新打开即可看到。
   useEffect(() => {
@@ -162,6 +191,7 @@ export function WorkspacePanel({
       setDraft(selected.content);
       setBaseline(selected.content);
       setNotice(null);
+      setDocPreview(false);
       return;
     }
     if (draft === baseline) {
@@ -237,6 +267,7 @@ export function WorkspacePanel({
       setSelectedPath(path);
       setDraft('');
       setBaseline('');
+      setDocPreview(false);
       await refresh(path);
     } catch (error) {
       window.alert(error instanceof Error ? error.message : String(error));
@@ -250,20 +281,18 @@ export function WorkspacePanel({
     setSelectedPath(null);
     setDraft('');
     setBaseline('');
+    setDocPreview(false);
     await refresh();
   }
 
-  function exportBundle(kind: 'markdown' | 'json'): void {
-    const stem = fileStem(session.title);
-    if (kind === 'json') {
-      const payload = { title: session.title, exportedAt: new Date().toISOString(), documents };
-      downloadText(`${stem}.json`, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
-      return;
+  function exportFile(format: ExportFormat): void {
+    setExportOpen(false);
+    try {
+      const file = buildExportFile(format, workTitle.trim() !== '' ? workTitle : session.title, documents);
+      downloadBytes(file.fileName, file.bytes, file.mime);
+    } catch (error) {
+      window.alert(`导出失败：${error instanceof Error ? error.message : String(error)}`);
     }
-    const body = documents
-      .map((doc) => `<!-- ${doc.path} -->\n\n${doc.content.trim()}\n`)
-      .join('\n---\n\n');
-    downloadText(`${stem}.md`, `# ${session.title}\n\n${body}`, 'text/markdown;charset=utf-8');
   }
 
   function renderKnowledgeStatus(): ReactNode {
@@ -288,12 +317,35 @@ export function WorkspacePanel({
             </h2>
           </div>
           <div className="workspace__header-actions">
-            <button type="button" className="text-button" onClick={() => exportBundle('markdown')} title="导出全部文档为 Markdown">
-              导出 MD
-            </button>
-            <button type="button" className="text-button" onClick={() => exportBundle('json')} title="导出全部文档为 JSON">
-              导出 JSON
-            </button>
+            <div className="workspace-export">
+              <button
+                type="button"
+                className={`workspace-export__trigger${exportOpen ? ' workspace-export__trigger--open' : ''}`}
+                aria-haspopup="menu"
+                aria-expanded={exportOpen}
+                aria-controls={exportOpen ? 'workspace-export-menu' : undefined}
+                onClick={() => setExportOpen((previous) => !previous)}
+              >
+                导出
+                <IconChevronDown size={13} />
+              </button>
+              {exportOpen && (
+                <div className="workspace-export__menu" id="workspace-export-menu" role="menu" aria-label="导出格式">
+                  {EXPORT_FORMATS.map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="menuitem"
+                      className="workspace-export__item"
+                      onClick={() => exportFile(option.id)}
+                    >
+                      <span>{option.label}</span>
+                      <small>.{option.extension}</small>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <button type="button" className="icon-button icon-button--light" aria-label="关闭作品面板" onClick={onClose}>
               <IconClose size={18} />
             </button>
@@ -393,20 +445,36 @@ export function WorkspacePanel({
                       <div className="doc-editor__path">{selected.path}</div>
                     </div>
                     <div className="doc-editor__status">
+                      <button
+                        type="button"
+                        className={`doc-flag doc-preview-toggle${docPreview ? ' doc-preview-toggle--active' : ''}`}
+                        aria-pressed={docPreview}
+                        onClick={() => setDocPreview((previous) => !previous)}
+                      >
+                        {docPreview ? '返回编辑' : '预览 Markdown'}
+                      </button>
                       {dirty && <span className="doc-flag doc-flag--dirty">未保存</span>}
                       {externallyChanged && <span className="doc-flag">内容已更新</span>}
                       {notice !== null && <span className="doc-flag">{notice}</span>}
                     </div>
                   </div>
-                  <textarea
-                    className="doc-editor__textarea"
-                    value={draft}
-                    spellCheck={false}
-                    onChange={(event) => {
-                      setDraft(event.target.value);
-                      setNotice(null);
-                    }}
-                  />
+                  {docPreview ? (
+                    <div
+                      className="doc-editor__preview markdown-body"
+                      aria-label="Markdown 预览"
+                      dangerouslySetInnerHTML={{ __html: renderMarkdown(draft) }}
+                    />
+                  ) : (
+                    <textarea
+                      className="doc-editor__textarea"
+                      value={draft}
+                      spellCheck={false}
+                      onChange={(event) => {
+                        setDraft(event.target.value);
+                        setNotice(null);
+                      }}
+                    />
+                  )}
                   <div className="doc-editor__footer">
                     <button type="button" className="text-button text-button--danger" onClick={() => void handleDeleteDocument()}>
                       <IconTrash size={13} />
@@ -430,13 +498,11 @@ export function WorkspacePanel({
 
         {tab === 'entities' && (
           <section className="knowledge-board" id="workspace-panel-entities" role="tabpanel" aria-labelledby="workspace-tab-entities">
-            <div className="knowledge-board__intro">
-              <p>作品设定卡 · 点分类筛选，再点任意实体查看完整设定与当前状态。</p>
-            </div>
             {renderKnowledgeStatus() ??
               (workspaceId === null ? null : (
                 <>
-                  <div className="filter-chips" role="group" aria-label="按设定类型筛选">
+                  <div className="knowledge-board__toolbar">
+                    <div className="filter-chips" role="group" aria-label="按设定类型筛选">
                     <button
                       type="button"
                       className={`filter-chip${entityFilter === 'all' ? ' filter-chip--active' : ''}`}
@@ -462,6 +528,10 @@ export function WorkspacePanel({
                         {ENTITY_KIND_LABELS[kind]} <span>{kindCounts[kind]}</span>
                       </button>
                     ))}
+                    </div>
+                    <InfoTip label="设定实体说明">
+                      作品设定卡：点分类筛选，再点任意实体卡片查看完整设定、别名与当前状态。这里只读展示，内容由助手通过 save_entity 等工具维护；点击卡片可收起，切换分类会收起当前详情。
+                    </InfoTip>
                   </div>
                   {entities.length === 0 ? (
                     <div className="knowledge-board__empty">
@@ -505,9 +575,27 @@ export function WorkspacePanel({
                                     ))}
                                   </div>
                                 )}
-                                <div className="entity-card__details">
-                                  {entity.details.trim() === '' ? '暂无详细设定。' : entity.details}
+                                <div className="entity-detail-toolbar">
+                                  <span className="entity-field-label">详情</span>
+                                  <button
+                                    type="button"
+                                    className={`mini-toggle${entityMarkdown ? ' mini-toggle--active' : ''}`}
+                                    aria-pressed={entityMarkdown}
+                                    onClick={() => setEntityMarkdown((previous) => !previous)}
+                                  >
+                                    {entityMarkdown ? '看原文' : 'MD 预览'}
+                                  </button>
                                 </div>
+                                {entity.details.trim() === '' ? (
+                                  <div className="entity-card__details">暂无详细设定。</div>
+                                ) : entityMarkdown ? (
+                                  <div
+                                    className="entity-card__details entity-card__details--markdown markdown-body"
+                                    dangerouslySetInnerHTML={{ __html: renderMarkdown(entity.details) }}
+                                  />
+                                ) : (
+                                  <div className="entity-card__details entity-card__details--raw">{entity.details}</div>
+                                )}
                                 <div className="entity-card__foot">
                                   id: {entity.id} · 更新于 {formatShortDate(entity.updatedAt)}
                                 </div>
@@ -525,16 +613,11 @@ export function WorkspacePanel({
 
         {tab === 'foreshadows' && (
           <section className="knowledge-board" id="workspace-panel-foreshadows" role="tabpanel" aria-labelledby="workspace-tab-foreshadows">
-            <div className="knowledge-board__intro">
-              <p>
-                伏笔看板 · 点条目查看埋设与回收说明。
-                {latestChapter > 0 && ` 当前最新第 ${latestChapter} 章；埋设超过 ${FORESHADOW_STALE_AFTER_CHAPTERS} 章未回收会标记「久未回收」。`}
-              </p>
-            </div>
             {renderKnowledgeStatus() ??
               (workspaceId === null ? null : (
                 <>
-                  <div className="filter-chips" role="group" aria-label="按伏笔状态筛选">
+                  <div className="knowledge-board__toolbar">
+                    <div className="filter-chips" role="group" aria-label="按伏笔状态筛选">
                     <button
                       type="button"
                       className={`filter-chip${foreshadowFilter === 'open' ? ' filter-chip--active' : ''}`}
@@ -568,6 +651,10 @@ export function WorkspacePanel({
                     >
                       全部 <span>{foreshadows.length}</span>
                     </button>
+                    </div>
+                    <InfoTip label="伏笔看板说明">
+                      伏笔看板：点任意条目展开埋设章、回收说明与结果。{latestChapter > 0 && `当前最新第 ${latestChapter} 章；`}埋设超过 {FORESHADOW_STALE_AFTER_CHAPTERS} 章仍未回收会标记「久未回收」。内容由助手通过 save_foreshadow / resolve_foreshadow 维护。
+                    </InfoTip>
                   </div>
                   {foreshadows.length === 0 ? (
                     <div className="knowledge-board__empty">

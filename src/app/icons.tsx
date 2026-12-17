@@ -239,3 +239,13 @@ export function IconFileText(props: IconProps) {
     </Svg>
   );
 }
+
+export function IconHelp(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.5 9.2a2.6 2.6 0 1 1 4.3 1.9c-.9.7-1.8 1.1-1.8 2.4" />
+      <circle cx="12" cy="17" r="0.9" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}

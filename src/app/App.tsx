@@ -97,6 +97,7 @@ export function App() {
               onGoalAction={(action) => void h.sendMessage(`/goal ${action}`)}
               onExitPlan={h.exitPlanMode}
               onApprovePlan={h.approvePlan}
+              repo={h.repo}
               emptyContent={<Welcome onPickMode={(mode) => void h.chooseMode(mode)} />}
             />
 

@@ -12,6 +12,7 @@
 
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
+            android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize"
             android:enableOnBackInvokedCallback="false"
             android:name=".MainActivity"

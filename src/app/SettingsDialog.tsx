@@ -35,6 +35,7 @@ import { resolvePlatformFetch } from '../platform/fetch.js';
 import { EnumSelect } from './Select.js';
 import { SettingsParameters } from './SettingsParameters.js';
 import { StyleSkillsSettings } from './StyleSkillsSettings.js';
+import { InfoTip } from './InfoTip.js';
 import { BACK_PRIORITY_SETTINGS, useBackLayer } from './back-navigation.js';
 import {
   IconAlert,
@@ -149,7 +150,10 @@ function ConnectionList({
   return (
     <aside className="settings-sidebar" aria-label="模型连接列表">
       <div className="settings-sidebar__head">
-        <span className="settings-sidebar__title">连接</span>
+        <span className="settings-sidebar__title">
+          连接
+          <InfoTip label="连接说明">连接代表网关与密钥；模型挂在连接下。聊天使用当前选中的连接和模型。所有配置只保存在本机。</InfoTip>
+        </span>
         <button type="button" className="button button--ghost button--small" onClick={onNew}>
           <IconPlus size={12} />
           新建连接
@@ -180,9 +184,6 @@ function ConnectionList({
           );
         })}
       </div>
-      <p className="settings-sidebar__hint">
-        连接代表网关与密钥；模型挂在连接下。聊天使用当前选中的连接和模型。
-      </p>
     </aside>
   );
 }
@@ -239,7 +240,10 @@ function ConnectionBasics({
           />
         </label>
         <label className="field">
-          <span className="field__label">Base URL</span>
+          <span className="field__label field__label-row">
+            Base URL
+            <InfoTip label="Base URL 说明">OpenAI 兼容根地址；填完整 /chat/completions 地址也会自动去掉该后缀。</InfoTip>
+          </span>
           <input
             name="connectionBaseUrl"
             value={connection.baseUrl}
@@ -248,12 +252,16 @@ function ConnectionBasics({
             autoComplete="off"
             onChange={(event) => onChange('baseUrl', event.target.value)}
           />
-          <span className="field__hint">OpenAI 兼容根地址；填完整 /chat/completions 地址也会自动去掉该后缀。</span>
         </label>
       </div>
 
       <label className="field">
-        <span className="field__label">API Key</span>
+        <span className="field__label field__label-row">
+          API Key
+          <InfoTip label="API Key 说明">
+            {preset.apiKeyOptional ? '这个模板的 API Key 可以留空。' : '只保存在本机，不写日志、不进导出；本机存储未加密。'}
+          </InfoTip>
+        </span>
         <div className="field-with-action">
           <input
             name="connectionApiKey"
@@ -274,9 +282,6 @@ function ConnectionBasics({
             {showKey ? <IconEyeOff size={16} /> : <IconEye size={16} />}
           </button>
         </div>
-        <span className="field__hint">
-          {preset.apiKeyOptional ? '这个模板的 API Key 可以留空。' : '只保存在本机，不写日志、不进导出；本机存储未加密。'}
-        </span>
       </label>
 
       <details className="settings-advanced" open={headersOpen}>
@@ -285,7 +290,10 @@ function ConnectionBasics({
           <IconChevronDown size={14} className="settings-advanced__chevron" />
         </summary>
         <label className="field">
-          <span className="field__label">请求头 JSON</span>
+          <span className="field__label field__label-row">
+            请求头 JSON
+            <InfoTip label="自定义请求头说明">JSON 对象；自定义 Authorization 头会优先于上面的 API Key。留空即可。</InfoTip>
+          </span>
           <textarea
             name="connectionHeaders"
             value={connection.headersJson}
@@ -294,7 +302,6 @@ function ConnectionBasics({
             placeholder={'{\n  "X-Route": "novel"\n}'}
             onChange={(event) => onChange('headersJson', event.target.value)}
           />
-          <span className="field__hint">JSON 对象；自定义 Authorization 头会优先于上面的 API Key。留空即可。</span>
         </label>
       </details>
 
@@ -437,13 +444,18 @@ function ModelsSection({
       {connection.models.length > 0 && (
         <div className={`model-tuning${activeProfile === undefined ? ' model-tuning--empty' : ''}`}>
           {activeProfile === undefined ? (
-            <span className="model-tuning__hint">点一个模型设为当前，再设置它的思考强度。</span>
+            <span className="model-tuning__title">
+              思考强度
+              <InfoTip label="思考强度说明">点一个模型设为当前，再设置它的思考强度。</InfoTip>
+            </span>
           ) : (
             <>
               <div className="model-tuning__copy">
-                <span className="model-tuning__title">思考强度</span>
-                <span className="model-tuning__hint">
-                  {activeProfile.modelId} · 统一档位按当前网关映射；跟随模型默认时不发送。
+                <span className="model-tuning__title">
+                  思考强度
+                  <InfoTip label="思考强度说明">
+                    {activeProfile.modelId} · 统一档位按当前网关映射；跟随模型默认时不发送任何强度字段。
+                  </InfoTip>
                 </span>
               </div>
               <EnumSelect
@@ -831,8 +843,10 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
         <div className="modal__header settings-dialog__header">
           <div>
             <div className="modal__eyebrow">HARNESS SETTINGS</div>
-            <h2 id="settings-title">设置</h2>
-            <p className="settings-dialog__sub">模型连接、思考强度、对话参数与文风 Skills。</p>
+            <h2 id="settings-title" className="settings-dialog__title-row">
+              设置
+              <InfoTip label="设置说明">模型连接、思考强度、对话参数与文风 Skills。所有配置保存在本机 IndexedDB；左下角模型入口也可打开本面板。</InfoTip>
+            </h2>
           </div>
           <button type="button" className="icon-button icon-button--light" aria-label="关闭设置" onClick={onClose}>
             <IconClose size={18} />

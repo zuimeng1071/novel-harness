@@ -94,7 +94,7 @@ DSH 的插件生态已有小说工作台类插件（如把书库、人物、大�
 - 快捷模板（11 个）：DeepSeek 官方、OpenAI 官方、OpenRouter、OpenCode Console、OpenCode Go、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关；模板只预填地址与示例模型，不含密钥。OpenCode 两个模板分别对应 `/inference/openai/v1` 与 `/inference/go/openai/v1`。
 - 新连接可「测试连接」：`/models` 无生成成本；404/405/501 且已有模型名时才用极短 chat 请求回退验证；401/403/429/网络错误直接显示原因。
 - 「获取模型列表」读取 `/models`，结果可搜索，点击添加并切换；也支持手动增删模型、显示/隐藏 Key、删除连接。
-- 设置入口参考 DSH 用齿轮 SVG；设置弹层分「模型与连接 / 参数」两个 Tab。参数 Tab 放真实生效的自动压缩开关/阈值、上下文窗口、单轮最大步骤、自动重试次数；未配置模型或 Key 时只在输入区上方给一条可点击的「还没有配置模型 · 去配置」快捷提醒，不写长说明。
+- 设置入口参考 DSH 用齿轮 SVG；设置弹层分「模型与连接 / 参数 / 文风 Skills」三个 Tab（第二轮加入文风 Skills 与 `?` 说明图标）。参数 Tab 放真实生效的自动压缩开关/阈值、上下文窗口、单轮最大步骤、自动重试次数；未配置模型或 Key 时只在输入区上方给一条可点击的「还没有配置模型 · 去配置」快捷提醒，不写长说明。
 - 思考强度参考 DSH 的通用档位（默认跟随模型 / off / minimal / low / medium / high / xhigh / max），挂在每个模型条目上；本项目没有远端模型能力目录，因此展示统一超集，请求前按网关协议折叠映射（DeepSeek 官方用 `thinking.type` + `reasoning_effort`，其他 OpenAI 兼容用 `reasoning_effort`；`default` 完全不发）。
 - 底部用量条参考 DSH：从 AI SDK steps usage 聚合当前会话的轮、步、TPS、总 token、缓存命中率与上下文占用；桌面显示全量，手机收成轮/步/用量/上下文；缓存字段兼容 OpenAI `prompt_tokens_details.cached_tokens`、DeepSeek `prompt_cache_hit_tokens` 等。当前仅会话级展示，跨会话统计图表尚未做。
 - 会话亲和参考各平台 prompt-cache 文档（OpenCode Console/Go `x-opencode-session`；OpenRouter `x-session-id`；xAI Chat Completions `x-grok-conv-id`；OpenAI Chat Completions body `prompt_cache_key`）。同一会话的工具步骤、后续轮次、压缩摘要共用会话键；超长 id 哈希到 64 字符内；自定义头覆盖自动值；DeepSeek/Gemini/自建中转不附加字段。OpenCode Go 要求每个请求携带该头，测试连接/模型列表用一次性键。
@@ -180,3 +180,15 @@ DSH 的插件生态已有小说工作台类插件（如把书库、人物、大�
 | `slice-of-life` | 都市烟火 | 日常治愈/市井生活类写作共识（与旧项目「烟火气、小人物奋斗」教训一致）→ 生活质感、自然对话与停顿、克制不煽情、普通人尊严、小行动推动成长 |
 
 **仍待作者看/定的点**：预设数量与具体风格清单（是否加赛博朋克、克苏鲁、言情等）；是否允许在线编辑预设内容或新增 Skill 编辑器；是否需要用户显式 `/文风名` 调用（类似 DSH `/name`）；是否保留「自动注入少量样段」作为可选开关；真实模型上哪种方式对文风稳定性和内容原创性更优，需要作者提供可用网关做 A/B。
+
+## 10. 交互与导出修复（2026-12-17 第二轮）
+
+这一轮针对作者实测后反馈的四类缺陷与导出优化，没有引入新依赖：
+
+- **输入 `/` 菜单与可加载 Skills**：采用输入法补全常见模式——以 `/` 开头且未输入空格时展示 listbox，命令与启用 Skill 同屏，支持前缀/中文标题过滤、↑↓/Enter/Tab/Esc 与触控点选；手机列表内部滚动并保留 ≥44px 触控行高。选择文风 Skill 不直接把正文塞进用户消息，而是填入 `/skill <name> `，由客户端转为「请先调用 `load_style_skill(name=…)`」的明确指令，保持 DSH 式按需加载与可审计的工具历史；停用/未知/缺参保留草稿并回执。未采用把 Style Skill 自动提升为 system 指令，避免绕过目录/加载语义。
+- **解释文案收进 `?` SVG 图标**：属于渐进披露（progressive disclosure）设计：核心操作保持清爽，帮助文本与图标关联、点击即显、外部点击/Esc 关闭；浮层用 portal + fixed 防被设置弹层或面板裁切，并阻止 `<label>` 激活输入焦点。扫读路径不再被大段提示打断；尚未放入浮层的预设描述、空状态与占位符仍承担即时应答/引导职责。
+- **可选 Markdown 预览**：原文编辑保留 Markdown 源码，阅读时用 marked + DOMPurify 渲染并可切回原文；实体详情/文风指引默认渲染（此前只显示 `#`/`-` 源码），文档默认编辑以不改变写作输入习惯。渲染只读展示、不改变落库内容。
+- **导出下拉**：从两个直出按钮统一为格式菜单（TXT / Markdown / DOCX / JSON）。DOCX 采用最小 OOXML + 手写 store ZIP（标准 CRC-32），避免为单一格式引入打包依赖；已用 python-docx 打开验证结构/中文/粗体标题。限制是复杂排版（表格、图片、页眉页脚）尚未实现，适合纯小说正文导出；Word/LibreOffice 本机未做 GUI 实测。Electron 走浏览器下载（原生保存对话框），Android 走既有 `FileSaveBridge` 原生 MediaStore 写入系统下载目录并提示路径，四格式已在 Android 真机落盘验证。
+- **手机竖屏锁定**：直接在 AndroidManifest 为 `MainActivity` 声明 `screenOrientation="portrait"`，无需额外 JS 调用；真机为横屏请求后仍保持 `360×800`。这是整应用（含所有 Android 屏幕尺寸）锁定，未做平板自适配/按设备切换。同时修复了手机文档 Tab 原 128px 左列挤压编辑区的问题，改成上方横向文档条 + 下方全宽编辑/预览。
+
+**后续待定**：DOCX 是否需模板/样式、表格与封面；是否将平板从竖屏锁定改回自适应；说明浮层是否继续覆盖预设描述/空状态；`/skill` 是否支持用户自定义显式别名或 `/name` 直接加载。

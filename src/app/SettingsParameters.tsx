@@ -1,6 +1,7 @@
 import type { GenerationPreferences } from '../core/preferences.js';
 import { GENERATION_PREFERENCE_LIMITS } from '../core/preferences.js';
 import { EnumSelect } from './Select.js';
+import { InfoTip } from './InfoTip.js';
 
 interface SettingsParametersProps {
   value: GenerationPreferences;
@@ -30,7 +31,10 @@ interface NumberFieldProps {
 function NumberField({ label, name, unit, value, min, max, step, hint, onChange }: NumberFieldProps) {
   return (
     <label className="param-field">
-      <span className="field__label">{label}</span>
+      <span className="field__label field__label-row">
+        {label}
+        <InfoTip label={`${label}说明`}>{hint}</InfoTip>
+      </span>
       <span className="param-field__control">
         <input
           type="number"
@@ -47,7 +51,6 @@ function NumberField({ label, name, unit, value, min, max, step, hint, onChange 
         />
         <span className="param-field__unit">{unit}</span>
       </span>
-      <span className="field__hint">{hint}</span>
     </label>
   );
 }
@@ -59,14 +62,20 @@ export function SettingsParameters({ value, onChange }: SettingsParametersProps)
     <div className="settings-params">
       <section className="param-section">
         <div className="param-section__head">
-          <h3>上下文</h3>
-          <p>长对话的自动压缩与底部上下文占用估算。</p>
+          <h3>
+            上下文
+            <InfoTip label="上下文参数说明">
+              长对话的自动压缩与底部上下文占用估算。这些参数保存在本机，并作用于之后发起的请求；当前正在生成的一轮不受影响。
+            </InfoTip>
+          </h3>
         </div>
         <div className="param-card">
           <label className="switch-row">
             <span className="switch-row__copy">
-              <strong>自动压缩</strong>
-              <small>每轮开始前，可见历史超过阈值时用当前模型把较老内容压成摘要。</small>
+              <span className="field__label-row">
+                <strong>自动压缩</strong>
+                <InfoTip label="自动压缩说明">每轮开始前，可见历史超过阈值时用当前模型把较老内容压成摘要。</InfoTip>
+              </span>
             </span>
             <input
               type="checkbox"
@@ -105,8 +114,10 @@ export function SettingsParameters({ value, onChange }: SettingsParametersProps)
 
       <section className="param-section">
         <div className="param-section__head">
-          <h3>单轮与重试</h3>
-          <p>控制一轮回复的步骤上限与首包前的失败重试。</p>
+          <h3>
+            单轮与重试
+            <InfoTip label="单轮与重试参数说明">控制一轮回复的步骤上限与首包前的失败重试；保存后作用于之后发起的请求。</InfoTip>
+          </h3>
         </div>
         <div className="param-card">
           <div className="param-grid">
@@ -122,7 +133,10 @@ export function SettingsParameters({ value, onChange }: SettingsParametersProps)
               onChange={(next) => onChange({ ...value, maxSteps: next })}
             />
             <label className="param-field">
-              <span className="field__label">自动重试次数</span>
+              <span className="field__label field__label-row">
+                自动重试次数
+                <InfoTip label="自动重试次数说明">仅首包输出前遇到可重试错误时生效；已有输出后不重放。</InfoTip>
+              </span>
               <EnumSelect
                 label="自动重试次数"
                 className="param-select"
@@ -130,13 +144,11 @@ export function SettingsParameters({ value, onChange }: SettingsParametersProps)
                 options={RETRY_OPTIONS}
                 onChange={(next) => onChange({ ...value, maxRetries: Number(next) })}
               />
-              <span className="field__hint">仅首包输出前遇到可重试错误时生效；已有输出后不重放。</span>
             </label>
           </div>
         </div>
       </section>
 
-      <p className="settings-note">这些参数保存在本机，并作用于之后发起的请求；当前正在生成的一轮不受影响。</p>
     </div>
   );
 }

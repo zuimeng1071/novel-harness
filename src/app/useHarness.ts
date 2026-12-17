@@ -5,6 +5,12 @@ import { newId } from '../core/ids.js';
 import { applyGoalCommand, goalCanAutoContinue, goalRoundPrompt, parseGoalCommand } from '../core/goal.js';
 import { parsePlanCommand } from '../core/plan.js';
 import {
+  buildSkillRequestPrompt,
+  findEnabledStyleSkill,
+  isSkillCommandLike,
+  parseSkillRequest,
+} from '../core/slash-commands.js';
+import {
   attachmentRefOf,
   validateAttachmentInput,
   type AttachmentInput,
@@ -708,6 +714,31 @@ export function useHarness() {
       const current = currentSession;
       if (repo === null || current === null || running) return false;
       const trimmed = text.trim();
+      const skillRequest = parseSkillRequest(trimmed);
+      if (skillRequest !== null) {
+        const found = findEnabledStyleSkill(await repo.listStyleSkills(), skillRequest.name);
+        if (found.skill === null) {
+          await appendCommandNotice(
+            current.id,
+            found.disabled
+              ? `文风 Skill「${skillRequest.name}」已停用；请先在设置 →「文风 Skills」启用。可用：${found.available === '' ? '无' : found.available}`
+              : `找不到已启用的文风 Skill「${skillRequest.name}」。可用：${found.available === '' ? '无' : found.available}`,
+          );
+          return false;
+        }
+        setError(null);
+        setCanRetry(false);
+        return executeTurn(buildSkillRequestPrompt(found.skill, skillRequest.rest), false, {
+          pendingAttachments: attachments,
+        });
+      }
+      if (isSkillCommandLike(trimmed)) {
+        await appendCommandNotice(
+          current.id,
+          '用法：/skill <名称或标题> <请求>，例如 /skill gulong 写一段雨夜长街。输入 / 可用菜单选择已启用的文风 Skill。',
+        );
+        return false;
+      }
       const goalCommand = parseGoalCommand(trimmed);
       const planCommand = parsePlanCommand(trimmed);
       const isCompact = trimmed === '/compact';
