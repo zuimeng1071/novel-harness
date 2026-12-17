@@ -125,7 +125,7 @@ export function WorkspacePanel({
 
   async function handleCreateDocument(): Promise<void> {
     if (workspaceId === null) return;
-    const raw = window.prompt('新文档路径（工作区内相对路径，例如 bible/factions.md）');
+    const raw = window.prompt('新文档路径（工作区内相对路径，例如 bible/requirements.md 写作要求、bible/style.md 文风样例、bible/factions.md）');
     if (raw === null) return;
     try {
       const path = normalizeDocumentPath(raw);

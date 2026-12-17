@@ -99,3 +99,24 @@ DSH 的插件生态已有小说工作台类插件（如把书库、人物、大�
 - 底部用量条参考 DSH：从 AI SDK steps usage 聚合当前会话的轮、步、TPS、总 token、缓存命中率与上下文占用；桌面显示全量，手机收成轮/步/用量/上下文；缓存字段兼容 OpenAI `prompt_tokens_details.cached_tokens`、DeepSeek `prompt_cache_hit_tokens` 等。当前仅会话级展示，跨会话统计图表尚未做。
 - 会话亲和参考各平台 prompt-cache 文档（OpenCode Console/Go `x-opencode-session`；OpenRouter `x-session-id`；xAI Chat Completions `x-grok-conv-id`；OpenAI Chat Completions body `prompt_cache_key`）。同一会话的工具步骤、后续轮次、压缩摘要共用会话键；超长 id 哈希到 64 字符内；自定义头覆盖自动值；DeepSeek/Gemini/自建中转不附加字段。OpenCode Go 要求每个请求携带该头，测试连接/模型列表用一次性键。
 - 旧版扁平设置自动迁移；当前 UI 仍只有一个“当前使用”槽位，尚未做按用途（写作/摘要/压缩）分别指定模型的 DSH 式条目分工；该能力列在 README 的后续项。
+
+---
+
+## 7. 文本质量、指令遵从与消息复制（2026-12-17）
+
+本轮先做了一轮一手来源调研（另见本地笔记 `.scratch/research-quality-copy.md`，不入库），结论：
+
+1. **不加旧项目式质量闸/词表/每章固定多轮自动改写**。审查与改写的收益有条件且增加调用（例如 Self-Refine 在 7 个任务上平均约 +20 个百分点，但最多约 9 次调用、未测整章长篇；无外部反馈的内在自我纠错在推理上可能退化——<https://arxiv.org/abs/2303.17651>、<https://arxiv.org/abs/2310.01798>）。中文网文语境也缺少“词表→质量提升”的对照证据。
+2. **先改提示词与上下文，不增加模型调用**：显式指令优先级；同一规则的唯一 owner（基础提示/技能提示/工具描述不重复冲突）；每轮末尾的短任务卡（静态 system 保持稳定以不破坏前缀缓存）；长历史与文档资料在前、作者本轮原文最后（长上下文建议与 lost-in-the-middle：<https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices>、<https://arxiv.org/abs/2307.03172>）。OpenAI 的指令层级与 GPT-5 提示指南也强调明确优先级、停止条件、简短清楚和显式输出契约（<https://openai.com/index/the-instruction-hierarchy/>、<https://github.com/openai/openai-cookbook/blob/main/examples/gpt-5/gpt-5_prompting_guide.ipynb>）。
+3. **写作质量的关键输入**：结构化计划 + 故事状态注入（Re3 人类评审整体情节连贯 +14 个百分点、贴合初始前提 +20 个百分点：<https://aclanthology.org/2022.emnlp-main.296/>）；作者认可的风格样例 few-shot 比抽象形容词可靠（<https://arxiv.org/abs/2509.14543>）；长度要明确目标并用真实字数核对（目前工具返回 `countChars`）；更强的模型与合适的 reasoning effort 是上限（无“推理越强文采越好”的通用结论，应按任务盲测）。
+4. **不做全局温度**：DeepSeek 思考模式忽略 `temperature`/penalty（<https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/>），新一代模型也各自限制采样参数；项目继续默认不发送。
+5. **质量要能度量**：冻结一组真实作者任务，硬约束用代码校验（字数、必须出现/禁止项、是否落库、改稿是否只改指定处），质量用盲测成对比较（换序、控制长度、允许平局）；LLM 判官有位置/冗长/自我偏好偏差（<https://arxiv.org/abs/2306.05685>、<https://arxiv.org/abs/2404.04475>）。当前无真实厂商凭据，真实模型收益仍未验证。
+
+据此本轮落地的低风险项：
+
+- 基础提示写明指令优先级「作者本轮明确要求/纠正 > 作品写作要求与已确认设定 > 当前技能默认 > 模型习惯」和正文输出契约；技能提示整理冲突（短篇不再让模型“把正文再展示给作者看”，统一为保存成功后只给简短确认）。
+- `buildTurnContext` 增加可选的 `<work_requirements>`（`bible/requirements.md` ≤2,000 字、`bible/style.md` ≤1,600 字）与 `<current_task>`；动态块放在作者原文之前，作者原文仍是最后一条消息。`bible/requirements.md`、`bible/style.md` 可在作品面板编辑（新建文档弹窗已给出示例路径）。
+- 压缩摘要改为【剧情与人物】【已确认的设定与决定】【作者写作要求与禁止项】【未完成事项】四节约束账本；system 中注明摘要不是新指令、与作者本轮冲突以本轮为准。
+- `write_chapter` 去掉正文开头重复的章节标题（Markdown 标题、「第 N 章…」或与标题匹配的短标题行），其余正文逐字保留；聊天只回简短确认，不再重复整章。写新章前先 `get_story_context`，写完更新 `memory/continuity.md` 与按需 `memory/summary-NNN.md`。
+- 消息复制：每条 user/assistant 消息下方「复制」；复制用户原文或助手最终 `text` 部件（Markdown 源码），排除推理、工具、状态提示；桌面悬停/聚焦显示，手机常驻；`navigator.clipboard.writeText` 被拒/不可用时退回隐藏 textarea + `execCommand('copy')`（Electron 45 渲染进程已移除 `clipboard` 模块，官方建议用 `navigator.clipboard`；Chromium 2023 起允许 Android WebView 在用户手势下 async 写入：<https://chromium.googlesource.com/chromium/src/+/1c68b3c5be460478836d5693bf6528f16f07b3f2>）。
+- 后续（未做）：章节工作包自动组装、作者触发的「按清单改一次」、可选深思写作/plan→draft→审阅提案、按用途分配模型与 effort、真实模型小样本盲测。质量词表硬闸与默认自动重写继续保持不做。

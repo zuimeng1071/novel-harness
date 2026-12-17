@@ -27,7 +27,7 @@ src/
     repository.ts        仓储接口（会话、消息、作品、文档、旧设置、模型目录、生成偏好）
     ids.ts               id 生成
     modes.ts             四种技能提示词与 MODE_OPTIONS
-    prompts.ts           buildSystemPrompt（稳定前缀）+ buildTurnContext（每轮尾部）
+    prompts.ts           buildSystemPrompt（稳定前缀）+ buildTurnContext（作品要求/文风/任务卡）
     tools.ts             createWritingTools：8 个 AI SDK tool + 路径校验
     workspace.ts         路径规范化、字数、章节路径、故事上下文汇总
     history.ts           trimMessagesForModel（60k 字符兜底裁剪）
@@ -52,6 +52,9 @@ src/
   app/
     App.tsx              页面骨架：侧栏、顶栏、Chat、WorkspacePanel、SettingsDialog
     back-navigation.ts   Android 返回层级注册表、优先级消费、原生拦截同步
+    clipboard.ts         系统剪贴板写入（navigator.clipboard + execCommand 兜底）
+    message-copy.ts      从消息部件提取可复制文本（只取 text，排除推理/工具/压缩提示）
+    MessageCopyButton.tsx 消息「复制」按钮与短暂成功/失败反馈
     useHarness.ts        应用状态与动作：加载、发送、停止、重试、压缩、绑定作品、设置
     Sidebar.tsx          会话列表 / 新建 / 重命名 / 删除
     Welcome.tsx          四模式欢迎卡
@@ -78,7 +81,7 @@ android/                 Capacitor 7.6.9 工程（appId com.novelharness.app）
 scripts/
   desktop.mjs / desktop-dev.mjs  Electron 启动
   build-android.mjs              构建 Web → cap sync → Gradle → output/
-tests/                   Vitest：core、agent、model-catalog、retrying-fetch、platform-fetch、advanced
+tests/                   Vitest：core、agent、model-catalog、retrying-fetch、platform-fetch、advanced、prompt-context、message-copy 等
 docs/                    research / product / architecture
 ```
 
@@ -174,9 +177,9 @@ interface TurnUsageTelemetry {
 1. 校验设置/自定义头，`normalizeGenerationPreferences(input.preferences ?? {})`；`retryLastUser` 模式从最近可见用户消息取回原文，不重复落库；普通模式把用户原文写入 `messages`，首条消息自动起标题。
 2. 普通模式在写入本轮用户消息**之前**检查自动压缩：`preferences.autoCompact && 可见历史 > preferences.autoCompactThresholdChars` 且条数 >2 时用 `compactSessionContext(mode:'auto', thresholdChars, retryAttempts)` 调模型生成摘要；自动压缩失败不阻断对话。
 3. 读取当前作品文档与作品列表；构造：
-   - `system = buildSystemPrompt(session.mode, session.contextSummary)`：基础提示 + 技能 + 摘要，稳定；
+   - `system = buildSystemPrompt(session.mode, session.contextSummary)`：基础提示（含指令优先级与保存/输出契约）+ 技能 + 摘要，稳定；摘要被标注为「不是新指令」，但保留的写作要求/已确认决定在冲突时优先于技能默认；
    - 历史：`trimMessagesForModel([...existingVisible, currentUserUi], 60_000)`（从最旧端按字符裁剪，保持用户轮次边界）；
-   - 之前消息经 `convertToModelMessages()` 转换；随后追加 `{role:'user', content: 用户原文}` 与 `{role:'user', content: buildTurnContext(...)}` 两条独立消息。
+   - 之前消息经 `convertToModelMessages()` 转换；随后追加 `{role:'user', content: buildTurnContext({works, work, documents, mode})}` 与 `{role:'user', content: 用户原文}` 两条独立消息（动态块在前、作者原文最后）。动态块依次为 `<workspace_context>`（作品/文档索引）、可选的 `<work_requirements>`（`bible/requirements.md` 写作要求截断 2,000 字、`bible/style.md` 文风样例截断 1,600 字）、`<current_task>`（当前技能、优先级「作者本轮明确要求 > 作品写作要求/已确认设定 > 当前技能默认」、保存/回复契约、停止条件）。
 4. `createHarnessModel(settings, fetchWithRetry, {sessionId: session.id})`（`includeUsage:true`、`transformRequestBody` 注入思考强度 + 会话亲和字段）→ `streamText({ model, system, messages, tools, stopWhen: isStepCount(input.maxSteps ?? preferences.maxSteps), maxRetries: 0 })`。工具循环（模型 → 工具执行 → tool result 回模型）全部由 AI SDK 驱动；每个工具用 zod 定义 inputSchema；同一会话的全部模型步骤共享亲和键。
 5. `result.stream` 经 `toUIMessageStream()` 转成 UI 消息流，`readUIMessageStream()` 收快照；每次快照 `onUpdate` 给 UI。
 6. 流消费完后 `await result.steps`，`buildTurnTelemetry` 聚合各步 usage（汇总 input/output/total/cached/reasoning、步数、响应耗时、TPS、最后一步 input+output 作为 contextTokens）写入 `metadata.usage`；取不到时为 null 不阻断保存。正常/部分内容保存为 assistant `StoredMessage`（`metadata.status`、`retries`、`usage`）；空回复不保存 assistant；中断保留已生成部分 `interrupted`；错误保存已有内容为 `error`，UI 错误卡片可重试。
@@ -188,6 +191,7 @@ interface TurnUsageTelemetry {
 
 - `list_works` / `create_work` / `switch_work` 可无绑定调用；`create_work`/`switch_work` 调 `repo.updateSession` 并立刻改 `binding.workspaceId`，同一轮后续工具生效；UI 在下一轮加载时看到新绑定。
 - 其余 5 个工具先 `workspaceId()` 要求已有绑定，再通过仓储操作；所有路径经 `normalizeDocumentPath` 限制为作品内 `.md` 相对路径；字数按 Unicode 码点去空白。
+- `write_chapter` 只保存纯正文：`normalizeChapterBody` 会去掉开头重复的章节标题（Markdown `#` 标题、「第 N 章…」或与 `title` 匹配的短标题行），其余正文逐字保留；返回 `countChars` 的真实字数。`write_document` 的 `content` 是文档全文（可含 Markdown）。
 - AI SDK 的 tool 输出/错误会自然成为 UI 消息部件，`MessageView` 从这里还原步骤过程。
 
 ## 上下文压缩与缓存布局
@@ -205,16 +209,16 @@ interface TurnUsageTelemetry {
 `compactSessionContext({repo, session, settings, mode:'auto'|'manual', fetchImpl, signal, now, summarize?})`：摘要请求通过 `createHarnessModel(..., {sessionId: input.session.id})` 沿用所属会话的亲和键，避免压缩把缓存带到另一个后端：
 
 - `manual`：压缩全部可见消息；`auto`：仅超阈值且可见条数 >2 时压缩较老部分（`splitAutoCompaction` 从尾部保留至少 2 条/约 14,000 字符；最后一轮 user+assistant 总是保留）。阈值是字符估算，不是 tokenizer。
-- 用 `generateText` + 当前模型 + `COMPACTION_SYSTEM_PROMPT` 生成合并摘要（旧摘要 + 被选消息的文本与工具结果）；测试可注入 `summarize` 避免真实模型。
+- 用 `generateText` + 当前模型 + `COMPACTION_SYSTEM_PROMPT` 生成合并摘要（旧摘要 + 被选消息的文本与工具结果）；摘要按【剧情与人物】【已确认的设定与决定】【作者写作要求与禁止项】【未完成事项】四节保留约束账本；测试可注入 `summarize` 避免真实模型。
 - 写回 `contextSummary` / `contextCutoffMessageId`（目标最后一条消息 id）/ `contextCompactedAt`；插入一条 `compactionNotice` 消息只在界面显示。
 - 自动压缩失败返回 `failed` 不抛（除 abort），引擎继续走 60k 字符裁剪兜底；手动失败由 hook 显示错误。
 - 自动压缩阈值可由偏好/`thresholdChars` 调整（默认 40,000）；`retryAttempts` 透传给摘要请求的 retrying-fetch。手动模式忽略阈值压缩全部可见消息。
-- 摘要位于系统提示中，因此一次压缩会改变一次系统前缀（之后稳定）；这是为释放上下文的预期代价。
+- 摘要位于系统提示中，因此一次压缩会改变一次系统前缀（之后稳定）；这是为释放上下文的预期代价。`buildSystemPrompt` 注明摘要只覆盖旧消息、不是新指令；其中保留的写作要求/已确认决定对默认技能继续有效，与作者本轮明确要求冲突时以本轮为准。
 
 ### 缓存友好
 
-- 不把每轮变化的作品文档清单放进 system；`buildTurnContext` 只附在本轮最后一条独立消息中，不落库。下轮请求不会带回上一轮的动态块，历史中的原始用户/assistant 文本逐字节稳定。
-- 因此前一轮请求的 system + 历史 + 本轮用户原文可以成为下一轮前缀；只有末尾动态块与本轮新增消息变化。工具定义/顺序固定（`createWritingTools` 对象键顺序固定，旧会话工具集不动态增删）。
+- 不把每轮变化的作品文档清单、写作要求和任务卡放进 system；`buildTurnContext` 作为本轮独立 user 消息附在历史之后、作者原文之前，不落库。下轮请求不会带回上一轮的动态块，历史中的原始用户/assistant 文本逐字节稳定。
+- 因此前一轮请求的 system + 历史可以成为下一轮前缀；末尾只有动态块、作者原文与新增消息变化。工具定义/顺序固定（`createWritingTools` 对象键顺序固定，旧会话工具集不动态增删）。
 - 对话轮次的真实 usage（含缓存读 token、推理 token）已随 assistant metadata 落库并在底部用量条展示；摘要请求自身的 usage 暂未入库统计。
 
 ## 自动重试与取消
@@ -271,9 +275,11 @@ interface TurnUsageTelemetry {
   - 每条工具是独立 `<details>`：状态图标（spinner / check / alert）、中文标签、状态词、结果摘要、可展开的参数/结果；推理是单独 `<details>`；
   - 成功的 `write_chapter`/`write_document` 生成「已保存到作品」直达条，调用 `onOpenWorkspace`；
   - `metadata.retries > 0` 显示在过程摘要；`compactionNotice` 渲染为分隔线；`interrupted/error` 提示保留。
+  - 消息复制：非流式且可复制文本非空的 user/assistant 消息渲染 `MessageCopyButton`（位于消息下方）；`copyableTextOf` 只拼接 `type === 'text'` 部件，压缩提示/空内容返回空串（不显示按钮）；按钮在空闲时无障碍标签为「复制这条消息」，点击后显示「已复制」或「复制失败」约 1.6 秒（`aria-live="polite"`）；`clipboard.ts` 先尝试 `navigator.clipboard.writeText`，被拒/不可用时退回隐藏 textarea + `document.execCommand('copy')`。
 - `Select.tsx` 是统一枚举下拉（role listbox、Esc/方向键/Enter/Space、外部点击关闭、对勾与高亮）；顶栏模式、思考强度、自动重试次数都使用它；没有原生 `<select>`。
 - 所有可返回收起的界面层通过 `useBackLayer(active, handler, priority)` 注册；菜单内嵌弹层时仍先收菜单。`installBackNavigation()` 在 `main.tsx` 挂载前安装 `window.__novelHandleBack` 并同步初始拦截状态。
 - 图标全部在 `icons.tsx`（内联 SVG 组件，继承 currentColor）；按钮/菜单/发送/停止/重试均用 SVG，不用字符/emoji。
+- 消息复制样式：`.message__actions` 默认 `opacity: 0`，`.message:hover / :focus-within` 时显示；`@media (hover: none), (max-width: 820px)` 常驻显示；手机 `.message-action` 为 32px 高，按钮配色沿用 muted/ink 与绿色成功反馈。
 - CSS 响应式：
   - `:root` 定义 `--native-safe-top/bottom`、`--safe-top: max(--native-safe-top, env(safe-area-inset-top, 0px))`、`--safe-bottom` 同理、`--kb-inset`；`app-shell` 固定视口并留 `--safe-top`；`.app-main → .chat` column，`.chat__scroll { flex:1; min-height:0; overflow-y:auto }`，`.composer-wrap { flex:0 0 auto }` 永远贴底；
   - `.composer-wrap` padding-bottom = `10px + max(--kb-inset, --safe-bottom)`（手机 `8px + max(...)`）：键盘弹起时让完整 IME，隐藏时让导航栏，避免相加导致重复空白；`.workspace` 的 `bottom` 与 `.modal-backdrop` 的 bottom padding 同样使用 `max(--kb-inset, --safe-bottom)`；手机 `.sidebar` 固定 `top: --safe-top; bottom: --safe-bottom`，品牌与底部模型入口不会进入通知栏/导航栏；欢迎页在滚动区内 2×2 紧凑卡片；
@@ -284,12 +290,14 @@ interface TurnUsageTelemetry {
 
 ## 测试与验证
 
-- `pnpm test`：72 个 Vitest 用例（以实际运行结果为准）：
-  - `core.test.ts`：路径安全、字数、章节路径、故事上下文、历史裁剪、内存/IndexedDB 仓储（作品/会话/文档解耦与删除语义）、设置归一化。
-  - `agent.test.ts`：自定义头解析、纯文本回复/标题/落库、工具写章+tool result、401 无空 assistant、多轮工具历史回放、停止保留部分、自动重试状态与 metadata。
+- `pnpm test`：89 个 Vitest 用例（以实际运行结果为准）：
+  - `core.test.ts`：路径安全、字数、章节路径、故事上下文、历史裁剪、写章开头重复标题剥离且保留正文、内存/IndexedDB 仓储（作品/会话/文档解耦与删除语义）、设置归一化。
+  - `agent.test.ts`：自定义头解析、纯文本回复/标题/落库、工具写章+tool result（含去掉开头重复标题）、401 无空 assistant、多轮工具历史回放、停止保留部分、自动重试状态与 metadata。
   - `retrying-fetch.test.ts`：5xx/429 重试后成功、4xx 不重试、网络错误用尽、取消等待。
   - `platform-fetch.test.ts`：原生桥首块前错误触发 fetch reject 进而重试、401 不重试、首块后错误进入流、首块前取消。
-  - `harness-advanced.test.ts`：未绑定会话工具新建/绑定作品；工具切换作品；稳定前缀/独立动态上下文；手动/自动压缩与阈值；摘要进入系统提示；重试/手动重试不重复用户消息、排除失败残缺回复。
+  - `harness-advanced.test.ts`：未绑定会话工具新建/绑定作品；工具切换作品；稳定前缀/独立动态上下文且作者原文最后；作品要求与文风注入在作者原文之前；手动/自动压缩与阈值；摘要进入系统提示；重试/手动重试不重复用户消息、排除失败残缺回复。
+  - `prompt-context.test.ts`：指令优先级与正文输出契约；压缩摘要约束账本四节；短篇旧提示移除「把正文展示给作者」；`bible/requirements.md` / `bible/style.md` 注入与截断；当前技能任务卡；摘要不是新指令、与作者本轮冲突以本轮为准。
+  - `message-copy.test.ts`：用户/助手文本提取（只取 `text` 部件，排除 reasoning/tool/压缩提示/空消息）；`copyText` 现代剪贴板成功、被拒退回 legacy、双失败与空文本不调用。
   - `model-catalog.test.ts`：11 个快捷模板（含 OpenCode Console/Go 地址）与默认 DeepSeek；目录规范化/连接模型隔离/active 回退；默认与自定义旧设置迁移；每模型思考强度归一；空 Key 未配置判定（含本地模板例外）；内存与 IndexedDB 持久化；请求头优先级；`/models` 解析排序与测试连接、404 chat 回退、原生桥 HTTP 错误映射、401 不掩盖、网络/非 JSON 错误。
   - `reasoning-preferences.test.ts`：通用思考强度超集与标签；DeepSeek/通用网关档位映射、default 不发字段；真实 `streamText` 请求体；偏好归一化/范围与整数校验；内存与 IndexedDB 持久化；`maxSteps`/`maxRetries`/`autoCompact`+阈值实际作用于 agent；`retryAttempts` 透传。
   - `usage.test.ts`：多步 usage 聚合（缓存/推理 token、耗时、TPS、上下文）；流式真实 usage 写入 metadata 并请求 `include_usage`；会话汇总、字符估算兜底、压缩提示/失败消息排除、格式化。
@@ -298,6 +306,7 @@ interface TurnUsageTelemetry {
 - 手动/自动化真机：
   - Electron 开发窗（CDP 9333）真实窗口操作 + 本地 mock 网关：绑定作品、写章、作品面板、`/compact`、503 自动重试状态、手动重试；模型设置迁移旧配置、测试连接（70ms/3 模型）、拉取/添加模型、11 个快捷模板、新建第二连接、切回旧连接与刷新持久化；本轮两 Tab、思考强度（保存刷新、实际请求 `reasoning_effort=high`）、参数校验/保存/刷新保持、未配置提醒与草稿保留、用量条 `1 轮 2 步 · 1.8k tok · 命中率 56.3% · 上下文 1%` 均验证。
   - Android 真机（Lenovo L71091，Android 12，targetSdk 35，360×800 CSS）：通过 `adb` 安装 debug APK、`adb forward` 到 WebView CDP、`adb reverse` 到 PC mock；验证了作品/写章/作品面板、`/compact`、AbortSignal 垫片、503 首包前自动重试与手动重试；edge-to-edge 下 `host.getInsets` 返回 top=36/bottom=40，`--safe-*` 生效、状态栏/导航栏图标深色可见、侧栏/设置弹层均在安全区内；真实 LatinIME 键盘弹起时 host 报告 keyboard=303 CSS px、窗口 innerHeight 仍为 800、composer、紧凑用量条与设置弹层都位于键盘上方；模型设置测试连接经原生桥成功（42ms/3 模型），保存 `mock-writer` 后刷新/冷启动保持；本轮设置两 Tab、参数单列、模型思考强度保存并实际请求 `effort=high`、用量条 `8 轮 8 步 · 2k tok · 上下文 1%`、未配置提醒（166×27px）快捷跳设置与草稿保留、空草稿 composer 恢复 56px 单行均验证；早先 360×724 视口下欢迎页 2×2 与输入区常驻也通过。返回键真机实测：模式下拉/侧栏/作品面板/设置分别只收当前层；设置内重试下拉先于弹层关闭（两次返回：下拉→设置）；LatinIME keyboard=303 时返回先收键盘（→0）且应用保持前台；主页面第一次返回 Toast「再按一次返回退出」，等 2 秒后再按仍只提示，随后立即第二次返回进入系统桌面（`finishAndRemoveTask`，`topResumedActivity=com.zui.launcher`）。
+  - 本轮消息复制 / 提示词契约：Electron 真窗口悬停显隐与真实鼠标点击均验证；点击助手「复制」后系统剪贴板与最终回复逐字一致、点击用户「复制」得到原文，按钮显示「已复制」；Android 真机（解锁并前台）点按用户复制后聚焦输入框 `KEYCODE_PASTE` 得到原文，点按助手复制后粘贴只得到最终回复文本（不含推理/工具/状态）；手机按钮 58×32 常驻。单元测试捕获真实 AI SDK 请求体，确认 system 优先级与输出契约、动态块顺序（`<workspace_context>` → 可选 `<work_requirements>` → `<current_task>` → 作者原文）、作品要求/文风截断、压缩摘要四节账本与写章标题剥离。**这些提示词/上下文改动的真实模型质量收益尚未验证**（无真实凭据）。
 - **限制**：全部模型证据来自本地 mock OpenAI 兼容服务；没有用真实 DeepSeek/OpenAI 等厂商端点验证（无可用凭据），因此真实网关兼容性、真实上下文窗口/缓存命中与输出质量仍未验证。Electron 二进制在本机网络下载失败，当前开发环境使用手动复制的 Electron 45 二进制，不在 git 中。
 - 会话亲和是真实出站请求协议测试（注入 fetch 的 AI SDK `streamText`/`generateText` 捕获 headers/body），不是真实平台账号的缓存命中实测；OpenCode/OpenRouter/xAI/OpenAI 的线上账户需要作者填 Key 后观察底部命中率是否上升。真实网关若拒绝 `prompt_cache_key`（仅官方 OpenAI 域名发送）或需要额外供应商头，可用自定义请求头覆盖。
 
@@ -306,6 +315,6 @@ interface TurnUsageTelemetry {
 - 真实模型 smoke（需要安全注入网关凭据，不写仓库）；跨会话/按天用量图表与成本看板（当前仅当前会话底部用量条 + 消息 metadata）；不支持 `stream_options.include_usage` 的网关兼容性探测；
 - 作品重命名/删除 UI（仓储已支持 `updateWork`/`deleteWork`）、作品导入/合并；
 - zip 导出、云同步、多设备冲突解决；
-- 向量检索、自动摘要后台任务、风格/一致性自动审校（仍按产品边界不做强制质量闸）；
+- 向量检索、自动摘要后台任务、风格/一致性自动审校（仍按产品边界不做强制质量闸）；真实模型下的提示词/上下文质量收益 A/B 尚未验证（当前无真实凭据）；
 - 压缩摘要的 token 级精确计数（目前自动压缩阈值已可配置，估算仍是字符粗估；摘要自身 usage 暂不入库）。
 - 模型用途分工（写作/摘要/压缩分别指定模型）、思考强度按每模型能力裁剪（目前统一档位 + 网关映射，超出档位由网关报错）、厂商原生协议（Anthropic/Responses 等，目前全部走 OpenAI 兼容 `/models` + `/chat/completions`）、模型列表缓存/自动刷新。

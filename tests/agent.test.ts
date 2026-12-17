@@ -139,7 +139,7 @@ describe('runAgentTurn with AI SDK middleware', () => {
         return toolCallStream({
           chapterNo: 1,
           title: '一只碗',
-          content: '天刚亮，林青已经把水缸挑满了。\n\n赵虎把册子合上：“这个月扣两碗。”',
+          content: '# 第 1 章 一只碗\n\n天刚亮，林青已经把水缸挑满了。\n\n赵虎把册子合上：“这个月扣两碗。”',
         });
       }
       return textStream('第 1 章《一只碗》已经写到作品里了。');
@@ -159,6 +159,7 @@ describe('runAgentTurn with AI SDK middleware', () => {
     expect(docs[0]!.path).toBe('chapters/001-一只碗.md');
     expect(docs[0]!.content).toContain('林青已经把水缸挑满了');
     expect(docs[0]!.content.startsWith('天刚亮')).toBe(true);
+    expect(docs[0]!.content).not.toContain('# 第 1 章');
 
     const messages = await repo.listMessages(session.id);
     expect(messages.map((m) => m.role)).toEqual(['user', 'assistant']);

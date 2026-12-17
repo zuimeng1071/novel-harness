@@ -3,7 +3,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { deleteHarnessDatabase, openHarnessDatabase, createIdbRepository } from '../src/store/db.js';
 import { createMemoryRepository } from '../src/store/memory.js';
 import type { HarnessRepository } from '../src/core/repository.js';
-import { chapterPath, countChars, normalizeDocumentPath, buildStoryContext, nextChapterNo } from '../src/core/workspace.js';
+import {
+  chapterPath,
+  countChars,
+  normalizeChapterBody,
+  normalizeDocumentPath,
+  buildStoryContext,
+  nextChapterNo,
+} from '../src/core/workspace.js';
 import { trimMessagesForModel } from '../src/core/history.js';
 import type { ChatMessage } from '../src/core/types.js';
 
@@ -36,6 +43,30 @@ describe('workspace helpers', () => {
     const context = buildStoryContext(docs, 5);
     expect(context).toContain('第 5 章');
     expect(context).toContain('第 4 章');
+  });
+
+  it('strips only a duplicated leading chapter heading and keeps the prose intact', () => {
+    expect(normalizeChapterBody('# 第 1 章 一只碗\n\n天刚亮，林青挑满了水缸。', '一只碗')).toBe(
+      '天刚亮，林青挑满了水缸。',
+    );
+    expect(normalizeChapterBody('第1章 一只碗\n天刚亮。', '一只碗')).toBe('天刚亮。');
+    expect(normalizeChapterBody('**第 2 章：夜雨**\n\n雨下了一夜。', '夜雨')).toBe('雨下了一夜。');
+    expect(normalizeChapterBody('一只碗\n\n天刚亮。', '一只碗')).toBe('天刚亮。');
+    expect(normalizeChapterBody('《一只碗》\n\n天刚亮。', '一只碗')).toBe('天刚亮。');
+    expect(normalizeChapterBody('第一天清晨，他推开门。\n\n门外没人。', '一只碗')).toBe(
+      '第一天清晨，他推开门。\n\n门外没人。',
+    );
+    expect(normalizeChapterBody('雨夜，他推开门走了进去。\n\n门外没人。', '雨夜')).toBe(
+      '雨夜，他推开门走了进去。\n\n门外没人。',
+    );
+    expect(normalizeChapterBody('第一章写得不好，他删了重写。\n后面还有正文。', '一只碗')).toBe(
+      '第一章写得不好，他删了重写。\n后面还有正文。',
+    );
+    expect(normalizeChapterBody('开头一句。\n# 第 1 章 一只碗\n后面。', '一只碗')).toBe(
+      '开头一句。\n# 第 1 章 一只碗\n后面。',
+    );
+    expect(normalizeChapterBody('# 第 1 章 一只碗\n\n', '一只碗')).toBe('');
+    expect(normalizeChapterBody('   ', '一只碗')).toBe('');
   });
 
   it('trims old history at a user boundary', () => {

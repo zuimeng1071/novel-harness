@@ -155,13 +155,13 @@ async function makeModelMessages(
     previousUi.map(toApiUiMessage),
     { tools, ignoreIncompleteToolCalls: true },
   );
-  // 当前用户原文保持独立且和落库内容一致；每轮变化的作品上下文放在最后一条单独消息里。
-  // 下一轮重建历史时不会把上轮的动态上下文带上，因此 system + 历史 + 本轮用户原文
-  // 能构成稳定前缀，只有末尾动态块与新增消息在变化。
+  // 每轮变化的作品索引、写作要求与任务卡放在本轮作者原文之前，作者原文仍是最后一条，
+  // 让最近指令获得足够的注意力；下一轮重建历史时不会把上轮的动态上下文带上，
+  // 因此 system + 历史仍是稳定前缀，只有末尾动态块与新增消息在变化。
   return [
     ...converted,
-    { role: 'user', content: currentUserText },
     { role: 'user', content: turnContext },
+    { role: 'user', content: currentUserText },
   ];
 }
 
@@ -306,7 +306,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       },
     });
     const model = createHarnessModel(settings, fetchWithRetry, { sessionId: session.id });
-    const turnContext = buildTurnContext({ works, work, documents: docs });
+    const turnContext = buildTurnContext({ works, work, documents: docs, mode: session.mode });
     const modelMessages = await makeModelMessages(previousUi, tools, turnText, turnContext);
     const result = streamText({
       model,

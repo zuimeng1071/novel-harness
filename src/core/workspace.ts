@@ -74,6 +74,48 @@ export function chapterPath(chapterNo: number, title: string): string {
   return `chapters/${String(no).padStart(3, '0')}-${safeTitleSegment(title)}.md`;
 }
 
+const CHAPTER_HEADING_MAX_CHARS = 60;
+const CHINESE_NUMBER_CHARS = '0-9０-９零〇一二三四五六七八九十百千万两';
+
+function stripHeadingDecorations(line: string): string {
+  let text = line.trim();
+  text = text.replace(/^#{1,6}\s*/, '');
+  const bold = /^\*\*(.+)\*\*$/.exec(text);
+  if (bold !== null) text = bold[1]!.trim();
+  const underline = /^__(.+)__$/.exec(text);
+  if (underline !== null) text = underline[1]!.trim();
+  return text;
+}
+
+function normalizeTitleForMatch(text: string): string {
+  return text.replace(/\s+/g, '').replace(/[《》〈〉「」『』"“”'‘’]/g, '');
+}
+
+/**
+ * 去掉 write_chapter 正文开头重复的章节标题（Markdown 标题、「第 N 章」或书名式标题），
+ * 只处理首个非空行且限制长度，避免误删正文。正文其余部分逐字保留。
+ */
+export function normalizeChapterBody(raw: string, title: string): string {
+  const text = raw.replace(/\r\n?/g, '\n').trim();
+  if (text === '') return '';
+  const lines = text.split('\n');
+  const firstLine = lines[0]!.trim();
+  if (firstLine === '' || Array.from(firstLine).length > CHAPTER_HEADING_MAX_CHARS) return text;
+  const heading = stripHeadingDecorations(firstLine);
+  const compactHeading = heading.replace(/\s+/g, '');
+  const compactTitle = title.replace(/\s+/g, '');
+  const isChapterHeading = new RegExp(`^第[${CHINESE_NUMBER_CHARS}]+章(?:[\\s:：、.．·—\\-]|$).*$`).test(
+    compactHeading,
+  );
+  const withoutChapterPrefix = compactHeading
+    .replace(new RegExp(`^第[${CHINESE_NUMBER_CHARS}]+章`), '')
+    .replace(/^[:：、.．·—\\-]+/, '');
+  const matchesTitle =
+    compactTitle !== '' && normalizeTitleForMatch(withoutChapterPrefix) === normalizeTitleForMatch(compactTitle);
+  if (!isChapterHeading && !matchesTitle) return text;
+  return lines.slice(1).join('\n').trim();
+}
+
 function getDoc(documents: readonly StoredDocument[], path: string): StoredDocument | undefined {
   return documents.find((doc) => doc.path.toLowerCase() === path.toLowerCase());
 }

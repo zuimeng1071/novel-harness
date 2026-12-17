@@ -1,6 +1,8 @@
 import { WRITING_TOOL_LABELS } from '../core/tools.js';
 import { renderMarkdown } from './markdown.js';
 import type { ChatMessage } from '../core/types.js';
+import { copyableTextOf, messageTextOf } from './message-copy.js';
+import { MessageCopyButton } from './MessageCopyButton.js';
 import {
   IconAlert,
   IconArrowRight,
@@ -214,12 +216,7 @@ function ProcessBlock({
 }
 
 function textOfUserMessage(message: ChatMessage): string {
-  return (message.parts ?? [])
-    .map((part) => {
-      const raw = part as { type?: string; text?: string };
-      return raw.type === 'text' && typeof raw.text === 'string' ? raw.text : '';
-    })
-    .join('');
+  return messageTextOf(message);
 }
 
 export interface MessageViewProps {
@@ -231,9 +228,15 @@ export interface MessageViewProps {
 
 export function MessageView({ message, streaming = false, runStatus = null, onOpenWorkspace }: MessageViewProps) {
   if (message.role === 'user') {
+    const copyText = copyableTextOf(message);
     return (
       <div className="message message--user">
         <div className="message__bubble">{textOfUserMessage(message)}</div>
+        {copyText !== '' && (
+          <div className="message__actions">
+            <MessageCopyButton text={copyText} />
+          </div>
+        )}
       </div>
     );
   }
@@ -284,6 +287,12 @@ export function MessageView({ message, streaming = false, runStatus = null, onOp
 
         {text !== '' && (
           <div className="markdown-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />
+        )}
+
+        {text !== '' && !streaming && (
+          <div className="message__actions">
+            <MessageCopyButton text={text} />
+          </div>
         )}
 
         {!streaming && entries.length === 0 && text === '' && (

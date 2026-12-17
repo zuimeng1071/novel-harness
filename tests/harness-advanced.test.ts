@@ -163,14 +163,54 @@ describe('prompt-cache-friendly assembly', () => {
     const second = bodies[1]!.messages;
     expect(JSON.stringify(first[0]!.content)).toBe(JSON.stringify(second[0]!.content));
     expect(JSON.stringify(first[0]!.content)).not.toContain('workspace_context');
-    expect(first[1]).toEqual({ role: 'user', content: '先记住我的想法：写杂役逆袭。' });
+    expect(JSON.stringify(first[1])).toContain('<workspace_context>');
+    expect(JSON.stringify(first[1])).toContain('<current_task>');
+    expect(first[2]).toEqual({ role: 'user', content: '先记住我的想法：写杂役逆袭。' });
     expect(second[1]).toEqual({ role: 'user', content: '先记住我的想法：写杂役逆袭。' });
-    expect(second.at(-2)).toEqual({ role: 'user', content: '再说说第一章的节奏。' });
-    const liveContext = second.at(-1) as { role: string; content: string };
+    expect(second.at(-1)).toEqual({ role: 'user', content: '再说说第一章的节奏。' });
+    const liveContext = second.at(-2) as { role: string; content: string };
     expect(liveContext.role).toBe('user');
     expect(liveContext.content).toContain('<workspace_context>');
     expect(liveContext.content).toContain('outline.md');
-    expect(JSON.stringify(first.at(-1))).toContain('<workspace_context>');
+    expect(liveContext.content).toContain('<current_task>');
+  });
+
+  it('injects work requirements and style samples ahead of the latest author message', async () => {
+    const repo = createMemoryRepository();
+    const work = await repo.createWork({ title: '长夜行' });
+    const putDoc = (path: string, content: string) =>
+      repo.putDocument({ workspaceId: work.id, path, title: path, content, createdAt: 1, updatedAt: 1 });
+    await putDoc('bible/requirements.md', '始终第一人称；每次只改指定段落；不要写现代网络词。');
+    await putDoc('bible/style.md', '雨停之前，没有人先开口。');
+    const session = await repo.createSession({ mode: 'long', workspaceId: work.id });
+    let captured: { messages: Array<{ role: string; content: unknown }> } | null = null;
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      captured = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: unknown }> };
+      return textStream('本章开头已经按你的要求写好。');
+    }) as typeof fetch;
+
+    const result = await runAgentTurn({
+      repo,
+      session,
+      userText: '按我的要求写第二章开头',
+      settings,
+      fetchImpl,
+    });
+
+    expect(result.error).toBeNull();
+    expect(captured).not.toBeNull();
+    const messages = captured!.messages;
+    const system = String(messages[0]!.content);
+    expect(system).toContain('作者本轮明确的要求和纠正');
+    expect(system).toContain('不要把同一段正文再贴一遍');
+    expect(messages.at(-1)).toEqual({ role: 'user', content: '按我的要求写第二章开头' });
+    const context = String(messages.at(-2)!.content);
+    expect(context).toContain('<work_requirements>');
+    expect(context).toContain('始终第一人称');
+    expect(context).toContain('雨停之前，没有人先开口。');
+    expect(context).toContain('<current_task>');
+    expect(context).toContain('get_story_context');
+    expect(context).toContain('memory/continuity.md');
   });
 });
 

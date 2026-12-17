@@ -7,6 +7,7 @@ import {
   chapterPath,
   countChars,
   listChapterDocs,
+  normalizeChapterBody,
   normalizeDocumentPath,
   titleFromPath,
 } from './workspace.js';
@@ -203,16 +204,19 @@ export function createWritingTools(
 
     write_chapter: tool({
       description:
-        '写入或覆盖当前绑定作品中长篇的某一章正文。保存为 chapters/NNN-标题.md；同章号旧章节文件会被新文件替换。正文不要带 Markdown 标题，标题单独传 title。',
+        '写入或覆盖当前绑定作品中长篇的某一章正文。保存为 chapters/NNN-标题.md；同章号旧章节文件会被新文件替换。content 只放本章纯正文，不要章节标题或 Markdown 标题；标题单独传 title，开头重复的标题会自动去掉。',
       inputSchema: z.object({
         chapterNo: z.number().int().min(1).max(9999).describe('章节序号，从 1 开始'),
         title: z.string().min(1).max(60).describe('章节标题（不含“第 N 章”）'),
         content: z.string().describe('本章正文全文，纯文本，不含章节标题'),
       }),
       execute: async ({ chapterNo, title, content }) => {
-        if (content.trim() === '') throw new Error('章节正文不能为空');
+        const cleanTitle = title.trim();
+        if (cleanTitle === '') throw new Error('章节标题不能为空');
+        const body = normalizeChapterBody(content, cleanTitle);
+        if (body === '') throw new Error('章节正文不能为空');
         const id = await workspaceId();
-        const path = chapterPath(chapterNo, title);
+        const path = chapterPath(chapterNo, cleanTitle);
         const docs = await listDocumentsOf(id);
         const existingChapter = listChapterDocs(docs).filter((item) => item.no === chapterNo);
         for (const old of existingChapter) {
@@ -223,13 +227,13 @@ export function createWritingTools(
         const doc: StoredDocument = {
           workspaceId: id,
           path,
-          title: `第 ${chapterNo} 章 ${title}`,
-          content: content.trim(),
+          title: `第 ${chapterNo} 章 ${cleanTitle}`,
+          content: body,
           createdAt: existing?.createdAt ?? existingChapter[0]?.doc.createdAt ?? now,
           updatedAt: now,
         };
         await repo.putDocument(doc);
-        return `已保存第 ${chapterNo} 章《${title}》到 ${path}（${countChars(content)} 字）。`;
+        return `已保存第 ${chapterNo} 章《${cleanTitle}》到 ${path}（${countChars(body)} 字）。`;
       },
     }),
 
