@@ -1,4 +1,5 @@
 import type { ModelSettings, Session, SessionMode, StoredDocument, StoredMessage, Work } from './types.js';
+import type { ModelCatalog } from './model-catalog.js';
 
 export interface CreateSessionInput {
   mode: SessionMode | null;
@@ -45,4 +46,7 @@ export interface HarnessRepository {
 
   getSettings(): Promise<ModelSettings>;
   saveSettings(settings: ModelSettings): Promise<void>;
+  /** 新版模型配置：多条连接 + 各自模型 + 当前选中的一对。未初始化时返回 null。 */
+  getModelCatalog(): Promise<ModelCatalog | null>;
+  saveModelCatalog(catalog: ModelCatalog): Promise<void>;
 }

@@ -22,6 +22,18 @@
 
 ![手机对话页](docs/screenshots/android-chat.png)
 
+模型与连接（桌面）：多条连接各带自己的模型；测试连接直接显示延迟与发现模型数。Android 真机键盘弹起时输入区同样保持在键盘上方。
+
+![桌面模型与连接](docs/screenshots/desktop-settings-connection.png)
+
+新建连接时的快捷厂商模板（只预填地址与示例模型，不含密钥）：
+
+![桌面快捷厂商模板](docs/screenshots/desktop-settings-presets.png)
+
+![手机设置弹层](docs/screenshots/android-settings.png)
+
+![Android 键盘与安全区](docs/screenshots/android-safe-keyboard.png)
+
 ## 功能
 
 - **会话**：新建空白会话、自动起标题、重命名、删除、切换；IndexedDB 本机持久化，刷新/重启恢复。
@@ -36,8 +48,14 @@
   - 自动压缩：可见历史超过 40,000 字符时用当前模型压缩较老部分（保留最后至少一轮原文与约 14k 字符预算）；`/compact` 手动压缩全部可见历史；聊天记录仍保留可回看。
   - 缓存友好布局：system 只含基础/技能/摘要；每轮变化的作品文档上下文只附在末尾独立消息、不落库；历史原文保持稳定，便于模型侧前缀缓存。
   - 详情与当前限制见 [`docs/architecture.md`](docs/architecture.md) 与 [`docs/product.md`](docs/product.md)。
-- **设置**：Base URL / API Key / 模型名 / 可选自定义请求头。**不发送 temperature 等采样参数**（调研见下）。
-- **界面细节**：所有按钮图标使用内联 SVG，不用 emoji/字符；枚举下拉（模式）使用统一自定义组件，不再是浏览器默认 `<select>`；手机输入区常驻、安全区适配、2×2 欢迎卡。
+- **模型配置**：
+  - **连接与模型分层**：一条连接保存名称、厂商模板、Base URL、API Key、自定义请求头；模型作为独立条目挂在连接下；可建多条连接，在模型列表里点一个模型即切换为当前使用，聊天使用当前连接+模型；
+  - **快捷厂商模板**：DeepSeek 官方、OpenAI 官方、OpenRouter、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关；只预填地址和示例模型名，不含密钥；DeepSeek 默认带 `deepseek-flash` / `deepseek-v4-pro` 可选项；
+  - **测试连接**：`GET /models` 不消耗生成额度，显示延迟与模型数；只有明确不支持 `/models`（404/405/501）且已有模型名时，才发一条极短的非流式 chat 请求验证模型可用；401/403/429/网络错误直接给出明确失败原因，不掩盖问题；
+  - **获取模型列表**：拉取 `/models`，搜索/添加/切换模型；也支持手动添加、移除、显示/隐藏 API Key；
+  - 旧版扁平设置自动迁移为一条连接 + 一个模型；**不发送 temperature 等采样参数**（调研见下）。
+- **界面细节**：所有按钮图标使用内联 SVG，不用 emoji/字符；枚举下拉（模式）使用统一自定义组件，不再是浏览器默认 `<select>`；手机输入区常驻、2×2 欢迎卡。
+- **Android 系统栏与键盘适配**：强制 edge-to-edge；原生读取状态栏/导航栏/IME insets，通过 `window.__novelHost.getInsets()` 主动拉取 + 原生回调双路更新 CSS 变量；`safe-top` / `safe-bottom` 同时兼容 `env(safe-area-inset-*)`；底部让位用 `max(--kb-inset, --safe-bottom)`，不会在键盘或导航栏上重复叠加；侧栏、作品面板、设置弹层都避开系统栏；真实系统键盘（303 CSS px）弹起时输入区仍完整可见。
 
 ## 快速开始
 
@@ -54,7 +72,7 @@ pnpm test
 
 首次打开是未绑定作品的会话：可直接聊天，或从欢迎卡选技能；要让模型保存内容，在顶栏「未绑定作品」菜单里新建/选择一部作品，或直接对模型说“新建一本书叫…”/“换到《…》”。
 
-在左下角「模型设置」填入任意 OpenAI 兼容网关的 Base URL、API Key、模型名；可加自定义请求头 JSON。设置保存在本机 IndexedDB，Key 不加密、不写日志、不随作品导出。
+在左下角的当前连接入口（显示「连接名 / 模型名」）打开「模型与连接」：选一个快捷厂商模板，填入 API Key，点「测试连接」确认可达；用「获取模型列表」拉取并添加模型，再「保存并使用」。也可以新建多个连接（例如写作与备用网关）分别保存密钥和模型。设置保存在本机 IndexedDB，Key 不加密、不写日志、不随作品导出。
 
 ## Android 构建
 
@@ -70,13 +88,15 @@ pnpm android:build
 
 - 工程：Capacitor 7.6.9（为匹配本机缓存固定，不升 8），appId `com.novelharness.app`，Android 12 真机实测。
 - Android 原生流桥在首块前把 HTTP 错误作为 `emitError("HTTP <status>：...")` 抛回，以参与首包前重试；不把错误 JSON 当 SSE。
+- `MainActivity` 强制 edge-to-edge 并注入 `window.__novelHost.getInsets()`；首屏 insets 回调早于页面脚本注册时，页面加载后主动拉取，不会出现状态栏/导航栏遮挡。
 - `src/platform/polyfills.ts` 为旧 WebView 补 `AbortSignal.any` / `throwIfAborted`。
 - 当前真机验证使用的 debug APK 未做 release 签名。
 
 ## 数据与隐私
 
-- 全部数据在本机 IndexedDB：库名 `novel-harness`（v2，stores：`sessions`、`works`、`messages`、`documents`、`settings`）。无服务端、无账号、无云同步。
+- 全部数据在本机 IndexedDB：库名 `novel-harness`（v3，stores：`sessions`、`works`、`messages`、`documents`、`settings`、`modelCatalog`）。无服务端、无账号、无云同步。
 - v1→v2 自动迁移：旧的每会话工作区变成可复用作品记录，文档 id 不变。
+- v2→v3：新增 `modelCatalog`；旧的扁平模型设置按连接+模型迁移（未改动的默认设置会得到带 DeepSeek 快捷模型的连接）。
 - API Key 明文存在本机 settings 中；不写日志、不进作品导出；共享设备/公共电脑请勿保存敏感 Key。
 - 删除会话只删聊天记录，不删除作品/文档；作品删除仓储能力已存在但当前 UI 未暴露。
 
@@ -95,18 +115,18 @@ pnpm android:build
 
 ```bash
 pnpm typecheck
-pnpm test       # 32 个用例（以实际输出为准）
+pnpm test       # 43 个用例（以实际输出为准）
 pnpm build
 ```
 
-测试覆盖：路径安全/字数/故事上下文/历史裁剪；内存与 IndexedDB 仓储（会话、作品、文档解耦、删除语义、设置归一化）；agent 流式回复、工具写章、401、历史回放、取消；自动重试（5xx/429、4xx 不重试、网络错误、取消等待）；原生流桥首块前 reject/重试/首块后错误/取消；作品新建与切换；稳定上下文布局、自动/手动压缩；手动重试不重复用户消息并排除失败残缺回复。
+测试覆盖：路径安全/字数/故事上下文/历史裁剪；内存与 IndexedDB 仓储（会话、作品、文档解耦、删除语义、模型目录持久化、设置归一化）；模型目录（快捷模板、连接/模型分层与回退、旧设置迁移）；模型服务（自定义头与 Authorization 优先级、`/models` 解析与排序、测试连接、404 回退 chat 且不带 temperature、401 不掩盖、原生桥 HTTP 错误映射）；agent 流式回复、工具写章、401、历史回放、取消；自动重试（5xx/429、4xx 不重试、网络错误、取消等待）；原生流桥首块前 reject/重试/首块后错误/取消；作品新建与切换；稳定上下文布局、自动/手动压缩；手动重试不重复用户消息并排除失败残缺回复。
 
 ## 验证状态（如实）
 
 已用本地 mock OpenAI 兼容网关完成：
 
-- **Electron 桌面真窗口**（CDP 驱动）：新建并绑定《长夜行》→ 发送写章请求 → `write_chapter` 工具步骤/思考/最终回复 → 「已保存到作品」→ 作品面板显示并编辑文档；`/compact` 显示压缩提示；注入 503 触发首包前自动重试并显示重试状态与重试次数 metadata；错误卡片「重试这一步」成功且用户气泡不重复。
-- **Android 真机 Lenovo L71091（Android 12）**：同 mock 经 `adb reverse` 验证—新建并绑定《雨夜行》→ 写第一章 → 产物直达条/作品面板；360×724 视口下欢迎页 2×2 无需滚动且输入区常驻底部，聚焦输入框后仍可见；`/compact` 提交给 mock 并显示压缩提示；注入 503 后原生桥首包前报错、自动重试成功并显示「自动重试 1 次」；手动重试成功且不重复用户消息。
+- **Electron 桌面真窗口**（CDP 驱动）：新建并绑定《长夜行》→ 发送写章请求 → `write_chapter` 工具步骤/思考/最终回复 → 「已保存到作品」→ 作品面板显示并编辑文档；`/compact` 显示压缩提示；注入 503 触发首包前自动重试并显示重试状态与重试次数 metadata；错误卡片「重试这一步」成功且用户气泡不重复；模型设置迁移旧配置、测试连接（70 ms / 3 个模型）、拉取并添加模型、9 个快捷厂商模板、新建第二个连接并保存、切回旧连接后刷新仍保持；输入框与设置弹层均无误。
+- **Android 真机 Lenovo L71091（Android 12，targetSdk 35）**：同 mock 经 `adb reverse` 验证—新建并绑定《雨夜行》→ 写第一章 → 产物直达条/作品面板；`/compact` 提交给 mock 并显示压缩提示；注入 503 后原生桥首包前报错、自动重试成功并显示「自动重试 1 次」；手动重试成功且不重复用户消息。模型设置中「测试连接」经原生桥成功（42 ms / 3 个模型），添加 `mock-writer` 并保存后刷新/冷启动保持；新 edge-to-edge 布局下状态栏/导航栏图标清晰、内容避让，侧栏/设置弹层均在安全区内；切到真实 LatinIME 键盘（insets=303 CSS px）时输入区上移到键盘上方，设置弹层（高 441 CSS px）仍完整显示在键盘上方；360×800 欢迎页 2×2 且输入区常驻。
 - **未验证**：真实 DeepSeek/OpenAI/Claude/Gemini 端点与真实 Key（本会话没有可用凭据）；真实模型下的工具调用稳定性、真实上下文缓存命中与计费。若你有可用网关，可在设置里填入后按同样的写章流程做首次真实 smoke。
 
 ## 已知未做 / 后续
@@ -114,6 +134,7 @@ pnpm build
 - 真实模型 smoke、真实网关兼容性/输出质量验证、用量与缓存命中统计（当前无 token/cache 仪表盘）；
 - 作品重命名/删除 UI（仓储已有）、作品导入/合并、zip 导出（当前仅 MD/JSON 单文档/作品导出）；
 - 多设备同步、云同步、登录；提示词/插件市场；向量检索；
+- 模型用途分工（例如写作/摘要分别指定不同模型，目前只区分连接与当前模型）；远端模型列表缓存；各厂商原生协议（Anthropic/Responses 等，目前统一 OpenAI 兼容 `/models` + `/chat/completions`）；
 - 质量闸、章节契约、自动审校/重写、候选审批队列、后台自动摘要任务——按产品边界明确不做；
 - 上下文压缩阈值为字符粗估常量（`compaction.ts`），不是精确 tokenizer 计数；后续可做成按模型配置。
 

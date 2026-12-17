@@ -2,6 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { runAgentTurn } from '../core/agent.js';
 import { compactSessionContext } from '../core/compaction.js';
 import { newId } from '../core/ids.js';
+import {
+  catalogFromLegacySettings,
+  createDefaultModelCatalog,
+  EMPTY_MODEL_CATALOG,
+  isDefaultLegacySettings,
+  normalizeModelCatalog,
+  resolveActiveModel,
+  type ModelCatalog,
+} from '../core/model-catalog.js';
 import type { HarnessRepository } from '../core/repository.js';
 import type { ChatMessage, ModelSettings, Session, SessionMode, StoredDocument, StoredMessage, Work } from '../core/types.js';
 import { createIdbRepository, openHarnessDatabase } from '../store/db.js';
@@ -23,6 +32,7 @@ export function useHarness() {
   const [currentSession, setCurrentSession] = useState<Session | null>(null);
   const [messages, setMessages] = useState<StoredMessage[]>([]);
   const [documents, setDocuments] = useState<StoredDocument[]>([]);
+  const [catalog, setCatalog] = useState<ModelCatalog>(EMPTY_MODEL_CATALOG);
   const [settings, setSettings] = useState<ModelSettings | null>(null);
   const [running, setRunning] = useState(false);
   const [liveMessage, setLiveMessage] = useState<ChatMessage | null>(null);
@@ -67,13 +77,24 @@ export function useHarness() {
         if (disposed) return;
         const repo = createIdbRepository(db);
         repoRef.current = repo;
-        const [list, storedSettings, storedWorks] = await Promise.all([
+        const [list, storedSettings, storedWorks, storedCatalog] = await Promise.all([
           repo.listSessions(),
           repo.getSettings(),
           repo.listWorks(),
+          repo.getModelCatalog(),
         ]);
         if (disposed) return;
-        setSettings(storedSettings);
+        const initialCatalog =
+          storedCatalog === null
+            ? isDefaultLegacySettings(storedSettings)
+              ? createDefaultModelCatalog()
+              : catalogFromLegacySettings(storedSettings)
+            : storedCatalog;
+        if (storedCatalog === null) await repo.saveModelCatalog(initialCatalog);
+        if (disposed) return;
+        const normalizedCatalog = normalizeModelCatalog(initialCatalog);
+        setCatalog(normalizedCatalog);
+        setSettings(resolveActiveModel(normalizedCatalog)?.settings ?? null);
         setWorks(storedWorks);
         let all = list;
         if (all.length === 0) {
@@ -217,7 +238,7 @@ export function useHarness() {
     const session = currentSession;
     if (repo === null || session === null || running) return;
     if (settings === null || settings.baseUrl.trim() === '' || settings.model.trim() === '') {
-      setError('先在左下角配置模型连接，再压缩上下文。');
+      setError('先在左下角模型设置里选择可用连接和模型，再压缩上下文。');
       setSettingsOpen(true);
       return;
     }
@@ -268,7 +289,7 @@ export function useHarness() {
       const session = currentSession;
       if (repo === null || session === null || running) return;
       if (settings === null || settings.baseUrl.trim() === '' || settings.model.trim() === '') {
-        setError('先在左下角配置模型连接，再开始写作。');
+        setError('先在左下角模型设置里选择连接、填写 API Key 并添加模型，再开始写作。');
         setSettingsOpen(true);
         return;
       }
@@ -368,11 +389,13 @@ export function useHarness() {
     abortRef.current?.abort();
   }, []);
 
-  const saveSettings = useCallback(async (next: ModelSettings): Promise<void> => {
+  const saveCatalog = useCallback(async (next: ModelCatalog): Promise<void> => {
     const repo = repoRef.current;
     if (repo === null) return;
-    await repo.saveSettings(next);
-    setSettings(await repo.getSettings());
+    const normalized = normalizeModelCatalog(next);
+    await repo.saveModelCatalog(normalized);
+    setCatalog(normalized);
+    setSettings(resolveActiveModel(normalized)?.settings ?? null);
   }, []);
 
   const handleDocumentsChanged = useCallback((next: StoredDocument[]): void => {
@@ -387,7 +410,10 @@ export function useHarness() {
     currentSession,
     messages,
     documents,
+    catalog,
     settings,
+    activeConnectionName:
+      catalog.connections.find((connection) => connection.id === catalog.activeConnectionId)?.name ?? null,
     running,
     liveMessage,
     runStatus,
@@ -413,7 +439,7 @@ export function useHarness() {
     sendMessage,
     retryLast,
     stop,
-    saveSettings,
+    saveCatalog,
     handleDocumentsChanged,
   };
 }

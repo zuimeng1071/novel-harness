@@ -6,6 +6,7 @@ interface SidebarProps {
   sessions: Session[];
   currentId: string | null;
   settings: ModelSettings | null;
+  connectionName?: string | null;
   open: boolean;
   onClose: () => void;
   onNew: () => void;
@@ -19,6 +20,7 @@ export function Sidebar({
   sessions,
   currentId,
   settings,
+  connectionName = null,
   open,
   onClose,
   onNew,
@@ -100,10 +102,10 @@ export function Sidebar({
         </nav>
         <div className="sidebar__footer">
           <button type="button" className="model-button" onClick={onOpenSettings}>
-            <span className="model-button__dot" aria-hidden="true" />
+            <span className={`model-button__dot${settings === null ? ' model-button__dot--unset' : ''}`} aria-hidden="true" />
             <span className="model-button__text">
-              <span className="model-button__label">模型设置</span>
-              <span className="model-button__value">{settings?.model || '还没有配置模型'}</span>
+              <span className="model-button__label">{connectionName ?? '模型设置'}</span>
+              <span className="model-button__value">{settings?.model || '未配置模型'}</span>
             </span>
             <span className="model-button__arrow"><IconArrowRight size={15} /></span>
           </button>

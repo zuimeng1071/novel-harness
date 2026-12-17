@@ -1,6 +1,20 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { ModelSettings } from './types.js';
 
+/** 规范化用户填写的接口根地址：去掉首尾空白/末尾斜线；误贴完整 /chat/completions 时退回根地址。 */
+export function normalizeBaseUrl(raw: string): string {
+  let url = raw.trim().replace(/\/+$/, '');
+  if (/\/chat\/completions$/i.test(url)) {
+    url = url.replace(/\/chat\/completions$/i, '');
+  }
+  return url.replace(/\/+$/, '');
+}
+
+/** 把相对路径接到 Base URL 后（Base URL 可能带 /v1、/api/v3 等路径）。 */
+export function endpointUrl(baseUrl: string, path: string): string {
+  return `${normalizeBaseUrl(baseUrl)}/${path.replace(/^\/+/, '')}`;
+}
+
 export function parseCustomHeaders(raw: string): Record<string, string> {
   const text = raw.trim();
   if (text === '') return {};
@@ -25,11 +39,12 @@ export function parseCustomHeaders(raw: string): Record<string, string> {
 
 /** 从设置创建 OpenAI 兼容模型；只注入传入的 fetch（测试/平台适配器）与请求头。 */
 export function createHarnessModel(settings: ModelSettings, fetchImpl?: typeof fetch) {
-  if (settings.baseUrl.trim() === '') throw new Error('请先在设置里填写模型 Base URL');
+  const baseUrl = normalizeBaseUrl(settings.baseUrl);
+  if (baseUrl === '') throw new Error('请先在设置里填写模型 Base URL');
   if (settings.model.trim() === '') throw new Error('请先在设置里填写模型名');
   const provider = createOpenAICompatible({
     name: 'novel-harness',
-    baseURL: settings.baseUrl.trim(),
+    baseURL: baseUrl,
     apiKey: settings.apiKey,
     headers: parseCustomHeaders(settings.headersJson),
     ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),

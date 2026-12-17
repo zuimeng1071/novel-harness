@@ -1,4 +1,5 @@
 import type { ModelSettings, Session, SessionMode, StoredDocument, StoredMessage, Work } from '../core/types.js';
+import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { newId } from '../core/ids.js';
 import type { CreateSessionInput, HarnessRepository } from '../core/repository.js';
@@ -19,12 +20,15 @@ export function normalizeModelSettings(raw: Partial<ModelSettings> | null | unde
 /** 测试与内存演示使用的仓库实现；行为与 IndexedDB 版一致。 */
 export function createMemoryRepository(seed?: {
   settings?: Partial<ModelSettings>;
+  catalog?: ModelCatalog;
 }): HarnessRepository & { reset(): void } {
   const sessions = new Map<string, Session>();
   const works = new Map<string, Work>();
   const messages = new Map<string, StoredMessage>();
   const documents = new Map<string, StoredDocument>();
   let settings: ModelSettings = normalizeModelSettings(seed?.settings);
+  let modelCatalog: ModelCatalog | null =
+    seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);
 
   const docKey = (workspaceId: string, path: string): string => `${workspaceId}\u0000${path}`;
   const touch = (id: string, at: number): void => {
@@ -147,12 +151,19 @@ export function createMemoryRepository(seed?: {
     async saveSettings(next) {
       settings = normalizeModelSettings(next);
     },
+    async getModelCatalog() {
+      return modelCatalog === null ? null : normalizeModelCatalog(modelCatalog);
+    },
+    async saveModelCatalog(catalog) {
+      modelCatalog = normalizeModelCatalog(catalog);
+    },
     reset() {
       sessions.clear();
       works.clear();
       messages.clear();
       documents.clear();
       settings = normalizeModelSettings(seed?.settings);
+      modelCatalog = seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);
     },
   };
 }

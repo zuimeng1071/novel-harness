@@ -1,4 +1,3 @@
-import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { MODE_OPTIONS } from '../core/modes.js';
 import { Chat } from './Chat.js';
 import { EnumSelect } from './Select.js';
@@ -20,6 +19,7 @@ export function App() {
         sessions={h.sessions}
         currentId={session?.id ?? null}
         settings={h.settings}
+        connectionName={h.activeConnectionName}
         open={h.sidebarOpen}
         onClose={() => h.setSidebarOpen(false)}
         onNew={() => void h.newSession()}
@@ -106,9 +106,9 @@ export function App() {
 
       <SettingsDialog
         open={h.settingsOpen}
-        settings={h.settings ?? DEFAULT_MODEL_SETTINGS}
+        catalog={h.catalog}
         onClose={() => h.setSettingsOpen(false)}
-        onSave={h.saveSettings}
+        onSave={h.saveCatalog}
       />
     </div>
   );

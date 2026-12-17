@@ -24,19 +24,22 @@ React UI (src/app) ──useHarness──> core/agent.runAgentTurn ──AI SDK 
 src/
   core/
     types.ts             Session / Work / StoredMessage / StoredDocument / ModelSettings
-    repository.ts        仓储接口（会话、消息、作品、文档、设置）
+    repository.ts        仓储接口（会话、消息、作品、文档、旧设置、模型目录）
     ids.ts               id 生成
     modes.ts             四种技能提示词与 MODE_OPTIONS
     prompts.ts           buildSystemPrompt（稳定前缀）+ buildTurnContext（每轮尾部）
     tools.ts             createWritingTools：8 个 AI SDK tool + 路径校验
     workspace.ts         路径规范化、字数、章节路径、故事上下文汇总
     history.ts           trimMessagesForModel（60k 字符兜底裁剪）
-    model-http.ts        parseCustomHeaders、createHarnessModel（OpenAI 兼容 provider）
+    model-http.ts        normalizeBaseUrl / endpointUrl / parseCustomHeaders / createHarnessModel
+    provider-presets.ts  9 个快捷厂商模板（DeepSeek/OpenAI/OpenRouter/…/自定义）
+    model-catalog.ts     连接+模型数据结构、默认目录、旧设置迁移、规范化、当前模型解析
+    model-service.ts     fetchModelList、testModelConnection、/models 解析、HTTP/网络错误映射
     retrying-fetch.ts    首包前自动重试包装 fetch
     compaction.ts        自动/手动上下文压缩、notice、可见消息选择
     agent.ts             runAgentTurn：持久化用户消息 → 压缩 → 组上下文 → streamText 工具循环 → 存 assistant
   store/
-    db.ts                IndexedDB `novel-harness` v2，idb 封装
+    db.ts                IndexedDB `novel-harness` v3，idb 封装（含 modelCatalog）
     memory.ts            测试/演示用内存仓储 + 设置归一化
   platform/
     fetch.ts             resolvePlatformFetch：Electron 桥 / Android 桥 / 浏览器 fetch
@@ -52,7 +55,7 @@ src/
     Select.tsx           统一自定义枚举下拉
     WorkspaceSwitcher.tsx 顶栏作品绑定菜单（切换/新建/解绑/打开文档）
     WorkspacePanel.tsx   作品文档列表 + Markdown 编辑 + 导出
-    SettingsDialog.tsx   Base URL / API Key / 模型名 / 自定义请求头
+    SettingsDialog.tsx   模型与连接：多连接/多模型、快捷模板、测试连接、获取模型列表、自定义头
     icons.tsx            内联 SVG 图标集
     markdown.ts          marked + DOMPurify
     styles.css           响应式样式
@@ -62,17 +65,17 @@ electron/
   preload.cjs            contextBridge 暴露最小 API
 android/                 Capacitor 7.6.9 工程（appId com.novelharness.app）
   app/src/main/java/com/novelharness/app/
-    MainActivity.java    安全区/键盘 inset、原生文件桥注册
+    MainActivity.java    edge-to-edge、系统栏/键盘 inset + __novelHost 主动查询、原生桥注册
     SseStreamBridge.java 原生流：逐块 base64 → JS；首块前 HTTP 错误提前 emitError
     FileSaveBridge.java  原生文件导出
 scripts/
   desktop.mjs / desktop-dev.mjs  Electron 启动
   build-android.mjs              构建 Web → cap sync → Gradle → output/
-tests/                   Vitest：core、agent、retrying-fetch、platform-fetch、advanced
+tests/                   Vitest：core、agent、model-catalog、retrying-fetch、platform-fetch、advanced
 docs/                    research / product / architecture
 ```
 
-## 数据模型（IndexedDB v2）
+## 数据模型（IndexedDB v3）
 
 数据库名 `novel-harness`，stores：
 
@@ -83,6 +86,7 @@ docs/                    research / product / architecture
 | `messages` | `id` | `StoredMessage`；index `by-session(sessionId)` |
 | `documents` | `[workspaceId, path]` | `StoredDocument`（`workspaceId` 现在就是作品 id） |
 | `settings` | `key` | `{ key, value: ModelSettings }` |
+| `modelCatalog` | `key` | `{ key: 'catalog', value: ModelCatalog }`（v3 新增；连接 + 模型 + 当前选中一对） |
 
 ```ts
 type SessionMode = 'idea' | 'framework' | 'short' | 'long'
@@ -110,11 +114,34 @@ interface StoredMessage { // 角色仅 'user' | 'assistant'
 
 interface StoredDocument { workspaceId: string; path: string; title: string; content: string; createdAt: number; updatedAt: number }
 interface ModelSettings { baseUrl: string; apiKey: string; model: string; headersJson: string }
+
+// IndexedDB v3 `modelCatalog`：连接与模型分层，active 指向当前生效的一对
+interface ModelProfile { id: string; modelId: string; label?: string; createdAt: number; updatedAt: number }
+interface ModelConnection {
+  id: string; name: string; presetId: string;
+  baseUrl: string; apiKey: string; headersJson: string;
+  models: ModelProfile[]; createdAt: number; updatedAt: number;
+}
+interface ModelCatalog { connections: ModelConnection[]; activeConnectionId: string | null; activeModelId: string | null }
 ```
 
 - **v1 → v2 迁移**：v1 每个会话自动有 `workspaceId = ws-...`。升级时把每个会话的工作区迁成 `works` 记录（id 不变），会话仍指向同一 id，旧文档的 `[workspaceId, path]` 无需搬动；新会话默认 `workspaceId: null`。
+- **v2 → v3 迁移**：只新增 `modelCatalog` store；旧扁平 `settings` 在初始化时转换（`catalogFromLegacySettings`）。未改动的默认设置生成 DeepSeek 快捷连接（含示例模型）；改过的设置生成自定义/推断厂商的一条连接 + 原模型，随后写入 `modelCatalog`。此后 UI 只读写目录，`settings` 仅作迁移来源保留。
 - **删除会话**只删该会话的消息，不删作品与文档。`deleteWork` 会删作品及其文档并解绑引用它的会话（当前 UI 未暴露删除作品，仓储/内存实现已有）。
 - API Key 原样存在本机 `settings`（不加密、不写日志、不进导出）。作品/消息等全部是本机 IndexedDB；无服务端。
+- `modelCatalog` 里的 API Key 同样只在本机 IndexedDB（明文、不写日志、不进导出）；自定义请求头中显式 `Authorization` 优先于连接上的 API Key。
+
+## 模型配置与连接服务
+
+- **预设**（`provider-presets.ts`）：9 个 OpenAI 兼容模板，按顺序 DeepSeek 官方（默认）、OpenAI 官方、OpenRouter、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关。模板只含地址、示例模型名、Key 占位提示和说明，不含任何密钥；`inferProviderPresetId` 供旧设置迁移与兜底使用。
+- **目录**（`model-catalog.ts`）：`normalizeModelCatalog` 清洗 id/空值/重复模型、去重并保证 active 指向有效连接+模型；`resolveActiveModel` 产出 agent/compaction 使用的 `ModelSettings`；`ensureActiveModelSelection` 在删除当前模型/连接后回退到第一条有模型连接。app 的 `useHarness` 持有 `catalog` 派生 `settings` 与 `activeConnectionName`，`saveCatalog` 持久化后再解析；`Sidebar` 底部显示「连接名 / 模型 ID」。
+- **设置弹层**（`SettingsDialog.tsx`）：打开时深拷贝 catalog 为草稿（取消不污染当前状态）；新建连接先选预设，再填连接名/URL/Key/自定义头；模型区可点击切换当前、移除、手动添加、从网关拉取后搜索添加（已存在则切为当前）。保存前校验每个连接名称、URL 协议、请求头 JSON，并保证至少当前有一个模型；有未保存草稿时顶部/底部给出可读错误。设置弹层通过 `field-with-action` 眼睛图标 SVG 切换 Key 明文/密码显示。
+- **模型服务**（`model-service.ts`）：
+  - `fetchModelList`: `GET {normalizeBaseUrl(baseUrl)}/models`；`normalizeBaseUrl` 去掉末尾 `/` 与误贴的 `/chat/completions`；解析 `data[]`/`models[]`/字符串数组，去重排序；
+  - `testModelConnection`: 先 `/models`（无生成成本）；遇到 `ModelCatalogHttpError` 404/405/501 且提供了 `modelId` 时才回退 `POST /chat/completions`（`stream:false`、单条短 prompt，不带 temperature）；401/403/429/网络错误不掩盖；
+  - 请求头：自定义头优先，没有显式 `Authorization` 才注入 `Bearer apiKey`；15s 超时（chat 回退 35s），可传入 AbortSignal；网络错误映射成含排查提示的可读文本，绝不拼接密钥。
+  - Electron/Android 原生桥在首块前把 HTTP 错误 reject 为 `HTTP <status>：<body>`；`requestText` 将它还原为带 `status` 的 `ModelCatalogHttpError`，因此 GET `/models` 在原生桥下同样能触发 404→chat 回退和友好错误提示。
+  - 所有测试使用注入的假 fetch；桌面与 Android 原生桥实测了 GET `/models`、测试连接和模型拉取。
 
 ## 模型链路（AI SDK）
 
@@ -202,13 +229,15 @@ interface ModelSettings { baseUrl: string; apiKey: string; model: string; header
 
 - `SseStreamBridge.java`：`HttpURLConnection` 在工作线程读原始字节，base64 经 `evaluateJavascript` 推给页面；JS 的 `window.__novelStream` 回调在 `createAndroidFetch` 中解码成 `Uint8Array`。
 - **HTTP >=400**：先读最多约 1.2KB 错误正文并 `emitError("HTTP <status>：<detail>")`，不再把错误 JSON 当 SSE 灌入解析器；Android 12 不支持 `ByteArrayOutputStream.toString(Charset)`，用 `new String(toByteArray(), UTF_8)`。
-- `MainActivity` 推送键盘/安全区 inset 到 CSS 变量；`FileSaveBridge` 支持原生导出；`FileSaveBridge`、`SseStreamBridge` 名已从旧项目改名。
+- **edge-to-edge 与安全区（`MainActivity`）**：所有版本调用 `WindowCompat.setDecorFitsSystemWindows(window, false)`，状态栏/导航栏透明、禁止对比度遮罩、`WindowInsetsControllerCompat` 启用深色图标；Android 12 真机 `targetSdk 35` 实测 WebView 铺满 1080×2400，`systemBars` 给出 top=36 CSS px、bottom=40 CSS px。
+- **inset 双路传递**：`ViewCompat.setOnApplyWindowInsetsListener(webView)` 读取 `systemBars()` 与 `ime()`（按 density 转 CSS px），更新 `volatile` 字段后 `evaluateJavascript` 推送 `__novelSetSafeInsets/__novelSetKeyboardInset`；同时注入 `window.__novelHost.getInsets()` 返回 JSON。`android-env.ts` 在启动、`pageshow`、`focus`、`resize`、`orientationchange`、`visibilitychange` 以及两个延迟点主动拉取，避免首屏 insets 回调早于页面脚本注册而丢失（实际修过此问题：冷启动/唤醒时 bottom 曾为 0）。写入 `--native-safe-top/bottom`、`--kb-inset`。
+- `FileSaveBridge` 支持原生导出；`FileSaveBridge`、`SseStreamBridge` 名已从旧项目改名。
 - `polyfills.ts` 在挂载前补 `AbortSignal.any` 与 `AbortSignal.prototype.throwIfAborted`（Android 12 WebView 缺少这些新 API）。
 - 构建：`pnpm build && pnpm exec cap sync android` 后用 Gradle `assembleDebug`；`pnpm android:build` 已串起并把 APK 复制到 `output/`，可用 `GRADLE_OFFLINE=1` 离线构建。SDK 路径放 `android/local.properties`（已忽略）或 `ANDROID_HOME`；JDK 用 `JAVA_HOME`（21）。
 
 ## UI 状态与布局
 
-- `useHarness` 持有 sessions/works/currentSession/messages/documents/settings/running/liveMessage/runStatus/error/canRetry；操作完成后重新从仓储读取，UI 不保留可漂移的副本。
+- `useHarness` 持有 sessions/works/currentSession/messages/documents/catalog/settings（从 catalog 解析的当前连接+模型）/activeConnectionName/running/liveMessage/runStatus/error/canRetry；操作完成后重新从仓储读取，UI 不保留可漂移的副本。
 - `sendMessage` 优先识别精确的 `/compact`，其余交给 `executeTurn`；`retryLast` 只在 `canRetry` 时调用 `executeTurn('', true)`；`bindWork`/`createWork` 更新会话绑定和文档列表（运行中不允许切绑定）。
 - `Chat` 维持输入草稿、自动滚动与 textarea 自适应高度；错误卡片用 SVG 图标和重试按钮。
 - `MessageView`：
@@ -219,23 +248,24 @@ interface ModelSettings { baseUrl: string; apiKey: string; model: string; header
 - `Select.tsx` 是统一枚举下拉（role listbox、Esc/方向键/Enter/Space、外部点击关闭、对勾与高亮）；顶栏模式使用它；没有原生 `<select>`。
 - 图标全部在 `icons.tsx`（内联 SVG 组件，继承 currentColor）；按钮/菜单/发送/停止/重试均用 SVG，不用字符/emoji。
 - CSS 响应式：
-  - `.app-shell { position: fixed; inset: 0; }` 固定视口，避免 Android 旧 WebView 无 `dvh` 或整页高度撑开；`.app-main → .chat` column，`.chat__scroll { flex:1; min-height:0; overflow-y:auto }`，`.composer-wrap { flex:0 0 auto }` 永远贴底；
-  - `.composer-wrap` padding-bottom 计入 `--kb-inset` / `--safe-bottom`；欢迎页在滚动区内 2×2 紧凑卡片，手机无需滚动即可看到输入框；
+  - `:root` 定义 `--native-safe-top/bottom`、`--safe-top: max(--native-safe-top, env(safe-area-inset-top, 0px))`、`--safe-bottom` 同理、`--kb-inset`；`app-shell` 固定视口并留 `--safe-top`；`.app-main → .chat` column，`.chat__scroll { flex:1; min-height:0; overflow-y:auto }`，`.composer-wrap { flex:0 0 auto }` 永远贴底；
+  - `.composer-wrap` padding-bottom = `10px + max(--kb-inset, --safe-bottom)`（手机 `8px + max(...)`）：键盘弹起时让完整 IME，隐藏时让导航栏，避免相加导致重复空白；`.workspace` 的 `bottom` 与 `.modal-backdrop` 的 bottom padding 同样使用 `max(--kb-inset, --safe-bottom)`；手机 `.sidebar` 固定 `top: --safe-top; bottom: --safe-bottom`，品牌与底部模型入口不会进入通知栏/导航栏；欢迎页在滚动区内 2×2 紧凑卡片；
   - `@media (max-width:820px)`：侧栏变浮层、欢迎卡 2 列、卡片 hint/footnote 隐藏；`@media (max-width:520px)`：缩小顶栏控件、隐藏作品计数与下拉箭头等；
-  - `.workspace` 手机全宽，底部操作在安全区内；弹层最大高度受视口可用高度约束。
-- `SettingsDialog` 仅 Base URL/API Key/模型/自定义头；底部说明「不发送 temperature 等采样参数」。
+  - `.workspace` 手机全宽，底部操作在安全区内；弹层最大高度受视口可用高度（含 IME）约束；设置弹层自身 flex 布局，`.settings-layout` 内部滚动，底部保存/取消始终可见。
+- `SettingsDialog` 为「模型与连接」：桌面两栏（连接列表 + 编辑区），手机连接列表横向滚动、编辑区在下方，弹层整体在 `.settings-layout` 滚动；底部说明「不发送 temperature 等采样参数」。旧扁平弹层已被替换，`ModelSettings` 仅作运行时最小配置结构。
 
 ## 测试与验证
 
-- `pnpm test`：32 个 Vitest 用例（以实际运行结果为准）：
+- `pnpm test`：43 个 Vitest 用例（以实际运行结果为准）：
   - `core.test.ts`：路径安全、字数、章节路径、故事上下文、历史裁剪、内存/IndexedDB 仓储（作品/会话/文档解耦与删除语义）、设置归一化。
   - `agent.test.ts`：自定义头解析、纯文本回复/标题/落库、工具写章+tool result、401 无空 assistant、多轮工具历史回放、停止保留部分、自动重试状态与 metadata。
   - `retrying-fetch.test.ts`：5xx/429 重试后成功、4xx 不重试、网络错误用尽、取消等待。
   - `platform-fetch.test.ts`：原生桥首块前错误触发 fetch reject 进而重试、401 不重试、首块后错误进入流、首块前取消。
   - `harness-advanced.test.ts`：未绑定会话工具新建/绑定作品；工具切换作品；稳定前缀/独立动态上下文；手动/自动压缩与阈值；摘要进入系统提示；重试/手动重试不重复用户消息、排除失败残缺回复。
+  - `model-catalog.test.ts`：9 个快捷模板与默认 DeepSeek；目录规范化/连接模型隔离/active 回退；默认与自定义旧设置迁移；内存与 IndexedDB 持久化；请求头优先级；`/models` 解析排序与测试连接、404 chat 回退（不发送 temperature）、原生桥 HTTP 错误映射、401 不掩盖、网络/非 JSON 错误。
 - 手动/自动化真机：
-  - Electron 开发窗（CDP 9333）真实窗口操作 + 本地 mock 网关：绑定作品、写章、作品面板、`/compact`、503 自动重试状态、手动重试。
-  - Android 真机（Lenovo L71091，Android 12，360×724 CSS）：通过 `adb` 安装 debug APK、`adb forward` 到 WebView CDP、`adb reverse` 到 PC mock；验证了欢迎页/菜单、绑定新作品、写章、作品面板、`/compact`、AbortSignal 垫片、503 首包前自动重试与手动重试，以及 360 宽下输入区常驻。
+  - Electron 开发窗（CDP 9333）真实窗口操作 + 本地 mock 网关：绑定作品、写章、作品面板、`/compact`、503 自动重试状态、手动重试；模型设置迁移旧配置、测试连接（70ms/3 模型）、拉取/添加模型、9 个快捷模板、新建第二连接、切回旧连接与刷新持久化。
+  - Android 真机（Lenovo L71091，Android 12，targetSdk 35，360×800 CSS）：通过 `adb` 安装 debug APK、`adb forward` 到 WebView CDP、`adb reverse` 到 PC mock；验证了作品/写章/作品面板、`/compact`、AbortSignal 垫片、503 首包前自动重试与手动重试；edge-to-edge 下 `host.getInsets` 返回 top=36/bottom=40，`--safe-*` 生效、状态栏/导航栏图标深色可见、侧栏/设置弹层均在安全区内；真实 LatinIME 键盘弹起时 host 报告 keyboard=303 CSS px、窗口 innerHeight 仍为 800、composer 顶移到键盘上方且设置弹层收缩到 441 px 完整显示；模型设置测试连接经原生桥成功（42ms/3 模型），保存 `mock-writer` 后刷新/冷启动保持；早先 360×724 视口下欢迎页 2×2 与输入区常驻也通过。
 - **限制**：全部模型证据来自本地 mock OpenAI 兼容服务；没有用真实 DeepSeek/OpenAI 等厂商端点验证（无可用凭据），因此真实网关兼容性、真实上下文窗口/缓存命中与输出质量仍未验证。Electron 二进制在本机网络下载失败，当前开发环境使用手动复制的 Electron 45 二进制，不在 git 中。
 
 ## 已知未做/后续
@@ -245,3 +275,4 @@ interface ModelSettings { baseUrl: string; apiKey: string; model: string; header
 - zip 导出、云同步、多设备冲突解决；
 - 向量检索、自动摘要后台任务、风格/一致性自动审校（仍按产品边界不做强制质量闸）；
 - 压缩摘要的 token 级预算与可配置阈值（当前常量在 `compaction.ts`）。
+- 模型用途分工（写作/摘要/压缩分别指定模型）、厂商原生协议（Anthropic/Responses 等，目前全部走 OpenAI 兼容 `/models` + `/chat/completions`）、模型列表缓存/自动刷新。

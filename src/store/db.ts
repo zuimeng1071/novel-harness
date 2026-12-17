@@ -2,15 +2,21 @@ import { openDB, deleteDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { CreateSessionInput, HarnessRepository } from '../core/repository.js';
 import { newId } from '../core/ids.js';
 import type { ModelSettings, Session, StoredDocument, StoredMessage, Work } from '../core/types.js';
+import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { normalizeModelSettings } from './memory.js';
 
 export const DATABASE_NAME = 'novel-harness';
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
 
 interface SettingsRow {
   key: string;
   value: ModelSettings;
+}
+
+interface ModelCatalogRow {
+  key: string;
+  value: ModelCatalog;
 }
 
 interface NovelHarnessDB extends DBSchema {
@@ -34,6 +40,10 @@ interface NovelHarnessDB extends DBSchema {
   settings: {
     key: string;
     value: SettingsRow;
+  };
+  modelCatalog: {
+    key: string;
+    value: ModelCatalogRow;
   };
 }
 
@@ -74,6 +84,9 @@ export async function openHarnessDatabase(name = DATABASE_NAME): Promise<Harness
             }
           });
         }
+      }
+      if (!db.objectStoreNames.contains('modelCatalog')) {
+        db.createObjectStore('modelCatalog', { keyPath: 'key' });
       }
     },
   });
@@ -244,6 +257,13 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
     async saveSettings(settings) {
       const normalized = normalizeModelSettings(settings);
       await db.put('settings', { key: 'model', value: normalized });
+    },
+    async getModelCatalog() {
+      const row = await db.get('modelCatalog', 'catalog');
+      return row === undefined ? null : normalizeModelCatalog(row.value);
+    },
+    async saveModelCatalog(catalog) {
+      await db.put('modelCatalog', { key: 'catalog', value: normalizeModelCatalog(catalog) });
     },
   };
 }
