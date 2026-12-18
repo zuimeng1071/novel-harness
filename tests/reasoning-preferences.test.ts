@@ -167,6 +167,7 @@ describe('generation preferences', () => {
     expect(
       normalizeGenerationPreferences({
         autoCompact: false,
+        autoCompactThresholdPercent: 70,
         autoCompactThresholdChars: 999_999,
         maxSteps: 99,
         maxRetries: -3,
@@ -174,31 +175,41 @@ describe('generation preferences', () => {
       }),
     ).toEqual({
       autoCompact: false,
-      autoCompactThresholdChars: 400_000,
-      maxSteps: 24,
+      autoCompactThresholdPercent: 70,
       maxRetries: 0,
-      contextWindowTokens: 128_000,
     });
-    expect(normalizeGenerationPreferences({ autoCompactThresholdChars: 31_337.6 }).autoCompactThresholdChars).toBe(31_338);
+    // 旧版只存了字符阈值/全局窗口/步骤上限的偏好：新字段回退默认 60%，旧字段不再生效。
+    expect(
+      normalizeGenerationPreferences({ autoCompactThresholdChars: 31_337.6, contextWindowTokens: 64_000, maxSteps: 3 }),
+    ).toEqual({
+      autoCompact: true,
+      autoCompactThresholdPercent: 60,
+      maxRetries: 2,
+    });
+    expect(normalizeGenerationPreferences({ autoCompactThresholdPercent: 65 }).autoCompactThresholdPercent).toBe(60);
+    expect(normalizeGenerationPreferences({ autoCompactThresholdPercent: 90 }).autoCompactThresholdPercent).toBe(90);
   });
 
   it('validates user-entered values before saving', () => {
     expect(validateGenerationPreferences(DEFAULT_GENERATION_PREFERENCES)).toBeNull();
-    expect(validateGenerationPreferences({ ...DEFAULT_GENERATION_PREFERENCES, maxSteps: 1.5 })).toContain('单轮最大步骤');
-    expect(validateGenerationPreferences({ ...DEFAULT_GENERATION_PREFERENCES, autoCompactThresholdChars: 15_000 })).toContain(
+    expect(validateGenerationPreferences({ ...DEFAULT_GENERATION_PREFERENCES, autoCompactThresholdPercent: 65 })).toContain(
+      '自动压缩阈值',
+    );
+    expect(validateGenerationPreferences({ ...DEFAULT_GENERATION_PREFERENCES, autoCompactThresholdPercent: 45 })).toContain(
+      '自动压缩阈值',
+    );
+    expect(validateGenerationPreferences({ ...DEFAULT_GENERATION_PREFERENCES, autoCompactThresholdPercent: 60.5 })).toContain(
       '自动压缩阈值',
     );
     expect(validateGenerationPreferences({ ...DEFAULT_GENERATION_PREFERENCES, maxRetries: 5 })).toContain('自动重试次数');
-    expect(validateGenerationPreferences({ ...DEFAULT_GENERATION_PREFERENCES, contextWindowTokens: 0 })).toContain('上下文窗口');
+    expect(validateGenerationPreferences({ ...DEFAULT_GENERATION_PREFERENCES, maxRetries: 1.5 })).toContain('自动重试次数');
   });
 
   it('persists preferences in memory and IndexedDB, resetting to defaults when absent', async () => {
     const custom: GenerationPreferences = {
       autoCompact: false,
-      autoCompactThresholdChars: 31_000,
-      maxSteps: 5,
+      autoCompactThresholdPercent: 70,
       maxRetries: 1,
-      contextWindowTokens: 64_000,
     };
     const memory = createMemoryRepository();
     expect(await memory.getGenerationPreferences()).toEqual(DEFAULT_GENERATION_PREFERENCES);
@@ -220,7 +231,7 @@ describe('generation preferences', () => {
     }
   });
 
-  it('applies maxSteps and maxRetries preferences to a real agent turn', async () => {
+  it('keeps calling tools beyond the old eight-step limit until the model finishes naturally', async () => {
     const repo = createMemoryRepository();
     const work = await repo.createWork({ title: '杂役剑式' });
     const session = await repo.createSession({ mode: 'long', workspaceId: work.id });
@@ -245,7 +256,7 @@ describe('generation preferences', () => {
     let calls = 0;
     const fetchImpl = (async () => {
       calls += 1;
-      return sseResponse(toolCallEvents);
+      return calls <= 10 ? sseResponse(toolCallEvents) : plainStream('这一轮自然结束。');
     }) as typeof fetch;
     const result = await runAgentTurn({
       repo,
@@ -253,12 +264,12 @@ describe('generation preferences', () => {
       userText: '写第一章',
       settings: baseSettings,
       fetchImpl,
-      preferences: { maxSteps: 1, maxRetries: 0 },
+      preferences: { maxRetries: 0 },
     });
     expect(result.error).toBeNull();
-    expect(calls).toBe(1);
+    expect(calls).toBe(11);
     const messages = await repo.listMessages(session.id);
-    expect(messages.at(-1)?.metadata?.usage?.steps).toBe(1);
+    expect(messages.at(-1)?.metadata?.usage?.steps).toBe(11);
     expect((await repo.listDocuments(work.id)).map((doc) => doc.path)).toContain('chapters/001-一只碗.md');
   });
 
@@ -306,8 +317,9 @@ describe('generation preferences', () => {
       session: sessionOff,
       userText: '继续写',
       settings: baseSettings,
+      contextWindowTokens: 32_000,
       fetchImpl: (async () => plainStream('收到。')) as typeof fetch,
-      preferences: { autoCompact: false, autoCompactThresholdChars: 16_000, maxRetries: 0 },
+      preferences: { autoCompact: false, autoCompactThresholdPercent: 60, maxRetries: 0 },
       summarize: async () => {
         offSummaries += 1;
         return '不应使用';
@@ -326,8 +338,9 @@ describe('generation preferences', () => {
       session: sessionOn,
       userText: '继续写',
       settings: baseSettings,
+      contextWindowTokens: 32_000,
       fetchImpl: (async () => plainStream('收到。')) as typeof fetch,
-      preferences: { autoCompact: true, autoCompactThresholdChars: 16_000, maxRetries: 0 },
+      preferences: { autoCompact: true, autoCompactThresholdPercent: 60, maxRetries: 0 },
       summarize: async () => {
         onSummaries += 1;
         return '旧对话摘要';

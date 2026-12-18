@@ -7,6 +7,10 @@ import {
   inferProviderPresetId,
 } from './provider-presets.js';
 import { DEFAULT_MODEL_SETTINGS, type ModelSettings } from './types.js';
+import {
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  normalizeContextWindowTokens,
+} from './context-config.js';
 
 /** 某条连接下的一个可选模型（模型区分的最小单位）。 */
 export interface ModelProfile {
@@ -17,6 +21,8 @@ export interface ModelProfile {
   label?: string;
   /** 通用思考强度枚举；default 表示请求里不发送，跟随模型默认。 */
   reasoningEffort?: ReasoningEffort;
+  /** 该模型的上下文窗口（tokens）；用于上下文占用估算与自动压缩触发，旧数据缺省按 128K 归一化。 */
+  contextWindowTokens?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -43,6 +49,8 @@ export interface ModelCatalog {
 export interface ResolvedModel {
   connection: ModelConnection;
   model: ModelProfile;
+  /** 规范化后的当前模型上下文窗口（tokens）。 */
+  contextWindowTokens: number;
   /** 供 agent / compaction 使用的最小运行时配置。 */
   settings: ModelSettings;
 }
@@ -57,9 +65,17 @@ export function createModelProfile(
   modelId: string,
   now = Date.now(),
   reasoningEffort: ReasoningEffort = 'default',
+  contextWindowTokens: number = DEFAULT_CONTEXT_WINDOW_TOKENS,
 ): ModelProfile {
   const clean = modelId.trim();
-  return { id: newId('model'), modelId: clean, reasoningEffort, createdAt: now, updatedAt: now };
+  return {
+    id: newId('model'),
+    modelId: clean,
+    reasoningEffort,
+    contextWindowTokens: normalizeContextWindowTokens(contextWindowTokens),
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 /** 从厂商预设新建一条连接（不落库）；只带模板信息，不含任何密钥。 */
@@ -146,8 +162,16 @@ export function cloneModelCatalog(catalog: ModelCatalog): ModelCatalog {
  * 清洗/补全持久化或弹层草稿：保证 id 唯一、同一连接内模型不重名、
  * activeConnectionId / activeModelId 指向有效且匹配的一对。没有模型的连接无法被设为当前。
  */
-export function normalizeModelCatalog(raw: unknown, now = Date.now()): ModelCatalog {
+export function normalizeModelCatalog(
+  raw: unknown,
+  now = Date.now(),
+  options: { fallbackContextWindowTokens?: number } = {},
+): ModelCatalog {
   const source = raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const fallbackContextWindowTokens = normalizeContextWindowTokens(
+    options.fallbackContextWindowTokens,
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+  );
   const rawConnections = Array.isArray(source.connections) ? source.connections : [];
   const usedConnectionIds = new Set<string>();
   const usedProfileIds = new Set<string>();
@@ -201,6 +225,7 @@ export function normalizeModelCatalog(raw: unknown, now = Date.now()): ModelCata
         modelId,
         ...(label === undefined ? {} : { label }),
         reasoningEffort,
+        contextWindowTokens: normalizeContextWindowTokens(modelObject.contextWindowTokens, fallbackContextWindowTokens),
         createdAt,
         updatedAt,
       });
@@ -258,6 +283,7 @@ export function resolveActiveModel(catalog: ModelCatalog): ResolvedModel | null 
   return {
     connection,
     model,
+    contextWindowTokens: normalizeContextWindowTokens(model.contextWindowTokens),
     settings: {
       baseUrl,
       apiKey: connection.apiKey,

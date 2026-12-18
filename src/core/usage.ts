@@ -1,4 +1,5 @@
 import { isUiOnlyNotice, messagesAfterCutoff } from './compaction.js';
+import { estimateTokensFromChars } from './context-config.js';
 import { cachedTokensFromUsage, reasoningTokensFromUsage } from './reasoning.js';
 import type { StoredMessage, TurnUsageTelemetry } from './types.js';
 
@@ -87,11 +88,6 @@ export interface SessionUsageOptions {
   contextWindowTokens: number;
   contextCutoffMessageId?: string;
   contextSummary?: string;
-}
-
-function estimateTokensFromChars(chars: number): number {
-  // 中文为主的写作场景粗估（DeepSeek 官方约 0.6 token/汉字）；只用于状态栏估算。
-  return Math.ceil(Math.max(0, chars) * 0.6);
 }
 
 function visibleCharsOf(messages: readonly StoredMessage[]): number {

@@ -52,6 +52,7 @@ import { summarizeSessionUsage } from '../core/usage.js';
 import { createIdbRepository, openHarnessDatabase } from '../store/db.js';
 import { resolvePlatformFetch } from '../platform/fetch.js';
 import { seedBuiltinSkills } from '../core/skills.js';
+import { normalizeContextWindowTokens } from '../core/context-config.js';
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -158,6 +159,9 @@ export function useHarness() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const modelConfigured = isActiveModelConfigured(catalog);
+  const activeContextWindowTokens = normalizeContextWindowTokens(
+    resolveActiveModel(catalog)?.model.contextWindowTokens,
+  );
   const currentSessionIdRef = useRef<string | null>(null);
   useEffect(() => {
     currentSessionIdRef.current = currentSession?.id ?? null;
@@ -325,9 +329,10 @@ export function useHarness() {
               ? createDefaultModelCatalog()
               : catalogFromLegacySettings(storedSettings)
             : storedCatalog;
-        if (storedCatalog === null) await repo.saveModelCatalog(initialCatalog);
-        if (disposed) return;
         const normalizedCatalog = normalizeModelCatalog(initialCatalog);
+        // 每次加载后回写规范化结果，把旧版全局上下文窗口迁移成的每模型字段持久化。
+        await repo.saveModelCatalog(normalizedCatalog);
+        if (disposed) return;
         setCatalog(normalizedCatalog);
         setSettings(resolveActiveModel(normalizedCatalog)?.settings ?? null);
         setPreferences(normalizeGenerationPreferences(storedPreferences));
@@ -492,6 +497,8 @@ export function useHarness() {
         session,
         settings,
         mode: 'manual',
+        contextWindowTokens: activeContextWindowTokens,
+        thresholdPercent: preferences.autoCompactThresholdPercent,
         fetchImpl: resolvePlatformFetch(),
         signal: controller.signal,
         retryAttempts: preferences.maxRetries + 1,
@@ -518,7 +525,16 @@ export function useHarness() {
         setRunStatus(null);
       }
     }
-  }, [currentSession, mergeLatestForSession, modelConfigured, preferences.maxRetries, running, settings]);
+  }, [
+    activeContextWindowTokens,
+    currentSession,
+    mergeLatestForSession,
+    modelConfigured,
+    preferences.autoCompactThresholdPercent,
+    preferences.maxRetries,
+    running,
+    settings,
+  ]);
 
   const stopGoalAtLimit = useCallback(
     async (sessionId: string, goal: GoalState): Promise<void> => {
@@ -608,6 +624,7 @@ export function useHarness() {
           session,
           userText: goalRoundPrompt(updatedGoal, roundNo),
           settings,
+          contextWindowTokens: activeContextWindowTokens,
           preferences,
           fetchImpl: resolvePlatformFetch(),
           signal: controller.signal,
@@ -707,7 +724,7 @@ export function useHarness() {
         }
       }
     },
-    [appendCommandNotice, mergeLatestForSession, modelConfigured, preferences, settings, syncGoalArming],
+    [activeContextWindowTokens, appendCommandNotice, mergeLatestForSession, modelConfigured, preferences, settings, syncGoalArming],
   );
 
   const executeTurn = useCallback(
@@ -779,6 +796,7 @@ export function useHarness() {
           userText: messageText,
           retryLastUser,
           settings,
+          contextWindowTokens: activeContextWindowTokens,
           preferences,
           ...(metadata === undefined ? {} : { userMetadata: metadata }),
           fetchImpl: resolvePlatformFetch(),
@@ -835,7 +853,7 @@ export function useHarness() {
         }
       }
     },
-    [appendCommandNotice, currentSession, mergeLatestForSession, modelConfigured, persistAttachments, preferences, running, settings, syncGoalArming],
+    [activeContextWindowTokens, appendCommandNotice, currentSession, mergeLatestForSession, modelConfigured, persistAttachments, preferences, running, settings, syncGoalArming],
   );
 
   const sendMessage = useCallback(
@@ -1014,7 +1032,7 @@ export function useHarness() {
   const usageSummary = useMemo(
     () =>
       summarizeSessionUsage(messages, {
-        contextWindowTokens: preferences.contextWindowTokens,
+        contextWindowTokens: activeContextWindowTokens,
         ...(currentSession?.contextCutoffMessageId === undefined
           ? {}
           : { contextCutoffMessageId: currentSession.contextCutoffMessageId }),
@@ -1022,7 +1040,7 @@ export function useHarness() {
       }),
     [
       messages,
-      preferences.contextWindowTokens,
+      activeContextWindowTokens,
       currentSession?.contextCutoffMessageId,
       currentSession?.contextSummary,
     ],

@@ -7,6 +7,7 @@ import {
   type MessagePageOptions,
 } from './repository.js';
 import type { ChatMessage, Session, StoredMessage } from './types.js';
+import { estimateTokensFromChars } from './context-config.js';
 
 /** 每轮带给模型的原始历史字符预算。 */
 export const HISTORY_CHAR_BUDGET = 60_000;
@@ -32,6 +33,11 @@ export function messageCharSize(message: StoredMessage): number {
 
 export function visibleContextChars(messages: readonly StoredMessage[]): number {
   return messages.reduce((sum, message) => sum + messageCharSize(message), 0);
+}
+
+/** 可见历史字符数按统一系数粗估为 tokens，供自动压缩阈值判断。 */
+export function visibleContextTokens(messages: readonly StoredMessage[]): number {
+  return estimateTokensFromChars(visibleContextChars(messages));
 }
 
 /**

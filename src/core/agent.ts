@@ -1,6 +1,6 @@
 import {
   convertToModelMessages,
-  isStepCount,
+  isLoopFinished,
   readUIMessageStream,
   streamText,
   toUIMessageStream,
@@ -30,8 +30,14 @@ import {
   loadRecentVisibleMessages,
   sessionHasRealMessage,
   trimMessagesForModel,
-  visibleContextChars,
+  visibleContextTokens,
 } from './history.js';
+import {
+  autoCompactThresholdTokens,
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  estimatedCharsForTokens,
+  normalizeContextWindowTokens,
+} from './context-config.js';
 import { createRetryingFetch } from './retrying-fetch.js';
 import { createHarnessModel, parseCustomHeaders } from './model-http.js';
 import { normalizeGenerationPreferences, type GenerationPreferences } from './preferences.js';
@@ -40,17 +46,16 @@ import { compactSessionContext, type CompactionInput } from './compaction.js';
 
 export { parseCustomHeaders } from './model-http.js';
 
-export const DEFAULT_MAX_STEPS = 8;
-
 export interface RunAgentTurnInput {
   repo: HarnessRepository;
   session: Session;
   userText: string;
   settings: ModelSettings;
+  /** 当前模型的上下文窗口（tokens），用于自动压缩阈值判断；缺省 128K。 */
+  contextWindowTokens?: number;
   /** 浏览器 fetch / Electron / Android 的原生流桥；测试可注入假 fetch。 */
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
-  maxSteps?: number;
   /** 每次 UI 消息快照更新时调用（流式过程中会多次）。 */
   onUpdate?: (message: ChatMessage | null) => void;
   /** 连接、重试、自动压缩等临时状态；传 null 表示恢复按步骤显示。 */
@@ -232,16 +237,18 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     currentUserUi = lastUser;
     existingVisible = visible.slice(0, -1);
   } else {
-    // 阈值可被作者调到 40 万字符；检查是否达到阈值时必须读取到该阈值，而不是固定 6 万字窗口。
+    const modelWindowTokens = normalizeContextWindowTokens(input.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS);
+    const thresholdTokens = autoCompactThresholdTokens(modelWindowTokens, preferences.autoCompactThresholdPercent);
+    // 检查是否达到阈值时必须能读到该 token 上限对应的历史，而不是固定 6 万字窗口。
     const compactCheckBudget = Math.max(
       HISTORY_CHAR_BUDGET,
-      preferences.autoCompactThresholdChars + COMPACTION_THRESHOLD_MARGIN_CHARS,
+      estimatedCharsForTokens(thresholdTokens) + COMPACTION_THRESHOLD_MARGIN_CHARS,
     );
     const beforeVisible = await loadRecentVisibleMessages(repo, session, { budgetChars: compactCheckBudget });
     if (
       preferences.autoCompact &&
       beforeVisible.length > 2 &&
-      visibleContextChars(beforeVisible) > preferences.autoCompactThresholdChars
+      visibleContextTokens(beforeVisible) > thresholdTokens
     ) {
       input.onStatus?.('上下文较长，正在自动压缩…');
       try {
@@ -253,7 +260,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           ...(input.fetchImpl === undefined ? {} : { fetchImpl: input.fetchImpl }),
           ...(input.signal === undefined ? {} : { signal: input.signal }),
           ...(input.summarize === undefined ? {} : { summarize: input.summarize }),
-          thresholdChars: preferences.autoCompactThresholdChars,
+          contextWindowTokens: modelWindowTokens,
+          thresholdPercent: preferences.autoCompactThresholdPercent,
           retryAttempts: preferences.maxRetries + 1,
           now,
         });
@@ -379,7 +387,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       system,
       messages: modelMessages,
       tools,
-      stopWhen: isStepCount(input.maxSteps ?? preferences.maxSteps),
+      // 不按步骤数停止：显式使用“永不满足”的停止条件，让工具循环自然运行到模型不再调用工具或用户停止。
+      stopWhen: isLoopFinished(),
       maxRetries: 0,
       ...(input.signal === undefined ? {} : { abortSignal: input.signal }),
       onError: ({ error: streamError }) => {

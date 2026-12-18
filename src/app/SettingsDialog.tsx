@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ModelCatalog, ModelConnection, ModelProfile } from '../core/model-catalog.js';
+import {
+  CONTEXT_WINDOW_MAX_TOKENS,
+  CONTEXT_WINDOW_MIN_TOKENS,
+  CONTEXT_WINDOW_PRESET_OPTIONS,
+  formatContextWindowLabel,
+  kiloTokensToTokens,
+  normalizeContextWindowTokens,
+  tokensToKiloTokens,
+} from '../core/context-config.js';
 import type { HarnessRepository } from '../core/repository.js';
 import {
   cloneModelCatalog,
@@ -344,6 +353,7 @@ interface ModelsProps {
   modelError: string | null;
   onSelectModel: (modelId: string) => void;
   onSetEffort: (profileId: string, effort: ReasoningEffort) => void;
+  onSetContextWindow: (profileId: string, tokens: number) => void;
   onRemoveModel: (profileId: string) => void;
   onFetch: () => void;
   fetching: boolean;
@@ -352,6 +362,94 @@ interface ModelsProps {
   onQueryChange: (value: string) => void;
   onAddFetched: (modelId: string) => void;
   onCloseFetched: () => void;
+}
+
+function ContextWindowTuning({
+  profile,
+  onChange,
+}: {
+  profile: ModelProfile;
+  onChange: (tokens: number) => void;
+}) {
+  const tokens = normalizeContextWindowTokens(profile.contextWindowTokens);
+  const matchedPreset = CONTEXT_WINDOW_PRESET_OPTIONS.find((option) => option.tokens === tokens);
+  const [customOpen, setCustomOpen] = useState(matchedPreset === undefined);
+  const [customValue, setCustomValue] = useState(() => String(tokensToKiloTokens(tokens)));
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const next = normalizeContextWindowTokens(profile.contextWindowTokens);
+    setCustomOpen(!CONTEXT_WINDOW_PRESET_OPTIONS.some((option) => option.tokens === next));
+    setCustomValue(String(tokensToKiloTokens(next)));
+    setError(null);
+  }, [profile.id]);
+  const options = [
+    ...CONTEXT_WINDOW_PRESET_OPTIONS.map((option) => ({ value: String(option.kilo), label: option.label })),
+    { value: 'custom', label: '自定义…' },
+  ];
+  const selectedValue = customOpen ? 'custom' : matchedPreset === undefined ? 'custom' : String(matchedPreset.kilo);
+
+  function choose(next: string): void {
+    if (next === 'custom') {
+      setCustomOpen(true);
+      setCustomValue(String(tokensToKiloTokens(tokens)));
+      setError(null);
+      return;
+    }
+    const preset = CONTEXT_WINDOW_PRESET_OPTIONS.find((option) => String(option.kilo) === next);
+    if (preset === undefined) return;
+    setCustomOpen(false);
+    setCustomValue(String(preset.kilo));
+    setError(null);
+    onChange(preset.tokens);
+  }
+
+  function changeCustom(raw: string): void {
+    setCustomValue(raw);
+    const parsed = Number(raw);
+    if (raw.trim() === '' || !Number.isFinite(parsed)) {
+      setError('请输入 K tokens 数值');
+      return;
+    }
+    const nextTokens = kiloTokensToTokens(parsed);
+    if (nextTokens < CONTEXT_WINDOW_MIN_TOKENS || nextTokens > CONTEXT_WINDOW_MAX_TOKENS) {
+      setError(`范围 ${CONTEXT_WINDOW_MIN_TOKENS / 1000}K–${CONTEXT_WINDOW_MAX_TOKENS / 1000}K tokens`);
+      return;
+    }
+    setError(null);
+    onChange(nextTokens);
+  }
+
+  return (
+    <div className="model-window-tuning">
+      <EnumSelect
+        label={`${profile.modelId} 的上下文窗口`}
+        className="model-tuning__select"
+        value={selectedValue}
+        options={options}
+        onChange={choose}
+      />
+      {customOpen && (
+        <span className="model-window-tuning__custom">
+          <input
+            type="number"
+            inputMode="decimal"
+            step="0.1"
+            min={CONTEXT_WINDOW_MIN_TOKENS / 1000}
+            max={CONTEXT_WINDOW_MAX_TOKENS / 1000}
+            value={customValue}
+            aria-label="自定义上下文窗口（K tokens）"
+            onChange={(event) => changeCustom(event.target.value)}
+          />
+          <span className="model-tuning__hint">K tokens</span>
+        </span>
+      )}
+      {error !== null && (
+        <span className="model-tuning__error" role="alert">
+          {error}
+        </span>
+      )}
+    </div>
+  );
 }
 
 function ModelsSection({
@@ -365,6 +463,7 @@ function ModelsSection({
   modelError,
   onSelectModel,
   onSetEffort,
+  onSetContextWindow,
   onRemoveModel,
   onFetch,
   fetching,
@@ -424,6 +523,9 @@ function ModelsSection({
                       {REASONING_EFFORT_LABELS[normalizeReasoningEffort(model.reasoningEffort)]}
                     </span>
                   )}
+                  <span className="model-row__effort model-row__window">
+                    {formatContextWindowLabel(normalizeContextWindowTokens(model.contextWindowTokens))}
+                  </span>
                   {current && <span className="model-row__tag">当前</span>}
                 </button>
                 <button
@@ -445,8 +547,8 @@ function ModelsSection({
         <div className={`model-tuning${activeProfile === undefined ? ' model-tuning--empty' : ''}`}>
           {activeProfile === undefined ? (
             <span className="model-tuning__title">
-              思考强度
-              <InfoTip label="思考强度说明">点一个模型设为当前，再设置它的思考强度。</InfoTip>
+              模型参数
+              <InfoTip label="模型参数说明">点一个模型设为当前，再设置它的思考强度与上下文窗口。</InfoTip>
             </span>
           ) : (
             <>
@@ -467,6 +569,26 @@ function ModelsSection({
               />
             </>
           )}
+        </div>
+      )}
+
+      {activeProfile !== undefined && (
+        <div className="model-tuning">
+          <div className="model-tuning__copy">
+            <span className="model-tuning__title">
+              上下文窗口
+              <InfoTip label="上下文窗口说明">
+                {activeProfile.modelId} 当前为 {formatContextWindowLabel(normalizeContextWindowTokens(activeProfile.contextWindowTokens))} tokens。
+                用于底部上下文占用百分比与自动压缩触发，不会随请求发送给模型。
+              </InfoTip>
+            </span>
+            <span className="model-tuning__hint">单位 K tokens；可选预设 {CONTEXT_WINDOW_PRESET_OPTIONS.map((option) => option.label).join(' / ')}，或自定义。</span>
+          </div>
+          <ContextWindowTuning
+            key={activeProfile.id}
+            profile={activeProfile}
+            onChange={(tokens) => onSetContextWindow(activeProfile.id, tokens)}
+          />
         </div>
       )}
 
@@ -705,6 +827,20 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
     setModelError(null);
   }
 
+  function setModelContextWindow(profileId: string, tokens: number): void {
+    if (selectedId === null) return;
+    updateConnection(selectedId, (connection) => ({
+      ...connection,
+      models: connection.models.map((model) =>
+        model.id === profileId
+          ? { ...model, contextWindowTokens: normalizeContextWindowTokens(tokens), updatedAt: Date.now() }
+          : model,
+      ),
+      updatedAt: Date.now(),
+    }));
+    setModelError(null);
+  }
+
   function removeModel(profileId: string): void {
     if (selectedId === null) return;
     setDraft((previous) =>
@@ -921,6 +1057,7 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
                   modelError={modelError}
                   onSelectModel={selectModel}
                   onSetEffort={setModelEffort}
+                  onSetContextWindow={setModelContextWindow}
                   onRemoveModel={removeModel}
                   onFetch={() => void handleFetchModels()}
                   fetching={fetching}
@@ -941,7 +1078,13 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
             role="tabpanel"
             aria-labelledby="settings-tab-parameters"
           >
-            <SettingsParameters value={draftPreferences} onChange={setDraftPreferences} />
+              <SettingsParameters
+                value={draftPreferences}
+                contextWindowTokens={normalizeContextWindowTokens(
+                  resolveActiveModel(draft)?.model.contextWindowTokens,
+                )}
+                onChange={setDraftPreferences}
+              />
           </div>
         ) : (
           <div

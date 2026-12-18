@@ -203,7 +203,8 @@ describe('bounded model context and compaction reads', () => {
       session: fresh,
       settings: { baseUrl: 'http://127.0.0.1:1/v1', apiKey: '', model: 'mock', headersJson: '' },
       mode: 'auto',
-      thresholdChars: 20_000,
+      contextWindowTokens: 40_000,
+      thresholdPercent: 50,
       summarize: async () => '这是有界压缩的摘要。',
     });
     expect(result.compacted).toBe(true);

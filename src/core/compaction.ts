@@ -11,12 +11,17 @@ import {
   messageCharSize,
   messagesAfterCutoff,
   visibleContextChars,
+  visibleContextTokens,
 } from './history.js';
+import {
+  autoCompactThresholdTokens,
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  estimatedCharsForTokens,
+  normalizeAutoCompactThresholdPercent,
+} from './context-config.js';
 
 export { isUiOnlyNotice, messageCharSize, messagesAfterCutoff, visibleContextChars } from './history.js';
 
-/** 可见历史估算超过这个字符数时自动压缩（中文约 2 字符/token）。 */
-export const AUTO_COMPACT_TRIGGER_CHARS = 40_000;
 /** 自动压缩时保留最近多少字符的原文。 */
 export const AUTO_KEEP_RECENT_CHARS = 14_000;
 /** 交给摘要模型的对话文本上限（防止一次压缩本身超上下文）。 */
@@ -156,8 +161,10 @@ export interface CompactSessionInput {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   now?: () => number;
-  /** 自动压缩阈值（字符）；不传用 AUTO_COMPACT_TRIGGER_CHARS。 */
-  thresholdChars?: number;
+  /** 当前模型的上下文窗口（tokens）；缺省 128K。 */
+  contextWindowTokens?: number;
+  /** 自动压缩阈值百分比（预设档位）；缺省 60%。 */
+  thresholdPercent?: number;
   /** 摘要请求自身的自动重试总尝试次数（含首次）；不传为 3。 */
   retryAttempts?: number;
   /** 测试可替换；默认调用当前设置的模型。 */
@@ -195,7 +202,10 @@ function failedResult(reason: CompactSessionResult['reason'], beforeChars: numbe
  */
 export async function compactSessionContext(input: CompactSessionInput): Promise<CompactSessionResult> {
   const now = input.now ?? Date.now;
-  const thresholdChars = Math.max(1, input.thresholdChars ?? AUTO_COMPACT_TRIGGER_CHARS);
+  const contextWindowTokens = input.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+  const thresholdPercent = normalizeAutoCompactThresholdPercent(input.thresholdPercent);
+  const thresholdTokens = autoCompactThresholdTokens(contextWindowTokens, thresholdPercent);
+  const thresholdChars = estimatedCharsForTokens(thresholdTokens);
   const window = await loadRecentMessageWindow(input.repo, input.session.id, {
     minChars: Math.max(COMPACTION_READ_CHAR_BUDGET, thresholdChars + COMPACTION_THRESHOLD_MARGIN_CHARS),
   });
@@ -205,7 +215,7 @@ export async function compactSessionContext(input: CompactSessionInput): Promise
 
   let target: StoredMessage[];
   if (input.mode === 'auto') {
-    if (beforeChars <= thresholdChars) {
+    if (visibleContextTokens(visible) <= thresholdTokens) {
       return failedResult('below-threshold', beforeChars, visible.length);
     }
     target = splitAutoCompaction(visible).older;

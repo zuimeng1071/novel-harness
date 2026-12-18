@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runAgentTurn } from '../src/core/agent.js';
 import {
-  AUTO_COMPACT_TRIGGER_CHARS,
   buildCompactionPrompt,
   compactSessionContext,
   messagesAfterCutoff,
@@ -290,6 +289,8 @@ describe('context compaction', () => {
       session,
       settings,
       mode: 'auto',
+      contextWindowTokens: 32_000,
+      thresholdPercent: 50,
       summarize: async ({ prompt }) => {
         seenPrompt = prompt ?? '';
         return '自动摘要：保留了旧决定。';
@@ -335,8 +336,6 @@ describe('context compaction', () => {
         createdAt: 10 + index,
       });
     }
-    expect(AUTO_COMPACT_TRIGGER_CHARS).toBe(40_000);
-
     let summarizeCalls = 0;
     let requestBody: { messages: Array<{ role: string; content: unknown }> } | null = null;
     const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -349,6 +348,7 @@ describe('context compaction', () => {
       session,
       userText: '现在继续。',
       settings,
+      contextWindowTokens: 32_000,
       fetchImpl,
       summarize: async () => {
         summarizeCalls += 1;

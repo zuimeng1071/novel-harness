@@ -1,10 +1,17 @@
 import type { GenerationPreferences } from '../core/preferences.js';
-import { GENERATION_PREFERENCE_LIMITS } from '../core/preferences.js';
+import {
+  AUTO_COMPACT_THRESHOLD_PERCENT_OPTIONS,
+  autoCompactThresholdTokens,
+  formatContextWindowLabel,
+} from '../core/context-config.js';
+import { formatCompactTokens } from '../core/usage.js';
 import { EnumSelect } from './Select.js';
 import { InfoTip } from './InfoTip.js';
 
 interface SettingsParametersProps {
   value: GenerationPreferences;
+  /** 当前使用模型的上下文窗口（tokens），用来在阈值说明里显示估算值。 */
+  contextWindowTokens: number;
   onChange: (next: GenerationPreferences) => void;
 }
 
@@ -16,48 +23,13 @@ const RETRY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: '4', label: '4 次' },
 ];
 
-interface NumberFieldProps {
-  label: string;
-  name: string;
-  unit: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  hint: string;
-  onChange: (value: number) => void;
-}
+const THRESHOLD_OPTIONS: ReadonlyArray<{ value: string; label: string }> = AUTO_COMPACT_THRESHOLD_PERCENT_OPTIONS.map(
+  (percent) => ({ value: String(percent), label: `${percent}%` }),
+);
 
-function NumberField({ label, name, unit, value, min, max, step, hint, onChange }: NumberFieldProps) {
-  return (
-    <label className="param-field">
-      <span className="field__label field__label-row">
-        {label}
-        <InfoTip label={`${label}说明`}>{hint}</InfoTip>
-      </span>
-      <span className="param-field__control">
-        <input
-          type="number"
-          name={name}
-          inputMode="numeric"
-          value={Number.isFinite(value) ? String(value) : ''}
-          min={min}
-          max={max}
-          step={step}
-          aria-label={label}
-          onChange={(event) => {
-            onChange(event.target.value === '' ? Number.NaN : Number(event.target.value));
-          }}
-        />
-        <span className="param-field__unit">{unit}</span>
-      </span>
-    </label>
-  );
-}
-
-/** 参数 Tab：只列真实生效的对话/上下文参数。 */
-export function SettingsParameters({ value, onChange }: SettingsParametersProps) {
-  const contextLimits = GENERATION_PREFERENCE_LIMITS;
+/** 参数 Tab：自动压缩（按上下文窗口百分比）、重试次数；步骤不设上限。 */
+export function SettingsParameters({ value, contextWindowTokens, onChange }: SettingsParametersProps) {
+  const thresholdTokens = autoCompactThresholdTokens(contextWindowTokens, value.autoCompactThresholdPercent);
   return (
     <div className="settings-params">
       <section className="param-section">
@@ -65,7 +37,7 @@ export function SettingsParameters({ value, onChange }: SettingsParametersProps)
           <h3>
             上下文
             <InfoTip label="上下文参数说明">
-              长对话的自动压缩与底部上下文占用估算。这些参数保存在本机，并作用于之后发起的请求；当前正在生成的一轮不受影响。
+              自动压缩与底部上下文占用都按当前模型的上下文窗口计算。窗口在「模型与连接」里按模型单独设置；这些参数保存在本机，并作用于之后发起的请求，当前正在生成的一轮不受影响。
             </InfoTip>
           </h3>
         </div>
@@ -74,7 +46,9 @@ export function SettingsParameters({ value, onChange }: SettingsParametersProps)
             <span className="switch-row__copy">
               <span className="field__label-row">
                 <strong>自动压缩</strong>
-                <InfoTip label="自动压缩说明">每轮开始前，可见历史超过阈值时用当前模型把较老内容压成摘要。</InfoTip>
+                <InfoTip label="自动压缩说明">
+                  每轮开始前，可见历史的估算 token 数超过所选窗口占用比例时，用当前模型把较老内容压成摘要。
+                </InfoTip>
               </span>
             </span>
             <input
@@ -86,28 +60,25 @@ export function SettingsParameters({ value, onChange }: SettingsParametersProps)
             />
           </label>
           <div className="param-grid">
-            <NumberField
-              label="自动压缩阈值"
-              name="autoCompactThresholdChars"
-              unit="字符"
-              value={value.autoCompactThresholdChars}
-              min={contextLimits.autoCompactThresholdChars.min}
-              max={contextLimits.autoCompactThresholdChars.max}
-              step={4_000}
-              hint="模型可见历史超过该字符数时触发自动压缩。"
-              onChange={(next) => onChange({ ...value, autoCompactThresholdChars: next })}
-            />
-            <NumberField
-              label="上下文窗口"
-              name="contextWindowTokens"
-              unit="tokens"
-              value={value.contextWindowTokens}
-              min={contextLimits.contextWindowTokens.min}
-              max={contextLimits.contextWindowTokens.max}
-              step={8_000}
-              hint="按当前模型的实际窗口填写，用于底部上下文百分比。"
-              onChange={(next) => onChange({ ...value, contextWindowTokens: next })}
-            />
+            <label className="param-field">
+              <span className="field__label field__label-row">
+                自动压缩阈值
+                <InfoTip label="自动压缩阈值说明">
+                  按当前模型上下文窗口的占用百分比触发，只提供预设档位，不再填写字符数。
+                </InfoTip>
+              </span>
+              <EnumSelect
+                label="自动压缩阈值"
+                className="param-select"
+                value={String(value.autoCompactThresholdPercent)}
+                options={THRESHOLD_OPTIONS}
+                onChange={(next) => onChange({ ...value, autoCompactThresholdPercent: Number(next) })}
+              />
+              <span className="field__hint">
+                当前模型窗口 {formatContextWindowLabel(contextWindowTokens)} tokens（{contextWindowTokens.toLocaleString('en-US')}）；
+                占用达到 {value.autoCompactThresholdPercent}%（约 {formatCompactTokens(thresholdTokens)} tokens）时触发。
+              </span>
+            </label>
           </div>
         </div>
       </section>
@@ -115,23 +86,14 @@ export function SettingsParameters({ value, onChange }: SettingsParametersProps)
       <section className="param-section">
         <div className="param-section__head">
           <h3>
-            单轮与重试
-            <InfoTip label="单轮与重试参数说明">控制一轮回复的步骤上限与首包前的失败重试；保存后作用于之后发起的请求。</InfoTip>
+            重试
+            <InfoTip label="重试参数说明">
+              仅首包输出前遇到可重试错误时按次数自动重试；已有输出后不重放。单轮不设步骤上限，一轮会持续运行到模型自然结束或你手动点停止。
+            </InfoTip>
           </h3>
         </div>
         <div className="param-card">
           <div className="param-grid">
-            <NumberField
-              label="单轮最大步骤"
-              name="maxSteps"
-              unit="步"
-              value={value.maxSteps}
-              min={contextLimits.maxSteps.min}
-              max={contextLimits.maxSteps.max}
-              step={1}
-              hint="一轮回复中最多经过的模型步骤，达到后停止继续调用工具。"
-              onChange={(next) => onChange({ ...value, maxSteps: next })}
-            />
             <label className="param-field">
               <span className="field__label field__label-row">
                 自动重试次数
@@ -148,7 +110,6 @@ export function SettingsParameters({ value, onChange }: SettingsParametersProps)
           </div>
         </div>
       </section>
-
     </div>
   );
 }

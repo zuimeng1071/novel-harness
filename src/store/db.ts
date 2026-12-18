@@ -20,6 +20,7 @@ import type {
 } from '../core/types.js';
 import { attachmentRefOf } from '../core/attachments.js';
 import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
+import { readLegacyContextWindowTokens } from '../core/context-config.js';
 import { normalizeGenerationPreferences, type GenerationPreferences } from '../core/preferences.js';
 import { normalizeStoredSkill } from '../core/skills.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
@@ -445,8 +446,17 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       await db.put('settings', { key: 'model', value: normalized });
     },
     async getModelCatalog() {
-      const row = await db.get('modelCatalog', 'catalog');
-      return row === undefined ? null : normalizeModelCatalog(row.value);
+      const [row, preferencesRow] = await Promise.all([
+        db.get('modelCatalog', 'catalog'),
+        db.get('settings', 'preferences'),
+      ]);
+      if (row === undefined) return null;
+      const legacyWindow = readLegacyContextWindowTokens(preferencesRow?.value);
+      return normalizeModelCatalog(
+        row.value,
+        Date.now(),
+        legacyWindow === undefined ? {} : { fallbackContextWindowTokens: legacyWindow },
+      );
     },
     async saveModelCatalog(catalog) {
       await db.put('modelCatalog', { key: 'catalog', value: normalizeModelCatalog(catalog) });
