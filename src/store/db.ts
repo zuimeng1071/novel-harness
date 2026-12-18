@@ -1,5 +1,10 @@
 import { openDB, deleteDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { CreateSessionInput, HarnessRepository } from '../core/repository.js';
+import {
+  normalizeMessagePageLimit,
+  validateMessagePageCursor,
+  type CreateSessionInput,
+  type HarnessRepository,
+} from '../core/repository.js';
 import { newId } from '../core/ids.js';
 import type {
   AttachmentRef,
@@ -21,7 +26,7 @@ import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { normalizeModelSettings } from './memory.js';
 
 export const DATABASE_NAME = 'novel-harness';
-const DATABASE_VERSION = 7;
+const DATABASE_VERSION = 8;
 
 interface SettingsRow {
   key: string;
@@ -45,7 +50,7 @@ interface NovelHarnessDB extends DBSchema {
   messages: {
     key: string;
     value: StoredMessage;
-    indexes: { 'by-session': string };
+    indexes: { 'by-session': string; 'by-session-time': [string, number, string] };
   };
   documents: {
     key: [string, string];
@@ -91,6 +96,7 @@ export async function openHarnessDatabase(name = DATABASE_NAME): Promise<Harness
       if (!db.objectStoreNames.contains('messages')) {
         const store = db.createObjectStore('messages', { keyPath: 'id' });
         store.createIndex('by-session', 'sessionId');
+        store.createIndex('by-session-time', ['sessionId', 'createdAt', 'id']);
       }
       if (!db.objectStoreNames.contains('documents')) {
         db.createObjectStore('documents', { keyPath: ['workspaceId', 'path'] });
@@ -135,6 +141,14 @@ export async function openHarnessDatabase(name = DATABASE_NAME): Promise<Harness
       }
       if (!db.objectStoreNames.contains('skills')) {
         db.createObjectStore('skills', { keyPath: 'id' });
+      }
+      if (oldVersion > 0 && oldVersion < 8) {
+        // v8：历史消息按会话 + 时间 + id 游标分页；老库补建复合索引，不搬动消息数据。
+        const messagesStore = transaction.objectStore('messages');
+        const rawIndexNames = messagesStore.indexNames as unknown as { contains(name: string): boolean };
+        if (!rawIndexNames.contains('by-session-time')) {
+          messagesStore.createIndex('by-session-time', ['sessionId', 'createdAt', 'id']);
+        }
       }
       const rawStoreNames = db.objectStoreNames as unknown as { contains(name: string): boolean };
       if (oldVersion > 0 && oldVersion < 7 && rawStoreNames.contains('styleSkills')) {
@@ -302,6 +316,34 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
     async listMessages(sessionId) {
       const rows = await db.getAllFromIndex('messages', 'by-session', sessionId);
       return rows.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    },
+    async listMessagePage(sessionId, options) {
+      const limit = normalizeMessagePageLimit(options.limit);
+      const before = options.before;
+      validateMessagePageCursor(before);
+      const tx = db.transaction('messages', 'readonly');
+      const index = tx.store.index('by-session-time');
+      const lower = [sessionId];
+      const range =
+        before === undefined
+          ? IDBKeyRange.bound(lower, [sessionId, []])
+          : IDBKeyRange.bound(lower, [sessionId, before.createdAt, before.id], false, true);
+      const collected: StoredMessage[] = [];
+      let hasMore = false;
+      let cursor = await index.openCursor(range, 'prev');
+      while (cursor !== null) {
+        if (collected.length >= limit) {
+          hasMore = true;
+          break;
+        }
+        collected.push(cursor.value);
+        cursor = await cursor.continue();
+      }
+      await tx.done;
+      return { messages: collected.reverse(), hasMore };
+    },
+    async countMessages(sessionId) {
+      return db.countFromIndex('messages', 'by-session', sessionId);
     },
     async putMessage(message) {
       await db.put('messages', message);

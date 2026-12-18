@@ -77,6 +77,7 @@ function styleSkill(overrides: Partial<Skill> = {}): Skill {
     title: '古龙风',
     description: '冷冽短句、留白与机锋对话。',
     content: '# 文风 Skill：古龙风\n## 原创示例\n夜。长街。',
+    resources: [],
     enabled: true,
     builtin: true,
     modes: [SessionMode.Short, SessionMode.Long],
@@ -285,6 +286,7 @@ describe('skills: generalized DSH-style skills (not only style)', () => {
       title: '自定义冷雨',
       description: '自定义',
       content: '# 自定义指引',
+      resources: [],
       enabled: true,
       builtin: false,
       modes: [SessionMode.Short],
@@ -325,6 +327,7 @@ describe('skills: generalized DSH-style skills (not only style)', () => {
       content: '# 指引\n短句与留白。',
       enabled: true,
       modes: [...SESSION_MODES],
+      resources: [],
     });
     expect(full.skills[1]!.name).toMatch(/^skill-[a-z0-9]+$/);
     expect(full.skills[1]!.content).toBe('# 指引\n自定义正文。');
@@ -431,6 +434,7 @@ describe('skills: generalized DSH-style skills (not only style)', () => {
         content: '# 去 AI 味\n\n- 删除机械排比',
         enabled: true,
         modes: [SessionMode.Short, SessionMode.Long],
+        resources: [],
       },
     });
     const reserved = validateSkillInput(

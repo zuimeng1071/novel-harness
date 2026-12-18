@@ -5,7 +5,7 @@ import {
   SESSION_MODES,
   skillAppliesToSessionMode,
 } from './session-mode.js';
-import type { Skill } from './types.js';
+import type { Skill, SkillResource } from './types.js';
 
 export const SKILL_NAME_MAX_CHARS = 40;
 export const SKILL_TITLE_MAX_CHARS = 40;
@@ -14,6 +14,14 @@ export const SKILL_CONTENT_MAX_CHARS = 16_000;
 export const SKILL_SAMPLE_CONTENT_MAX_CHARS = 12_000;
 export const SKILL_IMPORT_MAX = 50;
 export const SKILL_CONTEXT_DESCRIPTION_MAX_CHARS = 160;
+/** 单 Skill 随附文本资源限制。 */
+export const SKILL_RESOURCE_MAX_FILES = 50;
+export const SKILL_RESOURCE_MAX_BYTES = 256 * 1024;
+export const SKILL_RESOURCE_TOTAL_BYTES = 1024 * 1024;
+export const SKILL_RESOURCE_PATH_MAX_CHARS = 240;
+/** 单个文件夹/压缩包一次最多检查的文件条目与解压总量。 */
+export const SKILL_BUNDLE_MAX_FILES = 500;
+export const SKILL_ZIP_MAX_BYTES = 20 * 1024 * 1024;
 
 export const BUILTIN_SKILL_CREATED_BASE = 1_700_000_000_000;
 
@@ -198,6 +206,7 @@ export const BUILTIN_SKILLS: readonly Skill[] = BUILTIN_SEEDS.map((seed, index) 
   content: seed.content,
   enabled: true,
   builtin: true,
+  resources: [],
   modes: [...DEFAULT_STYLE_SKILL_MODES],
   createdAt: BUILTIN_SKILL_CREATED_BASE + index,
   updatedAt: BUILTIN_SKILL_CREATED_BASE + index,
@@ -212,10 +221,11 @@ export interface SkillDraft {
   content: string;
   enabled: boolean;
   modes: SessionMode[];
+  resources: SkillResource[];
 }
 
 export type SkillImportResult =
-  | { ok: true; skills: SkillDraft[]; skipped: number }
+  | { ok: true; skills: SkillDraft[]; skipped: number; warnings: string[]; legacyInput: boolean }
   | { ok: false; message: string };
 
 export type SkillField = 'name' | 'title' | 'description' | 'content' | 'modes';
@@ -246,6 +256,87 @@ function shortHash(text: string): string {
   return (hash >>> 0).toString(36).slice(0, 6);
 }
 
+const SKILL_RESOURCE_EXTENSIONS = new Set([
+  'md', 'markdown', 'mdx', 'txt', 'text', 'rst', 'json', 'jsonc', 'json5', 'yaml', 'yml', 'toml',
+  'ini', 'cfg', 'conf', 'env', 'properties', 'csv', 'tsv', 'xml', 'html', 'htm', 'css', 'scss', 'less',
+  'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd', 'sql',
+  'graphql', 'gql', 'rs', 'go', 'java', 'kt', 'kts', 'c', 'h', 'cc', 'cpp', 'hpp', 'cs', 'rb', 'php',
+  'lua', 'pl', 'swift', 'r', 'tex', 'log', 'gitignore', 'editorconfig',
+]);
+
+export function utf8ByteLength(text: string): number {
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length;
+  return unescape(encodeURIComponent(text)).length;
+}
+
+/** 判断相对路径是否是允许入库的文本资源（仅按路径/可选 MIME 判定，不读内容）。 */
+export function isSkillTextResourcePath(rawPath: string, mime = ''): boolean {
+  const path = rawPath.replace(/\\/g, '/').toLowerCase();
+  const parts = path.split('/');
+  if (parts.includes('__macosx') || (parts[parts.length - 1] ?? '') === '.ds_store') return false;
+  const lowerMime = mime.toLowerCase();
+  if (
+    lowerMime.startsWith('text/') ||
+    lowerMime === 'application/json' ||
+    lowerMime === 'application/xml' ||
+    lowerMime === 'application/javascript' ||
+    lowerMime === 'application/yaml' ||
+    lowerMime === 'application/x-yaml' ||
+    lowerMime === 'application/toml' ||
+    lowerMime === 'application/x-sh'
+  ) {
+    return true;
+  }
+  const base = parts[parts.length - 1] ?? '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return false;
+  return SKILL_RESOURCE_EXTENSIONS.has(base.slice(dot + 1));
+}
+
+/**
+ * 把资源相对路径规范为 POSIX 形式；拒绝绝对路径、`..`、控制字符与超长路径。
+ * 返回 null 表示路径不可作为 Skill 资源使用。
+ */
+export function normalizeSkillResourcePath(raw: string): string | null {
+  let path = raw.trim().replace(/\\/g, '/');
+  while (path.startsWith('./')) path = path.slice(2);
+  if (path.startsWith('/')) return null;
+  const parts = path.split('/').filter((part) => part !== '' && part !== '.');
+  if (parts.length === 0) return null;
+  if (parts.some((part) => part === '..' || /[\u0000-\u001f\u007f]/.test(part))) return null;
+  const normalized = parts.join('/');
+  if (normalized.length > SKILL_RESOURCE_PATH_MAX_CHARS) return null;
+  return normalized;
+}
+
+/** 由规范路径与文本构造资源记录，统一换行为 LF 并计算 UTF-8 字节数与码点数。 */
+export function createSkillResource(path: string, content: string): SkillResource {
+  const normalizedContent = content.replace(/\r\n?/g, '\n');
+  return {
+    path,
+    content: normalizedContent,
+    bytes: utf8ByteLength(normalizedContent),
+    chars: Array.from(normalizedContent).length,
+  };
+}
+
+/** 归一化已存/编辑器传来的资源列表：补默认空数组、去非法路径与重名，重算大小并排序。 */
+export function normalizeSkillResources(value: unknown): SkillResource[] {
+  if (!Array.isArray(value)) return [];
+  const resources: SkillResource[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (item === null || typeof item !== 'object') continue;
+    const raw = item as { path?: unknown; content?: unknown };
+    if (typeof raw.path !== 'string' || typeof raw.content !== 'string') continue;
+    const path = normalizeSkillResourcePath(raw.path);
+    if (path === null || path.toLowerCase() === 'skill.md' || seen.has(path)) continue;
+    seen.add(path);
+    resources.push(createSkillResource(path, raw.content));
+  }
+  return resources.sort((left, right) => left.path.localeCompare(right.path));
+}
+
 /** 把任意名称/标题规范为 DSH 风格 kebab-case；纯中文标题会退化为空串。 */
 export function slugifySkillName(raw: string): string {
   let slug = raw
@@ -261,7 +352,11 @@ export function slugifySkillName(raw: string): string {
 
 export const slugifyStyleSkillName = slugifySkillName;
 
-function uniqueSkillName(base: string, fallbackSeed: string, taken: Set<string>): string {
+/**
+ * 从 base 规范出唯一命令名；重名/保留命令自动加 -2、-3… 后缀，并把结果加入 taken。
+ * 纯中文/空 base 时用 fallbackSeed 的短哈希生成 skill-xxxxxx。
+ */
+export function uniqueSkillName(base: string, fallbackSeed: string, taken: Set<string>): string {
   let root = slugifySkillName(base);
   if (root === '') root = `skill-${shortHash(fallbackSeed)}`;
   let candidate = root;
@@ -279,6 +374,7 @@ function uniqueSkillName(base: string, fallbackSeed: string, taken: Set<string>)
 export function normalizeStoredSkill(raw: Skill): Skill {
   return {
     ...raw,
+    resources: normalizeSkillResources(raw.resources),
     modes: normalizeSkillModes(raw.modes, raw.builtin ? DEFAULT_STYLE_SKILL_MODES : SESSION_MODES),
   };
 }
@@ -306,6 +402,7 @@ export function validateSkillInput(
     content: string;
     enabled: boolean;
     modes: readonly string[];
+    resources?: readonly SkillResource[];
   },
   context: { existing: readonly Skill[]; editingId?: string },
 ): SkillValidationResult {
@@ -339,7 +436,18 @@ export function validateSkillInput(
   if (modes.length === 0) return { ok: false, field: 'modes', message: '至少选择一个适用模式' };
   const description =
     rawDescription === '' ? clipChars(`作者自定义 Skill：${title}。`, SKILL_DESCRIPTION_MAX_CHARS) : rawDescription;
-  return { ok: true, value: { name, title, description, content, enabled: input.enabled, modes } };
+  return {
+    ok: true,
+    value: {
+      name,
+      title,
+      description,
+      content,
+      enabled: input.enabled,
+      modes,
+      resources: normalizeSkillResources(input.resources),
+    },
+  };
 }
 
 function buildSampleSkillContent(title: string, tag: string, sample: string): string {
@@ -377,7 +485,15 @@ function normalizeSkillDefinition(
   );
   const name = uniqueSkillName(explicitName === '' ? finalTitle : explicitName, `${finalTitle}-${content}`, taken);
   const modes = normalizeSkillModes(raw.modes, defaultModes);
-  return { name, title: finalTitle, description, content, enabled: raw.enabled !== false, modes };
+  return {
+    name,
+    title: finalTitle,
+    description,
+    content,
+    enabled: raw.enabled !== false,
+    modes,
+    resources: [],
+  };
 }
 
 function legacySampleToSkill(
@@ -402,6 +518,7 @@ function legacySampleToSkill(
     content: buildSampleSkillContent(title, tag, sample),
     enabled: raw.enabled !== false,
     modes: [...DEFAULT_STYLE_SKILL_MODES],
+    resources: [],
   };
 }
 
@@ -467,7 +584,7 @@ function parseJsonSkills(text: string, reserved: Set<string>): SkillImportResult
   if (skills.length === 0) {
     return { ok: false, message: '没有可导入的 Skill（需要非空正文且不超过长度上限）' };
   }
-  return { ok: true, skills, skipped };
+  return { ok: true, skills, skipped, warnings: [], legacyInput: true };
 }
 
 function stemOf(filename: string | undefined): string {
@@ -479,6 +596,64 @@ function stemOf(filename: string | undefined): string {
 interface FrontmatterBlock {
   attrs: Record<string, string>;
   body: string;
+}
+
+function parseYamlInline(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) return trimmed;
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed
+      .slice(1, -1)
+      .replace(/\\n/g, '\n')
+      .replace(/\\t/g, '\t')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\');
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replace(/''/g, "'");
+  }
+  return trimmed;
+}
+
+function parseYamlBlockScalar(
+  lines: readonly string[],
+  start: number,
+  end: number,
+  marker: string,
+): { value: string; next: number } {
+  const folded = marker.startsWith('>');
+  const collected: string[] = [];
+  let index = start;
+  while (index < end) {
+    const line = lines[index]!;
+    if (line.trim() === '') {
+      collected.push('');
+      index += 1;
+      continue;
+    }
+    if (!/^[ \t]/.test(line)) break;
+    collected.push(line);
+    index += 1;
+  }
+  while (collected.length > 0 && collected[collected.length - 1]!.trim() === '') collected.pop();
+  const indents = collected
+    .filter((line) => line.trim() !== '')
+    .map((line) => line.length - line.trimStart().length);
+  const indent = indents.length === 0 ? 0 : Math.min(...indents);
+  const dedented = collected.map((line) => (line.trim() === '' ? '' : line.slice(Math.min(indent, line.length))));
+  if (!folded) return { value: dedented.join('\n').trim(), next: index };
+  const parts: string[] = [];
+  for (let position = 0; position < dedented.length; position += 1) {
+    const line = dedented[position]!;
+    if (line === '') {
+      parts.push('\n');
+      continue;
+    }
+    const previous = position > 0 ? dedented[position - 1]! : '';
+    if (previous !== '' && !/^\s/.test(line) && !/^\s/.test(previous)) parts.push(` ${line}`);
+    else parts.push(line);
+  }
+  return { value: parts.join('').trim(), next: index };
 }
 
 function extractFrontmatter(text: string): FrontmatterBlock | null {
@@ -493,17 +668,28 @@ function extractFrontmatter(text: string): FrontmatterBlock | null {
   }
   if (closing === -1) return null;
   const attrs: Record<string, string> = {};
-  for (const line of lines.slice(1, closing)) {
-    const trimmed = line.trim();
-    if (trimmed === '' || trimmed.startsWith('#')) continue;
-    const separator = trimmed.indexOf(':');
-    if (separator <= 0) continue;
-    const key = trimmed.slice(0, separator).trim().toLowerCase();
-    const value = trimmed
-      .slice(separator + 1)
-      .trim()
-      .replace(/^['"]|['"]$/g, '');
-    attrs[key] = value;
+  let index = 1;
+  while (index < closing) {
+    const trimmed = lines[index]!.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) {
+      index += 1;
+      continue;
+    }
+    const match = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
+    if (match === null) {
+      index += 1;
+      continue;
+    }
+    const key = match[1]!.toLowerCase();
+    const rawValue = match[2]!.trim();
+    if (/^[|>][+-]?$/.test(rawValue)) {
+      const block = parseYamlBlockScalar(lines, index + 1, closing, rawValue);
+      attrs[key] = block.value;
+      index = block.next;
+    } else {
+      attrs[key] = parseYamlInline(rawValue);
+      index += 1;
+    }
   }
   return { attrs, body: lines.slice(closing + 1).join('\n').trim() };
 }
@@ -517,21 +703,50 @@ function firstParagraph(body: string): string {
   return '';
 }
 
-function parseFrontmatterSkill(
-  frontmatter: FrontmatterBlock,
-  filename: string | undefined,
+/** 构造导入时判定保留名的集合：系统命令 +（可选）内置预设 + 额外已用名。 */
+export function createReservedSkillNames(extra: readonly string[] = [], reserveBuiltins = true): Set<string> {
+  return new Set<string>([
+    ...(reserveBuiltins ? BUILTIN_SKILLS.map((skill) => skill.name) : []),
+    ...RESERVED_SKILL_COMMANDS,
+    ...extra.map((name) => name.trim().toLowerCase()).filter((name) => name !== ''),
+  ]);
+}
+
+/**
+ * 解析标准 DSH / Agent Skills 的 `SKILL.md`（或同等带 YAML frontmatter 的 Markdown）。
+ * `reserved` 会被原地加入本次解析生成的 name，保证批量/目录导入内同名也唯一。
+ */
+export function parseSkillFrontmatterContent(
+  text: string,
   reserved: Set<string>,
+  options: { filename?: string; fallbackName?: string } = {},
 ): SkillImportResult {
+  const frontmatter = extractFrontmatter(text);
+  if (frontmatter === null) {
+    return { ok: false, message: '导入失败：SKILL.md 缺少 YAML frontmatter（用 --- 包围 name 与 description）' };
+  }
   const { attrs, body } = frontmatter;
   if (body === '') return { ok: false, message: '导入失败：frontmatter 之后没有 Skill 正文' };
   if (chars(body).length > SKILL_CONTENT_MAX_CHARS) {
     return { ok: false, message: `Skill 正文超过 ${SKILL_CONTENT_MAX_CHARS} 字上限` };
   }
-  const stem = stemOf(filename);
+  const rawStem = stemOf(options.filename);
+  const stem = rawStem.toLowerCase() === 'skill' ? '' : rawStem;
+  const fallbackName = cleanInline(options.fallbackName ?? '');
   const heading = /^#\s+(.+?)\s*#*\s*$/m.exec(body)?.[1]?.trim() ?? '';
   const attrName = (attrs.name ?? attrs.command ?? '').trim();
-  const title = clipChars(cleanInline(attrs.title ?? '') || cleanInline(heading) || attrName || stem || '自定义 Skill', SKILL_TITLE_MAX_CHARS);
-  const name = uniqueSkillName(attrName === '' ? stem || title : attrName, `${title}-${body}`, reserved);
+  const warnings: string[] = [];
+  if (attrName === '') warnings.push('frontmatter 未填写 name，已按目录/标题自动命名');
+  if (cleanInline(attrs.description ?? '') === '') warnings.push('frontmatter 未填写 description，已按正文首段生成适用说明');
+  const nameSource = attrName !== '' ? attrName : fallbackName || stem || heading || 'skill';
+  const title = clipChars(
+    cleanInline(attrs.title ?? '') || cleanInline(heading) || attrName || fallbackName || stem || '自定义 Skill',
+    SKILL_TITLE_MAX_CHARS,
+  );
+  const name = uniqueSkillName(nameSource, `${title}-${body}`, reserved);
+  if (attrName !== '' && name !== attrName) {
+    warnings.push(`name「${attrName}」已规范为唯一命令 /${name}`);
+  }
   const description = clipChars(
     cleanInline(attrs.description ?? '') || cleanInline(firstParagraph(body)) || '作者导入的自定义 Skill。',
     SKILL_DESCRIPTION_MAX_CHARS,
@@ -539,7 +754,13 @@ function parseFrontmatterSkill(
   const enabledAttr = (attrs.enabled ?? '').trim().toLowerCase();
   const enabled = !['false', '0', 'no', 'off', 'disabled'].includes(enabledAttr);
   const modes = normalizeSkillModes(attrs.modes ?? attrs.mode, SESSION_MODES);
-  return { ok: true, skills: [{ name, title, description, content: body, enabled, modes }], skipped: 0 };
+  return {
+    ok: true,
+    skills: [{ name, title, description, content: body, enabled, modes, resources: [] }],
+    skipped: 0,
+    warnings,
+    legacyInput: false,
+  };
 }
 
 function parseTextSkills(text: string, filename: string | undefined, reserved: Set<string>): SkillImportResult {
@@ -574,7 +795,7 @@ function parseTextSkills(text: string, filename: string | undefined, reserved: S
   if (skills.length === 0) {
     return { ok: false, message: '没有可导入的 Skill 内容（空片段或超过 12,000 字的片段已跳过）' };
   }
-  return { ok: true, skills, skipped };
+  return { ok: true, skills, skipped, warnings: [], legacyInput: true };
 }
 
 /**
@@ -587,20 +808,19 @@ function parseTextSkills(text: string, filename: string | undefined, reserved: S
  */
 export function parseSkillImport(
   text: string,
-  options: { filename?: string; reservedNames?: readonly string[] } = {},
+  options: { filename?: string; reservedNames?: readonly string[]; reserveBuiltins?: boolean } = {},
 ): SkillImportResult {
   const clean = text.replace(/^\uFEFF/, '').trim();
   if (clean === '') return { ok: false, message: '导入失败：文件是空的' };
-  const reserved = new Set<string>([
-    ...BUILTIN_SKILLS.map((skill) => skill.name),
-    ...RESERVED_SKILL_COMMANDS,
-    ...(options.reservedNames ?? []).map((name) => name.trim().toLowerCase()).filter((name) => name !== ''),
-  ]);
+  const reserved = createReservedSkillNames(options.reservedNames ?? [], options.reserveBuiltins !== false);
   const filename = options.filename ?? '';
   const looksJson = clean.startsWith('{') || clean.startsWith('[') || filename.toLowerCase().endsWith('.json');
   if (looksJson) return parseJsonSkills(clean, reserved);
   const frontmatter = extractFrontmatter(clean);
-  if (frontmatter !== null) return parseFrontmatterSkill(frontmatter, filename, reserved);
+  if (frontmatter !== null) return parseSkillFrontmatterContent(clean, reserved, { filename });
+  if (stemOf(filename).toLowerCase() === 'skill') {
+    return { ok: false, message: '导入失败：SKILL.md 缺少 YAML frontmatter（用 --- 包围 name 与 description）' };
+  }
   return parseTextSkills(clean, filename, reserved);
 }
 
@@ -633,6 +853,7 @@ export function renderSkillCatalog(
   if (applicable.length > listed) lines.push(`- ……还有 ${applicable.length - listed} 个启用的 Skill 未列出`);
   lines.push(
     '通常只加载与当前任务最匹配的 1 个（最多 2 个），其他情况不必加载；作者本轮明确要求、已确认设定与作品写作要求始终优先于 Skill。',
+    '若加载的 Skill 列出随附资源，需要时用 read_skill_file(name, path) 按路径读取；不要猜测未读取的资源内容。',
     '</available_skills>',
   );
   return lines.join('\n');
@@ -640,15 +861,29 @@ export function renderSkillCatalog(
 
 export const renderStyleSkillCatalog = renderSkillCatalog;
 
-/** load_skill 与显式 /name 调用共用的 <skill_content> 块。 */
-export function renderSkillContent(skill: Pick<Skill, 'name' | 'title' | 'content'>): string {
-  return [
+/** load_skill 与显式 /name 调用共用的 <skill_content> 块；有附属资源时列出路径供按需读取。 */
+export function renderSkillContent(
+  skill: Pick<Skill, 'name' | 'title' | 'content'> & { resources?: readonly SkillResource[] },
+): string {
+  const lines = [
     `<skill_content name="${skill.name}" title="${skill.title}">`,
     skill.content.trim(),
+  ];
+  const resources = skill.resources ?? [];
+  if (resources.length > 0) {
+    lines.push(
+      '',
+      '## 随附资源（只读）',
+      '以下文本资源随本 Skill 一起提供，需要时用 read_skill_file(name, path) 按需读取；未读取的资源不要当作已知，脚本只作为文本参考、不会被执行：',
+      ...resources.map((resource) => `- ${resource.path}（${resource.chars} 字）`),
+    );
+  }
+  lines.push(
     '---',
     '以上是 Skill 指引：按其中的方法、流程与约束完成当前任务。若包含示例，不要照抄其中的原句或情节；作者本轮明确要求、已确认设定与作品写作要求始终优先。',
     '</skill_content>',
-  ].join('\n');
+  );
+  return lines.join('\n');
 }
 
 export const renderStyleSkillContent = renderSkillContent;

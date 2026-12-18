@@ -4,6 +4,16 @@ import { createHarnessModel } from './model-http.js';
 import type { HarnessRepository } from './repository.js';
 import { createRetryingFetch } from './retrying-fetch.js';
 import type { ModelSettings, Session, StoredMessage } from './types.js';
+import {
+  COMPACTION_READ_CHAR_BUDGET,
+  COMPACTION_THRESHOLD_MARGIN_CHARS,
+  loadRecentMessageWindow,
+  messageCharSize,
+  messagesAfterCutoff,
+  visibleContextChars,
+} from './history.js';
+
+export { isUiOnlyNotice, messageCharSize, messagesAfterCutoff, visibleContextChars } from './history.js';
 
 /** 可见历史估算超过这个字符数时自动压缩（中文约 2 字符/token）。 */
 export const AUTO_COMPACT_TRIGGER_CHARS = 40_000;
@@ -24,37 +34,8 @@ export function isCompactionNotice(message: StoredMessage): boolean {
   return message.metadata?.compactionNotice === true;
 }
 
-/** 只在界面显示的提示（压缩提示 / slash 命令回执），不进入模型历史与用量。 */
-export function isUiOnlyNotice(message: StoredMessage): boolean {
-  return message.metadata?.compactionNotice === true || message.metadata?.commandNotice === true;
-}
-
 function isAborted(signal?: AbortSignal): boolean {
   return signal?.aborted === true;
-}
-
-/**
- * 给模型看的消息：跳过压缩提示和失败的残缺回复（界面保留供作者查看/重试），
- * 只取上次摘要截止点之后的原文。
- */
-export function messagesAfterCutoff(
-  messages: readonly StoredMessage[],
-  session: Pick<Session, 'contextCutoffMessageId'>,
-): StoredMessage[] {
-  const usable = messages.filter(
-    (message) => !isUiOnlyNotice(message) && message.metadata?.status !== 'error',
-  );
-  if (session.contextCutoffMessageId === undefined) return usable;
-  const index = usable.findIndex((message) => message.id === session.contextCutoffMessageId);
-  return index < 0 ? usable : usable.slice(index + 1);
-}
-
-export function messageCharSize(message: StoredMessage): number {
-  return JSON.stringify(message.parts ?? []).length;
-}
-
-export function visibleContextChars(messages: readonly StoredMessage[]): number {
-  return messages.reduce((sum, message) => sum + messageCharSize(message), 0);
 }
 
 /** 自动压缩时选择：留下最近若干条，超出 keep 字符数才切到更早的消息。 */
@@ -214,13 +195,15 @@ function failedResult(reason: CompactSessionResult['reason'], beforeChars: numbe
  */
 export async function compactSessionContext(input: CompactSessionInput): Promise<CompactSessionResult> {
   const now = input.now ?? Date.now;
-  const allMessages = await input.repo.listMessages(input.session.id);
-  const visible = messagesAfterCutoff(allMessages, input.session);
+  const thresholdChars = Math.max(1, input.thresholdChars ?? AUTO_COMPACT_TRIGGER_CHARS);
+  const window = await loadRecentMessageWindow(input.repo, input.session.id, {
+    minChars: Math.max(COMPACTION_READ_CHAR_BUDGET, thresholdChars + COMPACTION_THRESHOLD_MARGIN_CHARS),
+  });
+  const visible = messagesAfterCutoff(window.messages, input.session);
   const beforeChars = visibleContextChars(visible);
   if (visible.length === 0) return failedResult('empty', beforeChars, 0);
 
   let target: StoredMessage[];
-  const thresholdChars = Math.max(1, input.thresholdChars ?? AUTO_COMPACT_TRIGGER_CHARS);
   if (input.mode === 'auto') {
     if (beforeChars <= thresholdChars) {
       return failedResult('below-threshold', beforeChars, visible.length);

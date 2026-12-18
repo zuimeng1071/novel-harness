@@ -23,23 +23,24 @@ import { createWritingTools, type WorkspaceBinding } from './tools.js';
 import { createControlTools } from './control-tools.js';
 import { createKnowledgeTools, knowledgeAccessForMode } from './knowledge-tools.js';
 import { latestChapterFromDocuments } from './foreshadows.js';
-import { trimMessagesForModel } from './history.js';
+import {
+  COMPACTION_THRESHOLD_MARGIN_CHARS,
+  HISTORY_CHAR_BUDGET,
+  latestMessageTimestamp,
+  loadRecentVisibleMessages,
+  sessionHasRealMessage,
+  trimMessagesForModel,
+  visibleContextChars,
+} from './history.js';
 import { createRetryingFetch } from './retrying-fetch.js';
 import { createHarnessModel, parseCustomHeaders } from './model-http.js';
 import { normalizeGenerationPreferences, type GenerationPreferences } from './preferences.js';
 import { buildTurnTelemetry, type UsageStepLike } from './usage.js';
-import {
-  compactSessionContext,
-  isUiOnlyNotice,
-  messagesAfterCutoff,
-  visibleContextChars,
-  type CompactionInput,
-} from './compaction.js';
+import { compactSessionContext, type CompactionInput } from './compaction.js';
 
 export { parseCustomHeaders } from './model-http.js';
 
 export const DEFAULT_MAX_STEPS = 8;
-const HISTORY_CHAR_BUDGET = 60_000;
 
 export interface RunAgentTurnInput {
   repo: HarnessRepository;
@@ -221,9 +222,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   let title: string | null = null;
   let latestMessageAt = 0;
   if (isRetry) {
-    const allMessages = await repo.listMessages(session.id);
-    latestMessageAt = allMessages.reduce((latest, message) => Math.max(latest, message.createdAt), 0);
-    const visible = messagesAfterCutoff(allMessages, session).map(toChatMessage);
+    latestMessageAt = await latestMessageTimestamp(repo, session.id);
+    const visible = (await loadRecentVisibleMessages(repo, session)).map(toChatMessage);
     const lastUser = visible[visible.length - 1];
     if (lastUser === undefined || lastUser.role !== 'user' || userTextOf(lastUser).trim() === '') {
       throw new Error('没有可重试的上一条用户消息');
@@ -232,8 +232,12 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     currentUserUi = lastUser;
     existingVisible = visible.slice(0, -1);
   } else {
-    const beforeMessages = await repo.listMessages(session.id);
-    const beforeVisible = messagesAfterCutoff(beforeMessages, session);
+    // 阈值可被作者调到 40 万字符；检查是否达到阈值时必须读取到该阈值，而不是固定 6 万字窗口。
+    const compactCheckBudget = Math.max(
+      HISTORY_CHAR_BUDGET,
+      preferences.autoCompactThresholdChars + COMPACTION_THRESHOLD_MARGIN_CHARS,
+    );
+    const beforeVisible = await loadRecentVisibleMessages(repo, session, { budgetChars: compactCheckBudget });
     if (
       preferences.autoCompact &&
       beforeVisible.length > 2 &&
@@ -263,10 +267,13 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       input.onStatus?.(null);
     }
 
-    const existingAll = await repo.listMessages(session.id);
-    latestMessageAt = existingAll.reduce((latest, message) => Math.max(latest, message.createdAt), 0);
-    existingVisible = messagesAfterCutoff(existingAll, session).map(toChatMessage);
-    const hadRealMessages = existingAll.some((message) => !isUiOnlyNotice(message));
+    const [existingVisibleStored, latestAt, hadRealMessages] = await Promise.all([
+      loadRecentVisibleMessages(repo, session),
+      latestMessageTimestamp(repo, session.id),
+      sessionHasRealMessage(repo, session.id),
+    ]);
+    latestMessageAt = latestAt;
+    existingVisible = existingVisibleStored.map(toChatMessage);
     const createdAt = Math.max(now(), latestMessageAt + 1);
     const userMessage: StoredMessage = {
       id: newId('msg'),

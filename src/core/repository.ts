@@ -37,6 +37,44 @@ export interface UpdateSessionPatch {
   todos?: TodoItem[];
 }
 
+export const MESSAGE_PAGE_DEFAULT_SIZE = 30;
+export const MESSAGE_PAGE_MAX_SIZE = 100;
+
+/** 历史消息游标：严格早于该 (createdAt, id) 的消息才属于下一页。 */
+export interface MessagePageCursor {
+  createdAt: number;
+  id: string;
+}
+
+export interface MessagePageOptions {
+  /** 期望条数；仓库夹在 1..MESSAGE_PAGE_MAX_SIZE。 */
+  limit: number;
+  before?: MessagePageCursor;
+}
+
+export interface MessagePage {
+  /** 按 (createdAt, id) 升序，页内最旧在前；不含游标指向的消息。 */
+  messages: StoredMessage[];
+  /** 是否还有比本页最旧消息更早的历史。 */
+  hasMore: boolean;
+}
+
+/** 把调用方传入的每页条数夹到 1..MESSAGE_PAGE_MAX_SIZE；非有限数回落默认 30。 */
+export function normalizeMessagePageLimit(limit: number): number {
+  if (!Number.isFinite(limit)) return MESSAGE_PAGE_DEFAULT_SIZE;
+  return Math.min(MESSAGE_PAGE_MAX_SIZE, Math.max(1, Math.trunc(limit)));
+}
+
+/** 校验游标（createdAt 有限数字、id 非空字符串）；非法时抛 RangeError。 */
+export function validateMessagePageCursor(before: MessagePageCursor | undefined): void {
+  if (
+    before !== undefined &&
+    (typeof before.createdAt !== 'number' || !Number.isFinite(before.createdAt) || typeof before.id !== 'string' || before.id === '')
+  ) {
+    throw new RangeError('消息分页游标无效');
+  }
+}
+
 /**
  * 本地状态边界：会话、消息、工作区文档、模型设置。
  * IndexedDB 与内存实现共用，core 里的工具与运行逻辑只依赖这个接口。
@@ -56,6 +94,11 @@ export interface HarnessRepository {
   /** 删除作品及其文档；引用它的会话自动解绑。 */
   deleteWork(id: string): Promise<void>;
 
+  /** 会话消息游标分页；生产读取路径必须使用本方法或基于它的有界加载。 */
+  listMessagePage(sessionId: string, options: MessagePageOptions): Promise<MessagePage>;
+  /** 会话真实消息总数（含提示消息）。 */
+  countMessages(sessionId: string): Promise<number>;
+  /** @deprecated 全量读取仅供兼容测试/演示；生产代码改用 listMessagePage。 */
   listMessages(sessionId: string): Promise<StoredMessage[]>;
   putMessage(message: StoredMessage): Promise<void>;
 

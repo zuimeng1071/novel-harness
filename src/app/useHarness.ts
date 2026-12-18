@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { runAgentTurn } from '../core/agent.js';
 import { compactSessionContext } from '../core/compaction.js';
 import { newId } from '../core/ids.js';
@@ -26,7 +26,10 @@ import {
   resolveActiveModel,
   type ModelCatalog,
 } from '../core/model-catalog.js';
-import type { HarnessRepository } from '../core/repository.js';
+import {
+  MESSAGE_PAGE_DEFAULT_SIZE,
+  type HarnessRepository,
+} from '../core/repository.js';
 import {
   DEFAULT_GENERATION_PREFERENCES,
   normalizeGenerationPreferences,
@@ -54,6 +57,42 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function scheduleFrame(callback: () => void): number {
+  return typeof requestAnimationFrame === 'function'
+    ? requestAnimationFrame(callback)
+    : (setTimeout(callback, 16) as unknown as number);
+}
+
+function cancelFrame(id: number): void {
+  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+  else clearTimeout(id);
+}
+
+function mergeMessageWindows(
+  previous: readonly StoredMessage[],
+  incoming: readonly StoredMessage[],
+  dropOptimistic: boolean,
+): StoredMessage[] {
+  const byId = new Map<string, StoredMessage>();
+  for (const message of previous) {
+    if (dropOptimistic && message.id.startsWith('local-')) continue;
+    byId.set(message.id, message);
+  }
+  for (const message of incoming) byId.set(message.id, message);
+  return [...byId.values()].sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id));
+}
+
+async function fetchLatestMessagePage(
+  repo: HarnessRepository,
+  sessionId: string,
+): Promise<{ messages: StoredMessage[]; hasMore: boolean; total: number }> {
+  const [page, total] = await Promise.all([
+    repo.listMessagePage(sessionId, { limit: MESSAGE_PAGE_DEFAULT_SIZE }),
+    repo.countMessages(sessionId),
+  ]);
+  return { messages: page.messages, hasMore: page.hasMore, total };
+}
+
 export function useHarness() {
   const repoRef = useRef<HarnessRepository | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -61,6 +100,12 @@ export function useHarness() {
   const loadTokenRef = useRef(0);
   const armedGoalIdsRef = useRef<Set<string>>(new Set());
   const goalStartingRef = useRef<string | null>(null);
+  const liveFrameRef = useRef<number | null>(null);
+  const pendingLiveRef = useRef<ChatMessage | null>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
+  const messagesRef = useRef<StoredMessage[]>([]);
+  const hasOlderRef = useRef(false);
+  const loadingOlderRef = useRef(false);
 
   const [ready, setReady] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -76,6 +121,37 @@ export function useHarness() {
   const [runStatus, setRunStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [canRetry, setCanRetry] = useState(false);
+  const [messageCount, setMessageCount] = useState(0);
+  const [hasOlderMessages, setHasOlderMessages] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderLoadError, setOlderLoadError] = useState<string | null>(null);
+  messagesRef.current = messages;
+  hasOlderRef.current = hasOlderMessages;
+
+  const cancelPendingLiveFrame = useCallback((): void => {
+    if (liveFrameRef.current !== null) {
+      cancelFrame(liveFrameRef.current);
+      liveFrameRef.current = null;
+    }
+    pendingLiveRef.current = null;
+  }, []);
+
+  const clearLiveMessage = useCallback((): void => {
+    cancelPendingLiveFrame();
+    setLiveMessage(null);
+  }, [cancelPendingLiveFrame]);
+
+  const publishLiveMessage = useCallback((runToken: number, message: ChatMessage | null): void => {
+    if (runToken !== runTokenRef.current) return;
+    pendingLiveRef.current = message;
+    if (liveFrameRef.current !== null) return;
+    liveFrameRef.current = scheduleFrame(() => {
+      liveFrameRef.current = null;
+      const pending = pendingLiveRef.current;
+      pendingLiveRef.current = null;
+      if (pending !== null && runToken === runTokenRef.current) setLiveMessage(pending);
+    });
+  }, []);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -87,11 +163,26 @@ export function useHarness() {
     currentSessionIdRef.current = currentSession?.id ?? null;
   }, [currentSession?.id]);
 
+  const mergeLatestForSession = useCallback(
+    async (
+      repo: HarnessRepository,
+      sessionId: string,
+      options: { dropOptimistic?: boolean; runToken?: number } = {},
+    ): Promise<void> => {
+      const latest = await fetchLatestMessagePage(repo, sessionId);
+      if (activeSessionIdRef.current !== sessionId) return;
+      if (options.runToken !== undefined && options.runToken !== runTokenRef.current) return;
+      setMessages((previous) => mergeMessageWindows(previous, latest.messages, options.dropOptimistic === true));
+      setMessageCount(latest.total);
+    },
+    [],
+  );
+
   const appendCommandNotice = useCallback(async (sessionId: string, text: string): Promise<void> => {
     const repo = repoRef.current;
     if (repo === null) return;
-    const existing = await repo.listMessages(sessionId);
-    const latestAt = existing.reduce((latest, message) => Math.max(latest, message.createdAt), 0);
+    const latestPage = await repo.listMessagePage(sessionId, { limit: 1 });
+    const latestAt = latestPage.messages.at(-1)?.createdAt ?? 0;
     const notice: StoredMessage = {
       id: newId('notice'),
       sessionId,
@@ -101,10 +192,8 @@ export function useHarness() {
       createdAt: Math.max(Date.now(), latestAt + 1),
     };
     await repo.putMessage(notice);
-    if (currentSessionIdRef.current === sessionId) {
-      setMessages(await repo.listMessages(sessionId));
-    }
-  }, []);
+    if (activeSessionIdRef.current === sessionId) await mergeLatestForSession(repo, sessionId);
+  }, [mergeLatestForSession]);
 
   const persistAttachments = useCallback(
     async (
@@ -157,20 +246,59 @@ export function useHarness() {
     abortRef.current = null;
     runTokenRef.current += 1;
     setRunning(false);
-    setLiveMessage(null);
+    clearLiveMessage();
     setRunStatus(null);
     setError(null);
     setCanRetry(false);
     const session = await repo.getSession(id);
     if (session === null || token !== loadTokenRef.current) return;
-    const [storedMessages, docs] = await Promise.all([
-      repo.listMessages(id),
+    const [latest, docs] = await Promise.all([
+      fetchLatestMessagePage(repo, id),
       session.workspaceId === null ? Promise.resolve([]) : repo.listDocuments(session.workspaceId),
     ]);
     if (token !== loadTokenRef.current) return;
+    activeSessionIdRef.current = id;
+    loadingOlderRef.current = false;
+    setLoadingOlder(false);
+    setOlderLoadError(null);
+    setMessageCount(latest.total);
+    setHasOlderMessages(latest.hasMore);
     setCurrentSession(session);
-    setMessages(storedMessages);
+    setMessages(latest.messages);
     setDocuments(docs);
+  }, []);
+
+  const loadOlderMessages = useCallback(async (): Promise<void> => {
+    const repo = repoRef.current;
+    const sessionId = activeSessionIdRef.current;
+    if (repo === null || sessionId === null || loadingOlderRef.current || !hasOlderRef.current) return;
+    const oldest = messagesRef.current[0];
+    if (oldest === undefined) {
+      setHasOlderMessages(false);
+      return;
+    }
+    const token = loadTokenRef.current;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    setOlderLoadError(null);
+    try {
+      const page = await repo.listMessagePage(sessionId, {
+        limit: MESSAGE_PAGE_DEFAULT_SIZE,
+        before: { createdAt: oldest.createdAt, id: oldest.id },
+      });
+      if (token !== loadTokenRef.current || activeSessionIdRef.current !== sessionId) return;
+      setMessages((previous) => mergeMessageWindows(previous, page.messages, false));
+      setHasOlderMessages(page.hasMore);
+    } catch (caught) {
+      if (token === loadTokenRef.current && activeSessionIdRef.current === sessionId) {
+        setOlderLoadError(messageOf(caught));
+      }
+    } finally {
+      if (token === loadTokenRef.current && activeSessionIdRef.current === sessionId) {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -354,7 +482,7 @@ export function useHarness() {
     const controller = new AbortController();
     abortRef.current = controller;
     setRunning(true);
-    setLiveMessage(null);
+    clearLiveMessage();
     setRunStatus('正在压缩上下文…');
     setError(null);
     setCanRetry(false);
@@ -369,11 +497,11 @@ export function useHarness() {
         retryAttempts: preferences.maxRetries + 1,
       });
       if (runToken !== runTokenRef.current) return;
-      const [list, storedMessages] = await Promise.all([repo.listSessions(), repo.listMessages(session.id)]);
+      const list = await repo.listSessions();
       if (runToken !== runTokenRef.current) return;
       setSessions(list);
       setCurrentSession(list.find((item) => item.id === session.id) ?? null);
-      setMessages(storedMessages);
+      await mergeLatestForSession(repo, session.id, { runToken });
       if (!result.compacted) {
         if (result.reason === 'empty') setError('当前没有可压缩的对话上下文。');
         else if (result.error !== undefined) setError(`上下文压缩失败：${result.error}`);
@@ -386,11 +514,11 @@ export function useHarness() {
       if (runToken === runTokenRef.current) {
         abortRef.current = null;
         setRunning(false);
-        setLiveMessage(null);
+        clearLiveMessage();
         setRunStatus(null);
       }
     }
-  }, [currentSession, modelConfigured, preferences.maxRetries, running, settings]);
+  }, [currentSession, mergeLatestForSession, modelConfigured, preferences.maxRetries, running, settings]);
 
   const stopGoalAtLimit = useCallback(
     async (sessionId: string, goal: GoalState): Promise<void> => {
@@ -428,10 +556,10 @@ export function useHarness() {
       setSessions(list);
       if (currentSessionIdRef.current === sessionId) {
         setCurrentSession(updated);
-        setMessages(await repo.listMessages(sessionId));
+        await mergeLatestForSession(repo, sessionId);
       }
     },
-    [appendCommandNotice],
+    [appendCommandNotice, mergeLatestForSession],
   );
 
   const startGoalRound = useCallback(
@@ -468,7 +596,7 @@ export function useHarness() {
       const controller = new AbortController();
       abortRef.current = controller;
       setRunning(true);
-      setLiveMessage(null);
+      clearLiveMessage();
       setRunStatus(null);
       setError(null);
       setCanRetry(false);
@@ -485,7 +613,7 @@ export function useHarness() {
           signal: controller.signal,
           userMetadata: { goalRound: roundNo, goalRoundMax: updatedGoal.maxGoalRounds },
           onUpdate: (message) => {
-            if (runToken === runTokenRef.current) setLiveMessage(message);
+            publishLiveMessage(runToken, message);
           },
           onStatus: (text) => {
             if (runToken === runTokenRef.current) setRunStatus(text);
@@ -524,8 +652,7 @@ export function useHarness() {
           }
         }
 
-        const [storedMessages, docs, nextWorks] = await Promise.all([
-          repo.listMessages(sessionId),
+        const [docs, nextWorks] = await Promise.all([
           fresh.workspaceId === null
             ? Promise.resolve([] as StoredDocument[])
             : repo.listDocuments(fresh.workspaceId),
@@ -535,9 +662,9 @@ export function useHarness() {
         syncGoalArming(base.goal, fresh.goal);
         setSessions(list);
         setCurrentSession(fresh);
-        setMessages(storedMessages);
         setDocuments(docs);
         setWorks(nextWorks);
+        await mergeLatestForSession(repo, sessionId, { dropOptimistic: true, runToken });
       } catch (caught) {
         if (runToken === runTokenRef.current) {
           armedGoalIdsRef.current.delete(goal.id);
@@ -564,7 +691,7 @@ export function useHarness() {
               const list = await repo.listSessions();
               setSessions(list);
               setCurrentSession(list.find((item) => item.id === sessionId) ?? null);
-              setMessages(await repo.listMessages(sessionId));
+              await mergeLatestForSession(repo, sessionId, { dropOptimistic: true });
             }
           } catch {
             // 兜底暂停失败不覆盖原始错误；已解除自动续行，不会继续循环。
@@ -575,12 +702,12 @@ export function useHarness() {
           abortRef.current = null;
           goalStartingRef.current = null;
           setRunning(false);
-          setLiveMessage(null);
+          clearLiveMessage();
           setRunStatus(null);
         }
       }
     },
-    [appendCommandNotice, modelConfigured, preferences, settings, syncGoalArming],
+    [appendCommandNotice, mergeLatestForSession, modelConfigured, preferences, settings, syncGoalArming],
   );
 
   const executeTurn = useCallback(
@@ -628,7 +755,7 @@ export function useHarness() {
       const controller = new AbortController();
       abortRef.current = controller;
       setRunning(true);
-      setLiveMessage(null);
+      clearLiveMessage();
       setRunStatus(null);
       setError(null);
       setCanRetry(false);
@@ -657,7 +784,7 @@ export function useHarness() {
           fetchImpl: resolvePlatformFetch(),
           signal: controller.signal,
           onUpdate: (message) => {
-            if (runToken === runTokenRef.current) setLiveMessage(message);
+            publishLiveMessage(runToken, message);
           },
           onStatus: (text) => {
             if (runToken === runTokenRef.current) setRunStatus(text);
@@ -666,8 +793,7 @@ export function useHarness() {
         if (runToken !== runTokenRef.current) return false;
         const list = await repo.listSessions();
         const fresh = list.find((item) => item.id === session.id) ?? null;
-        const [storedMessages, docs, nextWorks] = await Promise.all([
-          repo.listMessages(session.id),
+        const [docs, nextWorks] = await Promise.all([
           fresh?.workspaceId === null || fresh?.workspaceId === undefined
             ? Promise.resolve([] as StoredDocument[])
             : repo.listDocuments(fresh.workspaceId),
@@ -679,11 +805,11 @@ export function useHarness() {
           armedGoalIdsRef.current.delete(fresh.goal.id);
         }
         syncGoalArming(session.goal, fresh?.goal);
-        setMessages(storedMessages);
         setDocuments(docs);
         setSessions(list);
         setCurrentSession(fresh);
         setWorks(nextWorks);
+        await mergeLatestForSession(repo, session.id, { dropOptimistic: true, runToken });
         if (result.error !== null) {
           setError(result.error);
           setCanRetry(true);
@@ -693,20 +819,23 @@ export function useHarness() {
         if (runToken === runTokenRef.current) {
           setError(messageOf(caught));
           setCanRetry(false);
-          const storedMessages = await repo.listMessages(session.id).catch(() => []);
-          setMessages(storedMessages);
+          try {
+            await mergeLatestForSession(repo, session.id, { dropOptimistic: true, runToken });
+          } catch {
+            setMessages((previous) => mergeMessageWindows(previous, [], true));
+          }
         }
         return true;
       } finally {
         if (runToken === runTokenRef.current) {
           abortRef.current = null;
           setRunning(false);
-          setLiveMessage(null);
+          clearLiveMessage();
           setRunStatus(null);
         }
       }
     },
-    [appendCommandNotice, currentSession, modelConfigured, persistAttachments, preferences, running, settings, syncGoalArming],
+    [appendCommandNotice, currentSession, mergeLatestForSession, modelConfigured, persistAttachments, preferences, running, settings, syncGoalArming],
   );
 
   const sendMessage = useCallback(
@@ -882,13 +1011,22 @@ export function useHarness() {
   const handleDocumentsChanged = useCallback((next: StoredDocument[]): void => {
     setDocuments(next);
   }, []);
-  const usageSummary = summarizeSessionUsage(messages, {
-    contextWindowTokens: preferences.contextWindowTokens,
-    ...(currentSession?.contextCutoffMessageId === undefined
-      ? {}
-      : { contextCutoffMessageId: currentSession.contextCutoffMessageId }),
-    ...(currentSession?.contextSummary === undefined ? {} : { contextSummary: currentSession.contextSummary }),
-  });
+  const usageSummary = useMemo(
+    () =>
+      summarizeSessionUsage(messages, {
+        contextWindowTokens: preferences.contextWindowTokens,
+        ...(currentSession?.contextCutoffMessageId === undefined
+          ? {}
+          : { contextCutoffMessageId: currentSession.contextCutoffMessageId }),
+        ...(currentSession?.contextSummary === undefined ? {} : { contextSummary: currentSession.contextSummary }),
+      }),
+    [
+      messages,
+      preferences.contextWindowTokens,
+      currentSession?.contextCutoffMessageId,
+      currentSession?.contextSummary,
+    ],
+  );
 
   return {
     ready,
@@ -897,6 +1035,11 @@ export function useHarness() {
     works,
     currentSession,
     messages,
+    messageCount,
+    hasOlderMessages,
+    loadingOlder,
+    olderLoadError,
+    loadOlderMessages,
     documents,
     catalog,
     settings,

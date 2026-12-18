@@ -46,6 +46,7 @@ export const WRITING_TOOL_LABELS: Readonly<Record<string, string>> = {
   save_foreshadow: '记录伏笔',
   resolve_foreshadow: '回收伏笔',
   load_skill: '加载 Skill',
+  read_skill_file: '读取 Skill 资源',
 };
 
 /** 一次对话运行期间的可变绑定：工具可新建/切换作品，下一个工具调用立刻生效。 */

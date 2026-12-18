@@ -42,6 +42,7 @@ function style(id: string, title: string, createdAt: number): Skill {
     title,
     description: `${title}的适用说明。`,
     content: `# 文风 Skill：${title}`,
+    resources: [],
     enabled: true,
     builtin: false,
     modes: [SessionMode.Long, SessionMode.Short],
@@ -54,7 +55,7 @@ async function makeRepos(): Promise<Array<{ name: string; repo: HarnessRepositor
   const memory = createMemoryRepository();
   const dbName = `novel-harness-knowledge-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const db = await openHarnessDatabase(dbName);
-  expect(db.version).toBe(7);
+  expect(db.version).toBe(8);
   return [
     { name: 'memory', repo: memory, cleanup: async () => memory.reset() },
     {
@@ -163,7 +164,7 @@ describe('story knowledge persistence (memory + IndexedDB v7)', () => {
     legacy.close();
     const db = await openHarnessDatabase(dbName);
     try {
-      expect(db.version).toBe(7);
+      expect(db.version).toBe(8);
       const repo = createIdbRepository(db);
       const skills = await repo.listSkills();
       expect(skills.map((skill) => skill.name)).toEqual(['gulong', 'de-ai']);

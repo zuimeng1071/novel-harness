@@ -97,6 +97,7 @@ const KNOWLEDGE_TOOL_NAMES = [
   'save_foreshadow',
   'resolve_foreshadow',
   'load_skill',
+  'read_skill_file',
 ];
 
 function knowledgeToolNamesOf(body: Record<string, unknown>): string[] {
@@ -140,6 +141,7 @@ function styleSkill(overrides: Partial<Skill> = {}): Skill {
     title: '古龙风',
     description: '冷冽短句、留白与机锋对白。',
     content: '# 文风 Skill：古龙风\n## 原创示例\n夜。长街。雨还没落。',
+    resources: [],
     enabled: true,
     builtin: false,
     modes: [SessionMode.Short, SessionMode.Long],
@@ -157,12 +159,13 @@ describe('knowledge tool surface by mode', () => {
     const keysOf = (mode: Parameters<typeof createKnowledgeTools>[0]['mode'], readOnly = false) =>
       Object.keys(createKnowledgeTools({ repo, sessionId: session.id, binding, mode, readOnly })).sort();
 
-    expect(keysOf('idea')).toEqual(['load_skill']);
+    expect(keysOf('idea')).toEqual(['load_skill', 'read_skill_file']);
     expect(keysOf('framework')).toEqual([
       'get_entity',
       'list_entities',
       'list_foreshadows',
       'load_skill',
+      'read_skill_file',
       'save_entity',
       'save_foreshadow',
     ]);
@@ -171,6 +174,7 @@ describe('knowledge tool surface by mode', () => {
       'list_entities',
       'list_foreshadows',
       'load_skill',
+      'read_skill_file',
       'resolve_foreshadow',
       'save_foreshadow',
     ]);
@@ -179,13 +183,14 @@ describe('knowledge tool surface by mode', () => {
       'list_entities',
       'list_foreshadows',
       'load_skill',
+      'read_skill_file',
       'resolve_foreshadow',
       'save_entity',
       'save_foreshadow',
     ];
     expect(keysOf('long')).toEqual(full);
     expect(keysOf(null)).toEqual(full);
-    expect(keysOf('long', true)).toEqual(['get_entity', 'list_entities', 'list_foreshadows', 'load_skill']);
+    expect(keysOf('long', true)).toEqual(['get_entity', 'list_entities', 'list_foreshadows', 'load_skill', 'read_skill_file']);
   });
 });
 
@@ -244,6 +249,7 @@ describe('knowledge tools inside real agent turns', () => {
       'list_entities',
       'list_foreshadows',
       'load_skill',
+      'read_skill_file',
       'resolve_foreshadow',
       'save_entity',
       'save_foreshadow',
@@ -408,7 +414,7 @@ describe('knowledge tools inside real agent turns', () => {
       settings,
       fetchImpl: ideaTurn.fetchImpl,
     });
-    expect(knowledgeToolNamesOf(ideaTurn.bodies[0]!)).toEqual(['load_skill']);
+    expect(knowledgeToolNamesOf(ideaTurn.bodies[0]!)).toEqual(['load_skill', 'read_skill_file']);
     const ideaContext = userContentOf(ideaTurn.bodies[0]!);
     expect(ideaContext).not.toContain('<story_entities>');
     expect(ideaContext).not.toContain('<foreshadows>');
@@ -429,6 +435,7 @@ describe('knowledge tools inside real agent turns', () => {
       'list_entities',
       'list_foreshadows',
       'load_skill',
+      'read_skill_file',
       'save_entity',
       'save_foreshadow',
     ]);
@@ -457,6 +464,7 @@ describe('knowledge tools inside real agent turns', () => {
       'list_entities',
       'list_foreshadows',
       'load_skill',
+      'read_skill_file',
       'resolve_foreshadow',
       'save_foreshadow',
     ]);

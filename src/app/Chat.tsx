@@ -1,4 +1,14 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+  type TouchEvent,
+  type WheelEvent,
+} from 'react';
 import type { ChatMessage, GoalState, PlanReview, SessionMode, Skill, TodoItem } from '../core/types.js';
 import type { HarnessRepository } from '../core/repository.js';
 import type { SessionUsageSummary } from '../core/usage.js';
@@ -13,6 +23,7 @@ import { MessageView } from './MessageView.js';
 import { UsageBar } from './UsageBar.js';
 import { TaskStatusBar, type GoalAction } from './TaskStatusBar.js';
 import { PlanReviewPanel } from './PlanReviewPanel.js';
+import { CHAT_LOAD_OLDER_TOP_PX, resolveScrollFollow } from './chat-scroll.js';
 import {
   IconAlert,
   IconArrowUp,
@@ -51,6 +62,10 @@ interface ChatProps {
   onApprovePlan?: () => Promise<boolean>;
   repo?: HarnessRepository | null;
   mode?: SessionMode | null;
+  hasOlderMessages?: boolean;
+  loadingOlder?: boolean;
+  olderLoadError?: string | null;
+  onLoadOlder?: () => Promise<void>;
 }
 
 const COMPOSER_PLACEHOLDER = '/调用指令或直接对话';
@@ -87,6 +102,10 @@ export function Chat({
   onApprovePlan,
   repo = null,
   mode = null,
+  hasOlderMessages = false,
+  loadingOlder = false,
+  olderLoadError = null,
+  onLoadOlder,
 }: ChatProps) {
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<AttachmentInput[]>([]);
@@ -98,8 +117,43 @@ export function Chat({
   const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const threadRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const stickToBottomRef = useRef(true);
+  const followingRef = useRef(true);
+  const lastTopRef = useRef(0);
+  const programmaticTopRef = useRef<number | null>(null);
+  const userUpIntentRef = useRef(false);
+  const touchYRef = useRef<number | null>(null);
+  const prependAnchorRef = useRef<{ height: number; top: number } | null>(null);
+  const olderRequestRef = useRef(false);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const [hasNewWhileAway, setHasNewWhileAway] = useState(false);
+  const [localOlderError, setLocalOlderError] = useState<string | null>(null);
+  const olderError = olderLoadError ?? localOlderError;
+
+  const scrollToBottom = useCallback((): void => {
+    const element = scrollRef.current;
+    if (element === null) return;
+    element.scrollTop = element.scrollHeight;
+    programmaticTopRef.current = element.scrollTop;
+  }, []);
+
+  const resumeFollowing = useCallback(
+    (scroll = false): void => {
+      followingRef.current = true;
+      userUpIntentRef.current = false;
+      setAwayFromBottom(false);
+      setHasNewWhileAway(false);
+      if (scroll) scrollToBottom();
+    },
+    [scrollToBottom],
+  );
+
+  const pauseFollowing = useCallback((): void => {
+    if (!followingRef.current) return;
+    followingRef.current = false;
+    setAwayFromBottom(true);
+  }, []);
 
   useEffect(() => {
     setPending([]);
@@ -107,7 +161,16 @@ export function Chat({
     setDismissedPlanAt(null);
     setSlashDismissedFor(null);
     setSlashIndex(0);
-  }, [sessionId]);
+    followingRef.current = true;
+    lastTopRef.current = 0;
+    programmaticTopRef.current = null;
+    userUpIntentRef.current = false;
+    touchYRef.current = null;
+    setAwayFromBottom(false);
+    setHasNewWhileAway(false);
+    setLocalOlderError(null);
+    scrollToBottom();
+  }, [sessionId, scrollToBottom]);
 
   const slashActive = !running && !sending && draft.startsWith('/') && !/\s/.test(draft) && draft !== slashDismissedFor;
 
@@ -137,12 +200,107 @@ export function Chat({
     }
   }, [focusSignal]);
 
+  useLayoutEffect(() => {
+    if (followingRef.current) scrollToBottom();
+  }, [messages, liveMessage, running, error, scrollToBottom]);
+
   useEffect(() => {
     const element = scrollRef.current;
-    if (element !== null && stickToBottomRef.current) {
-      element.scrollTop = element.scrollHeight;
+    const thread = threadRef.current;
+    if (element === null || thread === null || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      if (followingRef.current) scrollToBottom();
+    });
+    observer.observe(thread);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [scrollToBottom]);
+
+  useEffect(() => {
+    if (followingRef.current || (!running && liveMessage === null)) return;
+    setHasNewWhileAway(true);
+  }, [messages, liveMessage, running]);
+
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    const anchor = prependAnchorRef.current;
+    if (element === null || anchor === null) return;
+    const delta = element.scrollHeight - anchor.height;
+    if (delta === 0) return;
+    prependAnchorRef.current = null;
+    element.scrollTop = anchor.top + delta;
+    lastTopRef.current = element.scrollTop;
+  }, [messages]);
+
+  async function requestOlderMessages(force = false): Promise<void> {
+    if (onLoadOlder === undefined || !hasOlderMessages || loadingOlder || olderRequestRef.current) return;
+    if (!force && olderError !== null) return;
+    setLocalOlderError(null);
+    const element = scrollRef.current;
+    const anchor = element === null ? null : { height: element.scrollHeight, top: element.scrollTop };
+    prependAnchorRef.current = anchor;
+    olderRequestRef.current = true;
+    try {
+      await onLoadOlder();
+    } catch (caught) {
+      setLocalOlderError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      olderRequestRef.current = false;
+      requestAnimationFrame(() => {
+        if (prependAnchorRef.current === anchor) prependAnchorRef.current = null;
+      });
     }
-  }, [messages, liveMessage, running, error]);
+  }
+
+  function handleScroll(): void {
+    const element = scrollRef.current;
+    if (element === null) return;
+    const top = element.scrollTop;
+    const programmatic = programmaticTopRef.current !== null && Math.abs(top - programmaticTopRef.current) <= 1;
+    const decision = resolveScrollFollow({
+      metrics: {
+        scrollHeight: element.scrollHeight,
+        scrollTop: top,
+        clientHeight: element.clientHeight,
+      },
+      previousTop: lastTopRef.current,
+      programmatic,
+      following: followingRef.current,
+      userUpIntent: userUpIntentRef.current,
+    });
+    lastTopRef.current = top;
+    if (programmatic) programmaticTopRef.current = null;
+    userUpIntentRef.current = false;
+    followingRef.current = decision.following;
+    setAwayFromBottom(decision.away);
+    if (decision.following) setHasNewWhileAway(false);
+    if (top <= CHAT_LOAD_OLDER_TOP_PX && hasOlderMessages && !loadingOlder && olderError === null) {
+      void requestOlderMessages();
+    }
+  }
+
+  function handleWheel(event: WheelEvent<HTMLDivElement>): void {
+    if (event.deltaY < 0) {
+      userUpIntentRef.current = true;
+      pauseFollowing();
+    }
+  }
+
+  function handleTouchStart(event: TouchEvent<HTMLDivElement>): void {
+    touchYRef.current = event.touches[0]?.clientY ?? null;
+  }
+
+  function handleTouchMove(event: TouchEvent<HTMLDivElement>): void {
+    const currentY = event.touches[0]?.clientY ?? null;
+    const previousY = touchYRef.current;
+    touchYRef.current = currentY;
+    if (currentY === null || previousY === null) return;
+    // 手指向下滑 = 内容向上看，立即释放自动跟随。
+    if (currentY > previousY + 1) {
+      userUpIntentRef.current = true;
+      pauseFollowing();
+    }
+  }
 
   function resizeTextarea(): void {
     const element = textareaRef.current;
@@ -159,6 +317,7 @@ export function Chat({
     if (running || sending) return;
     const text = draft.trim();
     if (text === '' && pending.length === 0) return;
+    resumeFollowing(true);
     setSending(true);
     try {
       const accepted = await onSend(text, pending.length > 0 ? pending : undefined);
@@ -269,12 +428,44 @@ export function Chat({
       <div
         className="chat__scroll"
         ref={scrollRef}
-        onScroll={(event) => {
-          const element = event.currentTarget;
-          stickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 100;
+        onScroll={handleScroll}
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={() => {
+          touchYRef.current = null;
+        }}
+        onTouchCancel={() => {
+          touchYRef.current = null;
         }}
       >
-        <div className="chat__thread">
+        <div className="chat__thread" ref={threadRef}>
+          {(hasOlderMessages || loadingOlder || olderError !== null) && (
+            <div className="chat__older" role="status">
+              {loadingOlder ? (
+                <>
+                  <span className="spinner spinner--small" aria-hidden="true" />
+                  <span>正在加载更早消息…</span>
+                </>
+              ) : olderError !== null ? (
+                <button
+                  type="button"
+                  className="chat__older-button chat__older-button--error"
+                  onClick={() => void requestOlderMessages(true)}
+                >
+                  加载更早消息失败：{olderError} · 点击重试
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="chat__older-button"
+                  onClick={() => void requestOlderMessages(true)}
+                >
+                  加载更早的消息
+                </button>
+              )}
+            </div>
+          )}
           {messages.length === 0 && !running && liveMessage === null && emptyContent}
           {messages.map((message) => (
             <MessageView
@@ -309,6 +500,17 @@ export function Chat({
             </div>
           )}
         </div>
+        {awayFromBottom && (
+          <div className="chat__jump">
+            <button
+              type="button"
+              className="chat__jump-button"
+              onClick={() => resumeFollowing(true)}
+            >
+              {running || hasNewWhileAway ? '有新输出 · 回到底部' : '回到底部'}
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="composer-wrap">

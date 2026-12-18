@@ -23,10 +23,15 @@ import {
 } from './foreshadows.js';
 import { newId } from './ids.js';
 import type { HarnessRepository } from './repository.js';
-import { renderSkillContent, SKILL_NAME_MAX_CHARS } from './skills.js';
+import {
+  normalizeSkillResourcePath,
+  renderSkillContent,
+  SKILL_NAME_MAX_CHARS,
+  SKILL_RESOURCE_PATH_MAX_CHARS,
+} from './skills.js';
 import { sessionModeLabel, skillAppliesToSessionMode } from './session-mode.js';
 import type { WorkspaceBinding } from './tools.js';
-import type { EntityKind, Foreshadow, SessionMode, WorkEntity } from './types.js';
+import type { EntityKind, Foreshadow, SessionMode, Skill, WorkEntity } from './types.js';
 
 export type KnowledgePermission = 'none' | 'read' | 'write';
 
@@ -347,36 +352,78 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
     },
   });
 
+  async function resolveSkillForTool(
+    rawName: string,
+  ): Promise<{ ok: true; skill: Skill } | { ok: false; message: string }> {
+    const wanted = rawName.trim();
+    const skills = await repo.listSkills();
+    const enabled = skills.filter((skill) => skill.enabled);
+    const applicable = enabled.filter((skill) => skillAppliesToSessionMode(skill.modes, options.mode));
+    const available = applicable.map((skill) => skill.name).join('、') || '（当前模式没有可用 Skill）';
+    const found =
+      enabled.find((skill) => skill.name === wanted || skill.name === wanted.toLowerCase()) ??
+      enabled.find((skill) => skill.title === wanted);
+    if (found !== undefined) {
+      if (!skillAppliesToSessionMode(found.modes, options.mode)) {
+        const modesText = found.modes.map((mode) => sessionModeLabel(mode)).join('、');
+        return {
+          ok: false,
+          message: rejection(
+            `Skill「${found.name}」（${found.title}）不适用于当前模式（${sessionModeLabel(options.mode)}）；它仅适用于：${modesText}。当前模式可用：${available}`,
+          ),
+        };
+      }
+      return { ok: true, skill: found };
+    }
+    const disabled = skills.find(
+      (skill) => !skill.enabled && (skill.name === wanted || skill.name === wanted.toLowerCase() || skill.title === wanted),
+    );
+    if (disabled !== undefined) {
+      return { ok: false, message: rejection(`Skill「${wanted}」已在设置中停用。当前模式可用：${available}`) };
+    }
+    return { ok: false, message: rejection(`找不到 Skill「${wanted}」。请使用目录中的精确 name；当前模式可用：${available}`) };
+  }
+
   const loadSkillTool = tool({
-    description: `按精确 name 加载一个当前模式适用且已启用的 Skill 完整指引（DSH 式按需加载，不止文风）。每轮上下文自动附带的 <available_skills> 只是当前模式适用的目录；作者或任务需要某个 Skill 时（通常 1 个，最多 2 个），先根据目录挑选，再用精确 name 调用本工具获取完整 Markdown 指引。返回 <skill_content> 块，后续按其中流程/方法/约束执行；若含示例不要照抄，作者本轮要求与已确认设定始终优先。作者已用 /命令 显式加载的 Skill 无需重复调用。`,
+    description: `按精确 name 加载一个当前模式适用且已启用的 Skill 完整指引（DSH 式按需加载，不止文风）。每轮上下文自动附带的 <available_skills> 只是当前模式适用的目录；作者或任务需要某个 Skill 时（通常 1 个，最多 2 个），先根据目录挑选，再用精确 name 调用本工具获取完整 Markdown 指引。返回 <skill_content> 块，后续按其中流程/方法/约束执行；若含示例不要照抄，作者本轮要求与已确认设定始终优先。若返回块末尾列出随附资源（references/、scripts/ 等），只有在确实需要时才用 read_skill_file 按路径读取。作者已用 /命令 显式加载的 Skill 无需重复调用。`,
     inputSchema: z.object({
       name: z.string().min(1).max(SKILL_NAME_MAX_CHARS).describe('Skill 的精确 name / 命令（目录中的 kebab-case，如 gulong、apocalypse）'),
     }),
     execute: async ({ name }) => {
-      const wanted = name.trim();
-      const skills = await repo.listSkills();
-      const enabled = skills.filter((skill) => skill.enabled);
-      const applicable = enabled.filter((skill) => skillAppliesToSessionMode(skill.modes, options.mode));
-      const available = applicable.map((skill) => skill.name).join('、') || '（当前模式没有可用 Skill）';
-      const found =
-        enabled.find((skill) => skill.name === wanted || skill.name === wanted.toLowerCase()) ??
-        enabled.find((skill) => skill.title === wanted);
-      if (found !== undefined) {
-        if (!skillAppliesToSessionMode(found.modes, options.mode)) {
-          const modesText = found.modes.map((mode) => sessionModeLabel(mode)).join('、');
-          return rejection(
-            `Skill「${found.name}」（${found.title}）不适用于当前模式（${sessionModeLabel(options.mode)}）；它仅适用于：${modesText}。当前模式可用：${available}`,
-          );
-        }
-        return renderSkillContent(found);
+      const resolved = await resolveSkillForTool(name);
+      return resolved.ok ? renderSkillContent(resolved.skill) : resolved.message;
+    },
+  });
+
+  const readSkillFileTool = tool({
+    description: `读取一个当前模式适用且已启用的 Skill 随附的文本资源全文（如 references/xxx.md、scripts/xxx.py）。先用 load_skill(name) 加载 Skill 完整指引——返回块末尾会列出资源路径与字数；需要核对细节或脚本写法时，再用本工具传精确 name 与相对 path 按需读取单个资源。脚本只作为文本参考，本应用不会执行它们；不要一次读取无关资源，也不要凭文件名猜测内容。`,
+    inputSchema: z.object({
+      name: z.string().min(1).max(SKILL_NAME_MAX_CHARS).describe('Skill 的精确 name'),
+      path: z.string().min(1).max(SKILL_RESOURCE_PATH_MAX_CHARS).describe('Skill 目录内的资源相对路径，例如 references/world.md'),
+    }),
+    execute: async ({ name, path }) => {
+      const resolved = await resolveSkillForTool(name);
+      if (!resolved.ok) return resolved.message;
+      const skill = resolved.skill;
+      const normalizedPath = normalizeSkillResourcePath(path);
+      if (normalizedPath === null) {
+        return rejection('资源路径无效：需要 Skill 目录内的相对路径（如 references/world.md），不能包含 .. 或绝对路径');
       }
-      const disabled = skills.find(
-        (skill) => !skill.enabled && (skill.name === wanted || skill.name === wanted.toLowerCase() || skill.title === wanted),
-      );
-      if (disabled !== undefined) {
-        return rejection(`Skill「${wanted}」已在设置中停用。当前模式可用：${available}`);
+      const resources = skill.resources ?? [];
+      if (resources.length === 0) return rejection(`Skill「${skill.name}」没有随附文本资源。`);
+      const resource = resources.find((item) => item.path === normalizedPath);
+      if (resource === undefined) {
+        const listed = resources.slice(0, 30).map((item) => item.path).join('、');
+        return rejection(
+          `Skill「${skill.name}」没有资源「${normalizedPath}」。可用资源：${listed === '' ? '（无）' : listed}${resources.length > 30 ? ` 等 ${resources.length} 个` : ''}`,
+        );
       }
-      return rejection(`找不到 Skill「${wanted}」。请使用目录中的精确 name；当前模式可用：${available}`);
+      return [
+        `<skill_file name="${skill.name}" path="${resource.path}">`,
+        resource.content,
+        '</skill_file>',
+        '以上是 Skill 随附资源文本；按其中内容辅助当前任务，脚本不会被执行，作者本轮要求与已确认设定始终优先。',
+      ].join('\n');
     },
   });
 
@@ -389,6 +436,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
     ...(access.foreshadows === 'write' ? { save_foreshadow: saveForeshadowTool } : {}),
     ...(access.resolveForeshadows ? { resolve_foreshadow: resolveForeshadowTool } : {}),
     load_skill: loadSkillTool,
+    read_skill_file: readSkillFileTool,
   };
 }
 

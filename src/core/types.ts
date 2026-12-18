@@ -119,6 +119,17 @@ export interface Foreshadow {
  * modes 多选适用创作模式（SessionMode 枚举；通用会话 null 可使用全部启用 Skill）。
  * 每轮只自动注入当前模式适用的启用目录（name + title + description），正文在显式调用或 load_skill 后才进入上下文。
  */
+export interface SkillResource {
+  /** 相对 Skill 根目录的规范 POSIX 路径，例如 references/world.md；不含 .. 或绝对路径。 */
+  path: string;
+  /** 文本资源全文（脚本只作为文本保存，本应用不执行）。 */
+  content: string;
+  /** UTF-8 字节数。 */
+  bytes: number;
+  /** Unicode 码点长度。 */
+  chars: number;
+}
+
 export interface Skill {
   id: string;
   /** DSH 风格 kebab-case 命令/名称，例如 gulong、de-ai；输入 /name 或 load_skill(name) 使用。 */
@@ -129,6 +140,8 @@ export interface Skill {
   description: string;
   /** 完整 Markdown 指引，模型显式加载后才进入上下文。 */
   content: string;
+  /** 随 Skill 目录一起导入的只读文本资源（references/、scripts/ 等）；没有则为空数组。 */
+  resources: SkillResource[];
   enabled: boolean;
   builtin: boolean;
   /** 多选适用模式；非空，顺序按 SESSION_MODES。 */

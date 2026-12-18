@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { WRITING_TOOL_LABELS } from '../core/tools.js';
 import { renderMarkdown } from './markdown.js';
 import type { ChatMessage } from '../core/types.js';
@@ -108,10 +109,7 @@ function ToolStep({ info }: { info: ToolPartInfo }) {
   const outcome = toolOutcomeText(info);
   const statusWord = refused ? '未执行' : info.state === 'output-available' ? '完成' : isError ? '失败' : '进行中';
   return (
-    <details
-      className={`tool-step${isError ? ' tool-step--error' : ''}`}
-      open={!isTerminalTool(info.state)}
-    >
+    <details className={`tool-step${isError ? ' tool-step--error' : ''}`}>
       <summary>
         <ToolStatusIcon info={info} />
         <span className="tool-step__label">{label}</span>
@@ -183,47 +181,82 @@ function describeStage(entries: readonly ProcessEntry[], hasText: boolean, statu
   return '正在连接模型…';
 }
 
-function ProcessBlock({
-  entries,
-  hasText,
+function ReasoningBlock({
+  texts,
+  active,
   streaming,
-  retries,
 }: {
-  entries: readonly ProcessEntry[];
-  hasText: boolean;
+  texts: readonly string[];
+  active: boolean;
   streaming: boolean;
-  retries: number;
 }) {
+  const chars = texts.reduce((sum, text) => sum + Array.from(text).length, 0);
   return (
-    <details className="process-block" open={streaming}>
+    <details className="process-block message-block message-block--reasoning">
       <summary>
-        <IconList size={15} className="process-block__icon" />
-        <span className="process-block__title">执行过程</span>
+        <IconSpark size={14} className="process-block__icon" />
+        <span className="process-block__title">思考</span>
         <span className="process-block__meta">
-          {entries.length} 步{retries > 0 ? ` · 自动重试 ${retries} 次` : ''}
+          {active && streaming ? '思考中…' : `${chars.toLocaleString()} 字`}
         </span>
         <IconChevronDown size={14} className="process-block__chevron" />
       </summary>
       <div className="process-block__body">
-        {entries.map((entry, index) => {
-          if (entry.kind === 'reasoning') {
-            return (
-              <details
-                className="process-thought"
-                key={`thought-${index}`}
-                open={streaming && !hasText}
-              >
-                <summary>
-                  <IconSpark size={13} />
-                  <span>思考</span>
-                  <IconChevronDown size={12} className="process-thought__chevron" />
-                </summary>
-                <div className="process-thought__text">{entry.text}</div>
-              </details>
-            );
-          }
-          return entry.info === undefined ? null : <ToolStep info={entry.info} key={`tool-${index}`} />;
-        })}
+        {texts.map((text, index) => (
+          <div className="process-thought__text" key={`thought-${index}`}>
+            {text}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function ProcessBlock({
+  entries,
+  streaming,
+  retries,
+}: {
+  entries: readonly ProcessEntry[];
+  streaming: boolean;
+  retries: number;
+}) {
+  const running = streaming && entries.some((entry) => entry.kind === 'tool' && entry.info !== undefined && !isTerminalTool(entry.info.state));
+  return (
+    <details className="process-block message-block message-block--process">
+      <summary>
+        <IconList size={15} className="process-block__icon" />
+        <span className="process-block__title">执行过程</span>
+        <span className="process-block__meta">
+          {entries.length} 步{retries > 0 ? ` · 自动重试 ${retries} 次` : ''}{running ? ' · 进行中' : ''}
+        </span>
+        <IconChevronDown size={14} className="process-block__chevron" />
+      </summary>
+      <div className="process-block__body">
+        {entries.map((entry, index) =>
+          entry.info === undefined ? null : <ToolStep info={entry.info} key={`tool-${index}`} />,
+        )}
+      </div>
+    </details>
+  );
+}
+
+function BodyBlock({ text, streaming }: { text: string; streaming: boolean }) {
+  const chars = Array.from(text).length;
+  const preview = oneLine(text, 52);
+  return (
+    <details className="process-block message-block message-block--body">
+      <summary>
+        <IconFileText size={14} className="process-block__icon" />
+        <span className="process-block__title">正文</span>
+        <span className="process-block__meta">
+          {streaming ? `正在写正文… · ${chars.toLocaleString()} 字` : `${chars.toLocaleString()} 字`}
+        </span>
+        <span className="process-block__preview">{preview}</span>
+        <IconChevronDown size={14} className="process-block__chevron" />
+      </summary>
+      <div className="message-block__body message-block__body--markdown">
+        <div className="markdown-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />
       </div>
     </details>
   );
@@ -243,7 +276,7 @@ export interface MessageViewProps {
   onOpenWorkspace?: () => void;
 }
 
-export function MessageView({ message, streaming = false, runStatus = null, onOpenWorkspace }: MessageViewProps) {
+function MessageViewImpl({ message, streaming = false, runStatus = null, onOpenWorkspace }: MessageViewProps) {
   if (message.role === 'user') {
     if (message.metadata?.goalRound !== undefined) {
       const maxRounds = message.metadata.goalRoundMax;
@@ -303,6 +336,8 @@ export function MessageView({ message, streaming = false, runStatus = null, onOp
   }
 
   const { entries, text } = collectParts(message);
+  const reasoningEntries = entries.filter((entry) => entry.kind === 'reasoning' && typeof entry.text === 'string');
+  const toolEntries = entries.filter((entry) => entry.kind === 'tool' && entry.info !== undefined);
   const metadata = message.metadata;
   const retries = metadata?.retries ?? 0;
   const activeStage = streaming ? describeStage(entries, text !== '', runStatus) : '';
@@ -322,8 +357,16 @@ export function MessageView({ message, streaming = false, runStatus = null, onOp
           </div>
         )}
 
-        {entries.length > 0 && (
-          <ProcessBlock entries={entries} hasText={text !== ''} streaming={streaming} retries={retries} />
+        {reasoningEntries.length > 0 && (
+          <ReasoningBlock
+            texts={reasoningEntries.map((entry) => entry.text ?? '')}
+            active={activeStage === '正在思考…'}
+            streaming={streaming}
+          />
+        )}
+
+        {toolEntries.length > 0 && (
+          <ProcessBlock entries={toolEntries} streaming={streaming} retries={retries} />
         )}
 
         {latestWrite !== undefined && onOpenWorkspace !== undefined && (
@@ -337,9 +380,7 @@ export function MessageView({ message, streaming = false, runStatus = null, onOp
           </button>
         )}
 
-        {text !== '' && (
-          <div className="markdown-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />
-        )}
+        {text !== '' && <BodyBlock text={text} streaming={streaming} />}
 
         {text !== '' && !streaming && (
           <div className="message__actions">
@@ -363,3 +404,11 @@ export function MessageView({ message, streaming = false, runStatus = null, onOp
     </div>
   );
 }
+
+export const MessageView = memo(
+  MessageViewImpl,
+  (previous, next) =>
+    previous.message === next.message &&
+    previous.streaming === next.streaming &&
+    previous.runStatus === next.runStatus,
+);

@@ -20,7 +20,12 @@ import {
 } from '../core/preferences.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { newId } from '../core/ids.js';
-import type { CreateSessionInput, HarnessRepository } from '../core/repository.js';
+import {
+  normalizeMessagePageLimit,
+  validateMessagePageCursor,
+  type CreateSessionInput,
+  type HarnessRepository,
+} from '../core/repository.js';
 import { normalizeStoredSkill } from '../core/skills.js';
 
 export function defaultSettings(): ModelSettings {
@@ -163,6 +168,29 @@ export function createMemoryRepository(seed?: {
       return [...messages.values()]
         .filter((message) => message.sessionId === sessionId)
         .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    },
+    async listMessagePage(sessionId, options) {
+      const limit = normalizeMessagePageLimit(options.limit);
+      const before = options.before;
+      validateMessagePageCursor(before);
+      const ordered = [...messages.values()]
+        .filter((message) => message.sessionId === sessionId)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+        .filter(
+          (message) =>
+            before === undefined ||
+            message.createdAt < before.createdAt ||
+            (message.createdAt === before.createdAt && message.id.localeCompare(before.id) < 0),
+        );
+      const hasMore = ordered.length > limit;
+      return { messages: (hasMore ? ordered.slice(-limit) : ordered).map((message) => ({ ...message })), hasMore };
+    },
+    async countMessages(sessionId) {
+      let count = 0;
+      for (const message of messages.values()) {
+        if (message.sessionId === sessionId) count += 1;
+      }
+      return count;
     },
     async putMessage(message) {
       messages.set(message.id, { ...message });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ModelCatalog, ModelConnection, ModelProfile } from '../core/model-catalog.js';
 import type { HarnessRepository } from '../core/repository.js';
 import {
@@ -546,6 +546,10 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
   const configVersionRef = useRef(0);
   const testTokenRef = useRef(0);
   const fetchTokenRef = useRef(0);
+  const skillModalOpenRef = useRef(false);
+  const handleSkillModalChange = useCallback((open: boolean): void => {
+    skillModalOpenRef.current = open;
+  }, []);
   useBackLayer(open, onClose, BACK_PRIORITY_SETTINGS);
 
   useEffect(() => {
@@ -567,13 +571,14 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
     setFetched(null);
     setSaving(false);
     setSaveError(null);
+    skillModalOpenRef.current = false;
     configVersionRef.current += 1;
   }, [open, catalog, preferences]);
 
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (event: globalThis.KeyboardEvent): void => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && !skillModalOpenRef.current) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -945,7 +950,7 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
             role="tabpanel"
             aria-labelledby="settings-tab-skills"
           >
-            <SkillsSettings repo={repo} />
+              <SkillsSettings repo={repo} onModalChange={handleSkillModalChange} />
           </div>
         )}
 

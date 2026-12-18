@@ -51,7 +51,7 @@ export function App() {
                 <h1 className="topbar__title" title={session.title}>
                   {session.title}
                 </h1>
-                <span className="topbar__meta">{h.messages.length} 条消息</span>
+                <span className="topbar__meta">{h.messageCount} 条消息</span>
               </div>
               <div className="topbar__actions">
                 <EnumSelect
@@ -74,6 +74,7 @@ export function App() {
             </header>
 
             <Chat
+              key={session.id}
               sessionId={session.id}
               messages={h.messages}
               liveMessage={h.liveMessage}
@@ -99,6 +100,10 @@ export function App() {
               onApprovePlan={h.approvePlan}
               repo={h.repo}
               mode={session.mode}
+              hasOlderMessages={h.hasOlderMessages}
+              loadingOlder={h.loadingOlder}
+              olderLoadError={h.olderLoadError}
+              onLoadOlder={h.loadOlderMessages}
               emptyContent={<Welcome onPickMode={(mode) => void h.chooseMode(mode)} />}
             />
 

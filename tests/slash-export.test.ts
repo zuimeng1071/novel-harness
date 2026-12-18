@@ -36,6 +36,7 @@ function skill(
     title,
     description,
     content: `# ${title}\n\n完整指引：按步骤执行。`,
+    resources: [],
     enabled,
     builtin: false,
     modes,
