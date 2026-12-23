@@ -4504,7 +4504,6 @@ select:focus-visible,
   }
 
   .usage-bar__item--speed,
-  .usage-bar__item--cache,
   .usage-bar__detail {
     display: none;
   }

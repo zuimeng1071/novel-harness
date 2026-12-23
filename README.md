@@ -93,7 +93,7 @@
 
 ![手机参数](docs/screenshots/android-settings-params.png)
 
-手机底部用量收成「轮 · 步 · 用量 tok · 上下文 %」，位于输入区下方、导航栏之上；真实键盘弹起时输入区、用量条和设置弹层仍保持在键盘上方。
+手机底部用量收成「轮 · 步 · 用量 tok · 命中率 · 上下文 %」，位于输入区下方、导航栏之上；真实键盘弹起时输入区、用量条和设置弹层仍保持在键盘上方。
 
 ![手机会话与用量条](docs/screenshots/android-usage.png)
 
@@ -148,7 +148,7 @@ Android 系统返回键：菜单/弹层/面板逐层收起，主页面第一次�
 - **底部用量条（参考 DSH）**：
   - 从 AI SDK 逐步 `usage` 汇总本轮真实数据并写入 assistant 消息 metadata：输入/输出/总 token、缓存命中输入、推理 token、步数、模型响应耗时、TPS、最后一次请求的上下文 token；请求开启 `stream_options.include_usage`；
   - 缓存命中 token 识别 OpenAI `prompt_tokens_details.cached_tokens`、DeepSeek `prompt_cache_hit_tokens` 等原始 usage 字段；
-  - 桌面显示「轮 · 步 · 速度 tok/s · 用量 tok · 命中率 · 上下文 %（当前/窗口）」；手机 CSS 收成「轮 · 步 · 用量 tok · 上下文 %」；无上报数据的历史消息用字符粗估上下文并标 `≈`，用量/命中率显示「—」；生成中在条尾显示「生成中」；
+  - 桌面显示「轮 · 步 · 速度 tok/s · 用量 tok · 命中率 · 上下文 %（当前/窗口）」；手机 CSS 收成「轮 · 步 · 用量 tok · 命中率 · 上下文 %」；无上报数据的历史消息用字符粗估上下文并标 `≈`，用量/命中率显示「—」；生成中在条尾显示「生成中」；
   - 轮数按用户消息，步数取 assistant 上报的模型步骤数，用量/缓存按当前会话累计，TPS 与上下文取最近一轮。
 - **界面细节**：所有按钮图标使用内联 SVG，不用 emoji/字符；枚举下拉（模式、思考强度、自动重试次数）使用统一自定义组件，不再是浏览器默认 `<select>`；手机输入区常驻、2×2 欢迎卡。
 - **Android 系统栏与键盘适配**：强制 edge-to-edge；原生读取状态栏/导航栏/IME insets，通过 `window.__novelHost.getInsets()` 主动拉取 + 原生回调双路更新 CSS 变量；`safe-top` / `safe-bottom` 同时兼容 `env(safe-area-inset-*)`；底部让位用 `max(--kb-inset, --safe-bottom)`，不会在键盘或导航栏上重复叠加；侧栏、作品面板、设置弹层都避开系统栏；真实系统键盘（303 CSS px）弹起时输入区仍完整可见。

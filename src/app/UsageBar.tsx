@@ -10,7 +10,7 @@ interface UsageBarProps {
   running?: boolean;
 }
 
-/** 底部会话用量条：桌面显示全部指标，窄屏由 CSS 收成轮/步/用量/上下文。 */
+/** 底部会话用量条：桌面显示全部指标，窄屏收成轮/步/用量/命中率/上下文。 */
 export function UsageBar({ summary, running = false }: UsageBarProps) {
   const usageTitle = `累计输入 ${formatCompactTokens(summary.inputTokens)} tok · 输出 ${formatCompactTokens(summary.outputTokens)} tok`;
   const contextTitle = `约 ${formatCompactTokens(summary.contextTokens)} / ${formatCompactTokens(summary.contextWindowTokens)} tokens${summary.contextEstimated ? '（按字符估算）' : '（模型上报）'}`;
