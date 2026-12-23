@@ -58,7 +58,7 @@ import {
   IconEye,
   IconEyeOff,
   IconFileText,
-  IconHelp,
+  IconInfo,
   IconPlus,
   IconPlug,
   IconRefresh,
@@ -91,7 +91,7 @@ function settingsTabIcon(id: SettingsTab) {
   if (id === 'models') return <IconPlug size={15} />;
   if (id === 'parameters') return <IconSliders size={15} />;
   if (id === 'skills') return <IconFileText size={15} />;
-  return <IconHelp size={15} />;
+  return <IconInfo size={15} />;
 }
 
 function messageOf(error: unknown): string {

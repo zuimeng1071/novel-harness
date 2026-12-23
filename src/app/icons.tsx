@@ -80,6 +80,16 @@ export function IconSearch(props: IconProps) {
   );
 }
 
+export function IconInfo(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5" />
+      <path d="M12 7.6h.01" />
+    </Svg>
+  );
+}
+
 export function IconBook(props: IconProps) {
   return (
     <Svg {...props}>

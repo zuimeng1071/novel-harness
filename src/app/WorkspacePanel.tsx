@@ -648,7 +648,7 @@ export function WorkspacePanel({
                     </button>
                   ))}
                   <p className="workspace-export__hint">
-                    DOCX 只导出 chapters/ 正文，按章编号，可导入番茄
+                    DOCX 只导出 chapters/ 正文并按章编号
                     {exportableChapters > 0 ? `（当前 ${exportableChapters} 章）` : '（当前还没有章节正文）'}。
                   </p>
                 </div>

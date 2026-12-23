@@ -150,7 +150,7 @@ export function docxChapters(documents: readonly StoredDocument[]): DocxChapter[
   });
 }
 
-/** 可导入番茄的 DOCX 只有 chapters/ 下的非空正文，界面用这个数量提示当前能导出几章。 */
+/** 章节式 DOCX 只有 chapters/ 下的非空正文，界面用这个数量提示当前能导出几章。 */
 export function exportableChapterCount(documents: readonly StoredDocument[]): number {
   return exportChapterDocuments(documents).length;
 }
