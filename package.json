@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "desktop": "node scripts/desktop.mjs",
     "desktop:dev": "node scripts/desktop-dev.mjs",
+    "desktop:pack": "node scripts/build-desktop.mjs",
     "android:sync": "vite build && cap sync android",
     "android:build": "node scripts/build-android.mjs"
   },
@@ -30,6 +31,7 @@
   },
   "devDependencies": {
     "@capacitor/cli": "7.6.9",
+    "@electron/packager": "^20.3.1",
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",

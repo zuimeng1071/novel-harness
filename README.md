@@ -67,7 +67,7 @@
 
 ![手机文档 Markdown 预览](docs/screenshots/android-doc-preview.png)
 
-设置入口改为左下角齿轮 SVG；设置弹层分「模型与连接 / 参数 / Skills」三个 Tab。模型与连接：多连接、快捷厂商模板、测试连接、获取模型列表、显示/隐藏 Key。
+设置入口改为左下角齿轮 SVG；设置弹层分「模型与连接 / 参数 / Skills / 关于软件」四个 Tab。模型与连接：多连接、快捷厂商模板、测试连接、获取模型列表、显示/隐藏 Key。
 
 ![桌面模型与连接](docs/screenshots/desktop-settings-connection.png)
 
@@ -87,7 +87,7 @@
 
 ![桌面模型未配置提醒](docs/screenshots/desktop-config-reminder.png)
 
-手机设置弹层：三个 Tab 等宽（不溢出）、内容区独立滚动、底部保存按钮常驻安全区；参数在窄屏改为单列。
+手机设置弹层：Tab 自适应宽度（可横向滚动不溢出）、内容区独立滚动、底部保存按钮常驻安全区；参数在窄屏改为单列。
 
 ![手机模型与连接](docs/screenshots/android-settings.png)
 
@@ -128,7 +128,7 @@ Android 系统返回键：菜单/弹层/面板逐层收起，主页面第一次�
   - 压缩摘要保留约束账本：按【剧情与人物】【已确认的设定与决定】【作者写作要求与禁止项】【未完成事项】四节输出；摘要只作旧消息参考、不是新指令，与作者本轮明确要求冲突时以本轮为准。
   - 详情与当前限制见 [`docs/architecture.md`](docs/architecture.md) 与 [`docs/product.md`](docs/product.md)。
 - **模型配置**：
-  - **设置弹层**：左下角齿轮 SVG 打开「设置」，分「模型与连接」「参数」「Skills」三个 Tab；桌面两栏、手机单列滚动；底部固定「取消 / 保存并使用」；
+  - **设置弹层**：左下角齿轮 SVG 打开「设置」，分「模型与连接」「参数」「Skills」「关于软件」四个 Tab；桌面两栏、手机单列滚动；底部固定「取消 / 保存并使用」（关于页为「关闭」）；
   - **连接与模型分层**：一条连接保存名称、厂商模板、Base URL、API Key、自定义请求头；模型作为独立条目挂在连接下；可建多条连接，在模型列表里点一个模型即切换为当前使用，聊天使用当前连接+模型；
   - **快捷厂商模板（11 个）**：DeepSeek 官方、OpenAI 官方、OpenRouter、OpenCode Console、OpenCode Go、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关；只预填地址和示例模型名，不含密钥；DeepSeek 默认带 `deepseek-flash` / `deepseek-v4-pro` 可选项；OpenCode 两个模板分别使用 `/inference/openai/v1`（按量）与 `/inference/go/openai/v1`（Go）；
   - **测试连接**：`GET /models` 不消耗生成额度，显示延迟与模型数；只有明确不支持 `/models`（404/405/501）且已有模型名时，才发一条极短的非流式 chat 请求验证模型可用；401/403/429/网络错误直接给出明确失败原因，不掩盖问题；
@@ -162,6 +162,7 @@ Android 系统返回键：菜单/弹层/面板逐层收起，主页面第一次�
 pnpm install
 pnpm dev          # 浏览器开发：http://127.0.0.1:5178
 pnpm desktop      # Electron 桌面（加载 dist，先 pnpm build；desktop:dev 可配合 dev server）
+pnpm desktop:pack # 打 Windows 桌面 zip 分发包（见下文）
 pnpm build        # tsc --noEmit && vite build（输出 dist/）
 pnpm typecheck
 pnpm test
@@ -191,6 +192,16 @@ pnpm android:build
 - `MainActivity` 强制 edge-to-edge 并注入 `window.__novelHost.getInsets()`；首屏 insets 回调早于页面脚本注册时，页面加载后主动拉取，不会出现状态栏/导航栏遮挡。
 - `src/platform/polyfills.ts` 为旧 WebView 补 `AbortSignal.any` / `throwIfAborted`。
 - 当前真机验证使用的 debug APK 未做 release 签名。
+
+## Windows 桌面版打包
+
+```powershell
+pnpm desktop:pack
+```
+
+脚本会先 `pnpm build`、把 `dist/` 与 `electron/` 放进临时最小运行目录，再用 `@electron/packager`（asar）生成 `output/desktop/Novel Harness/`，最后打成 `output/novel-harness-v<version>-win64.zip`。分发包**免安装**：解压后运行 `Novel Harness\Novel Harness.exe` 即可。为减少下载失败，脚本优先使用本机 `node_modules/electron/dist` 打出的本地 Electron zip 缓存（`output/.electron-cache/`）；首次构建需要本机已经 `pnpm install`。当前只构建 Windows x64；没有代码签名，别人首次打开时 SmartScreen 可能提示，点「更多信息 → 仍要运行」即可。桌面端数据保存在 `%APPDATA%\Novel Harness`，与浏览器/PWA 的站点数据互不相通。
+
+- 应用图标由 `scripts/generate-icons.py` 生成（陶土渐变底 + 奶油衬线 N + 金色短横），同时产出 `build/icon.ico`、`build/icon.png` 与 Android `mipmap-*/ic_launcher*.png`。
 
 ## 数据与隐私
 
