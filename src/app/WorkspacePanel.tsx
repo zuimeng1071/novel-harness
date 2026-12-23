@@ -12,8 +12,19 @@ import type {
   WorkEvent,
 } from '../core/types.js';
 import { ENTITY_KINDS, ENTITY_KIND_LABELS } from '../core/entities.js';
+import {
+  classifyDocumentPath,
+  groupDocumentsByCategory,
+  type DocumentCategoryId,
+} from '../core/document-categories.js';
 import { normalizeContextPins } from '../core/context-pins.js';
-import { buildExportFile, EXPORT_FORMATS, resolveExportTitle, type ExportFormat } from '../core/export.js';
+import {
+  buildExportFile,
+  EXPORT_FORMATS,
+  exportableChapterCount,
+  resolveExportTitle,
+  type ExportFormat,
+} from '../core/export.js';
 import {
   FORESHADOW_STALE_AFTER_CHAPTERS,
   FORESHADOW_STATUS_LABELS,
@@ -38,6 +49,7 @@ import { renderMarkdown } from './markdown.js';
 import { confirmDiscardDraft } from './dirty-state.js';
 import { useModalFocus } from './modal-focus.js';
 import { nextTabIndexForKey } from './tabs.js';
+import { toggledSetMember, withoutSetMember } from './collection-utils.js';
 
 interface WorkspacePanelProps {
   open: boolean;
@@ -142,7 +154,9 @@ export function WorkspacePanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [docPreview, setDocPreview] = useState(false);
+  const [collapsedDocCategories, setCollapsedDocCategories] = useState<ReadonlySet<DocumentCategoryId>>(new Set());
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [entityMarkdown, setEntityMarkdown] = useState(true);
   const [tab, setTab] = useState<WorkspaceTab>('docs');
   const [entities, setEntities] = useState<WorkEntity[]>([]);
@@ -208,8 +222,16 @@ export function WorkspacePanel({
     setSnapshotDiff(null);
     setKnowledgeError(null);
     setDocPreview(false);
+    setCollapsedDocCategories(new Set());
     setExportOpen(false);
+    setExportFeedback(null);
   }, [workspaceId]);
+
+  useEffect(() => {
+    if (exportFeedback?.kind !== 'success') return undefined;
+    const timer = window.setTimeout(() => setExportFeedback(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [exportFeedback]);
 
   useEffect(() => {
     if (!open) {
@@ -281,6 +303,13 @@ export function WorkspacePanel({
       setBaseline(selected.content);
     }
   }, [documents, selected, selectedPath, draft, baseline, workspaceId]);
+
+  // 当前文档所在分类被折叠时自动展开（例如搜索/新建后选中了一份被折叠分类里的文档）。
+  useEffect(() => {
+    if (selectedPath === null) return;
+    const category = classifyDocumentPath(selectedPath);
+    setCollapsedDocCategories((previous) => withoutSetMember(previous, category));
+  }, [selectedPath]);
 
   useEffect(() => {
     if (!open || workspaceId === null || tab !== 'review') return;
@@ -497,9 +526,17 @@ export function WorkspacePanel({
     try {
       const file = buildExportFile(format, resolveExportTitle(workTitle, documents), documents);
       downloadBytes(file.fileName, file.bytes, file.mime);
+      setExportFeedback({ kind: 'success', text: `已开始下载：${file.fileName}` });
     } catch (error) {
-      window.alert(`导出失败：${error instanceof Error ? error.message : String(error)}`);
+      setExportFeedback({
+        kind: 'error',
+        text: `导出失败：${error instanceof Error ? error.message : String(error)}`,
+      });
     }
+  }
+
+  function toggleDocCategory(categoryId: DocumentCategoryId): void {
+    setCollapsedDocCategories((previous) => toggledSetMember(previous, categoryId));
   }
 
   function renderKnowledgeStatus(): ReactNode {
@@ -561,6 +598,8 @@ export function WorkspacePanel({
   const pinCount = pins.chapters.length + pins.entityIds.length + pins.foreshadowIds.length;
   const manifest = session?.contextManifest ?? null;
   const chapterDocs = listChapterDocs(documents);
+  const exportableChapters = exportableChapterCount(documents);
+  const documentGroups = groupDocumentsByCategory(documents);
 
   return (
     <>
@@ -608,6 +647,10 @@ export function WorkspacePanel({
                       <small>.{option.extension}</small>
                     </button>
                   ))}
+                  <p className="workspace-export__hint">
+                    DOCX 只导出 chapters/ 正文，按章编号，可导入番茄
+                    {exportableChapters > 0 ? `（当前 ${exportableChapters} 章）` : '（当前还没有章节正文）'}。
+                  </p>
                 </div>
               )}
             </div>
@@ -616,6 +659,23 @@ export function WorkspacePanel({
             </button>
           </div>
         </header>
+
+        {exportFeedback !== null && (
+          <div
+            className={`workspace__export-feedback workspace__export-feedback--${exportFeedback.kind}`}
+            role={exportFeedback.kind === 'error' ? 'alert' : 'status'}
+          >
+            <span>{exportFeedback.text}</span>
+            <button
+              type="button"
+              className="workspace__export-feedback-close"
+              aria-label="关闭导出提示"
+              onClick={() => setExportFeedback(null)}
+            >
+              <IconClose size={13} />
+            </button>
+          </div>
+        )}
 
         <nav className="workspace-tabs" role="tablist" aria-label="作品视图">
           <button
@@ -710,22 +770,47 @@ export function WorkspacePanel({
                 {workspaceId !== null && documents.length === 0 && (
                   <div className="doc-list__empty">还没有文档。和助手写一章，或自己新建一份。</div>
                 )}
-                {documents.map((doc) => (
-                  <button
-                    type="button"
-                    key={doc.path}
-                          className={`doc-item${selected?.path === doc.path ? ' doc-item--active' : ''}`}
-                          onClick={() => {
-                            if (doc.path !== selected?.path && !confirmDiscardDraft('文档', dirty)) return;
-                            setSelectedPath(doc.path);
-                            setNotice(null);
-                          }}
-                    title={doc.path}
-                  >
-                    <span className="doc-item__title">{doc.title}</span>
-                    <span className="doc-item__path">{doc.path}</span>
-                  </button>
-                ))}
+                {documentGroups.map((group) => {
+                  const collapsed = collapsedDocCategories.has(group.category.id);
+                  return (
+                    <section className="doc-group" key={group.category.id}>
+                      <button
+                        type="button"
+                        className="doc-group__head"
+                        aria-expanded={!collapsed}
+                        title={group.category.description}
+                        onClick={() => toggleDocCategory(group.category.id)}
+                      >
+                        <IconChevronDown
+                          size={12}
+                          className={`doc-group__chevron${collapsed ? '' : ' doc-group__chevron--open'}`}
+                        />
+                        <span className="doc-group__label">{group.category.label}</span>
+                        <span className="doc-group__count">{group.documents.length}</span>
+                      </button>
+                      {!collapsed && (
+                        <div className="doc-group__items">
+                          {group.documents.map((doc) => (
+                            <button
+                              type="button"
+                              key={doc.path}
+                              className={`doc-item${selected?.path === doc.path ? ' doc-item--active' : ''}`}
+                              onClick={() => {
+                                if (doc.path !== selected?.path && !confirmDiscardDraft('文档', dirty)) return;
+                                setSelectedPath(doc.path);
+                                setNotice(null);
+                              }}
+                              title={doc.path}
+                            >
+                              <span className="doc-item__title">{doc.title}</span>
+                              <span className="doc-item__path">{doc.path}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
               </div>
             </div>
 

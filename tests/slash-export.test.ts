@@ -12,6 +12,7 @@ import {
   resolveSkillInvocation,
 } from '../src/core/slash-commands.js';
 import {
+  DOCX_NO_CHAPTERS_MESSAGE,
   EXPORT_FORMATS,
   buildDocxExport,
   buildExportFile,
@@ -19,9 +20,28 @@ import {
   buildMdExport,
   buildTxtExport,
   crc32,
+  docxChapters,
+  exportableChapterCount,
   exportFileStem,
+  formatDocxChapterHeading,
   resolveExportTitle,
 } from '../src/core/export.js';
+
+/** 读取 store 模式 ZIP 里的一个 XML 条目（测试用，足够解析自己导出的 DOCX）。 */
+function readDocxEntry(bytes: Uint8Array, wanted: string): string | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 0;
+  while (offset + 30 <= bytes.length && view.getUint32(offset, true) === 0x04034b50) {
+    const size = view.getUint32(offset + 18, true);
+    const nameLength = view.getUint16(offset + 26, true);
+    const extraLength = view.getUint16(offset + 28, true);
+    const name = new TextDecoder().decode(bytes.slice(offset + 30, offset + 30 + nameLength));
+    const dataStart = offset + 30 + nameLength + extraLength;
+    if (name === wanted) return new TextDecoder().decode(bytes.slice(dataStart, dataStart + size));
+    offset = dataStart + size;
+  }
+  return null;
+}
 
 function skill(
   name: string,
@@ -212,28 +232,107 @@ describe('export formats: txt / md / docx / json', () => {
 
   it('builds a stored ZIP/OOXML DOCX with required parts and escaped text', () => {
     const timestamp = Date.UTC(2026, 11, 17, 13, 0, 0);
-    const bytes = buildDocxExport('长夜 <行> & "测试"', DOCUMENTS, timestamp);
+    const chapterDocuments: StoredDocument[] = [
+      {
+        workspaceId: 'work-1',
+        path: 'chapters/005-旧梦.md',
+        title: '第 5 章 旧梦',
+        content: '  第一行。\r\n\r\n  第二行 & <b>  \r\n',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        workspaceId: 'work-1',
+        path: 'chapters/002-夜雨.md',
+        title: '第 2 章 夜雨',
+        content: '雨下了整夜。\n\n灯灭了。',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        workspaceId: 'work-1',
+        path: 'chapters/007-空章.md',
+        title: '空章',
+        content: '   \n',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      { workspaceId: 'work-1', path: 'outline.md', title: '大纲', content: '大纲不应进 docx', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'bible/world.md', title: '世界观', content: '设定不应进 docx', createdAt: 1, updatedAt: 1 },
+    ];
+    const bytes = buildDocxExport('长夜 <行> & "测试"', chapterDocuments, timestamp);
     expect(bytes[0]).toBe(0x50);
     expect(bytes[1]).toBe(0x4b);
     expect(bytes[2]).toBe(0x03);
     expect(bytes[3]).toBe(0x04);
-    const ascii = new TextDecoder('latin1').decode(bytes);
-    for (const part of [
-      '[Content_Types].xml',
-      '_rels/.rels',
-      'docProps/core.xml',
-      'docProps/app.xml',
-      'word/document.xml',
-      'word/_rels/document.xml.rels',
-    ]) {
-      expect(ascii).toContain(part);
-    }
-    const document = new TextDecoder().decode(bytes);
-    expect(document).toContain('长夜 &lt;行&gt; &amp; &quot;测试&quot;');
+    const document = readDocxEntry(bytes, 'word/document.xml');
+    const styles = readDocxEntry(bytes, 'word/styles.xml');
+    const core = readDocxEntry(bytes, 'docProps/core.xml');
+    const rels = readDocxEntry(bytes, 'word/_rels/document.xml.rels');
+    expect(document).not.toBeNull();
+    expect(styles).not.toBeNull();
+    expect(core).not.toBeNull();
+    expect(new TextDecoder().decode(bytes)).toContain('[Content_Types].xml');
+
+    // 只导出 chapters/ 下非空正文，并按导出顺序重排为第 1..N 章；标题去掉已有章号前缀。
+    expect(document).toContain('第1章 夜雨');
+    expect(document).toContain('第2章 旧梦');
+    expect(document).not.toContain('第5章');
+    expect(document).not.toContain('空章');
+    expect(document).not.toContain('大纲');
+    expect(document).not.toContain('世界观');
+    // 书名只进文档属性，不占正文段落；用户文本做 XML 转义。
+    expect(core).toContain('长夜 &lt;行&gt; &amp; &quot;测试&quot;');
+    expect(document).not.toContain('长夜 &lt;行&gt;');
+    expect(document).toContain('第二行 &amp; &lt;b&gt;');
+
+    // 章标题用 Heading1，正文行用 Normal；空行被丢弃，行首尾空白被裁掉。
+    expect(document?.match(/<w:pStyle w:val="Heading1"\/>/g)).toHaveLength(2);
+    expect(document?.match(/<w:pStyle w:val="Normal"\/>/g)).toHaveLength(4);
     expect(document).toContain('雨下了整夜。');
-    expect(document).toContain('夜雨');
-    expect(document).toContain('• 灯灭了');
+    expect(document).toContain('灯灭了。');
+    expect(document).not.toContain('  第一行');
+
+    // Heading1 与 Word 内置 heading 1 同 id/同内置名，并带大纲级别与字号；styles 关系与内容类型齐全。
+    expect(styles).toContain('w:styleId="Heading1"');
+    expect(styles).toContain('w:val="heading 1"');
+    expect(styles).toContain('<w:basedOn w:val="Normal"/>');
+    expect(styles).toContain('<w:next w:val="Normal"/>');
+    expect(styles).toContain('<w:keepNext/>');
+    expect(styles).toContain('<w:spacing w:before="240" w:after="120"/>');
+    expect(styles).toContain('<w:outlineLvl w:val="0"/>');
+    expect(styles).toContain('<w:sz w:val="32"/>');
+    expect(rels).toContain('relationships/styles');
+    expect(new TextDecoder().decode(bytes)).toContain('wordprocessingml.styles+xml');
     expect(Array.from(bytes.slice(-22, -18))).toEqual([0x50, 0x4b, 0x05, 0x06]);
+  });
+
+  it('numbers DOCX chapters continuously, falls back to file names for titles, and refuses empty books', () => {
+    const docs: StoredDocument[] = [
+      { workspaceId: 'work-1', path: 'chapters/003-无题.md', title: '003-无题', content: '正文一。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'chapters/010-归途.md', title: '', content: '正文二。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'chapters/000-序章.md', title: '第 0 章 序章', content: '正文零。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'chapters/番外.md', title: '番外', content: '番外正文。', createdAt: 1, updatedAt: 1 },
+    ];
+    // 000 序章与无编号番外也不能被静默丢掉：有编号的按章号排，无编号的排最后。
+    expect(docxChapters(docs).map((chapter) => chapter.heading)).toEqual([
+      '第1章 序章',
+      '第2章 无题',
+      '第3章 归途',
+      '第4章 番外',
+    ]);
+    expect(exportableChapterCount(docs)).toBe(4);
+    expect(formatDocxChapterHeading(3, '第 12 章 归途')).toBe('第3章 归途');
+    expect(formatDocxChapterHeading(4, '  ')).toBe('第4章');
+
+    const outlineOnly: StoredDocument[] = [
+      { workspaceId: 'work-1', path: 'outline.md', title: '大纲', content: '只有大纲', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'chapters/001-空章.md', title: '空章', content: '   ', createdAt: 1, updatedAt: 1 },
+    ];
+    expect(exportableChapterCount(outlineOnly)).toBe(0);
+    expect(() => buildDocxExport('长夜行', outlineOnly)).toThrow(DOCX_NO_CHAPTERS_MESSAGE);
+    expect(() => buildExportFile('docx', '长夜行', outlineOnly)).toThrow(DOCX_NO_CHAPTERS_MESSAGE);
+    expect(buildExportFile('txt', '长夜行', outlineOnly).bytes.length).toBeGreaterThan(0);
   });
 
   it('computes standard CRC-32 for ZIP integrity', () => {

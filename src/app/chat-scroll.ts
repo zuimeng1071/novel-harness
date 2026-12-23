@@ -35,7 +35,8 @@ export function didScrollUp(previousTop: number, currentTop: number): boolean {
 
 /**
  * 纯判定：一次滚动事件后是继续跟随、保持暂停还是恢复跟随。
- * - 自己贴底后触发的程序滚动（programmatic）：只保留调用方设定的跟随状态，不会恢复已被用户暂停的跟随。
+ * - 跟随中的程序滚动（programmatic）继续贴着底部，不会被当成用户上滑。
+ * - 已暂停时残留的程序滚动标记不算数：只要用户真的向下滚回底部阈值内就恢复跟随。
  * - 用户明确上滑意图：立即暂停并显示回底提示（即使还在底部阈值内）。
  * - 跟随中出现任何上移（即使仍在底部阈值内）都暂停；暂停后只有向下移动回到底部阈值内才恢复。
  * - 暂停后只有位置真实移动回底部阈值内才恢复；原地不动不会误恢复。
@@ -47,9 +48,7 @@ export function resolveScrollFollow(input: {
   following: boolean;
   userUpIntent: boolean;
 }): ChatFollowState {
-  if (input.programmatic) {
-    return input.following ? { following: true, away: false } : { following: false, away: true };
-  }
+  if (input.programmatic && input.following) return { following: true, away: false };
   if (input.userUpIntent) return { following: false, away: true };
   const nearBottom = isNearBottom(input.metrics);
   const movedUp = didScrollUp(input.previousTop, input.metrics.scrollTop);

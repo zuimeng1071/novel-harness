@@ -8,7 +8,8 @@ interface WorkspaceSwitcherProps {
   works: Work[];
   currentWorkId: string | null;
   documentCount: number;
-  disabled: boolean;
+  /** 生成中锁定切换、新建与解绑；打开菜单和作品文档仍然可用。 */
+  bindingLocked: boolean;
   onBind: (workId: string | null) => void | Promise<void>;
   onCreate: (title: string) => void | Promise<void>;
   onOpen: () => void;
@@ -19,7 +20,7 @@ export function WorkspaceSwitcher({
   works,
   currentWorkId,
   documentCount,
-  disabled,
+  bindingLocked,
   onBind,
   onCreate,
   onOpen,
@@ -47,10 +48,6 @@ export function WorkspaceSwitcher({
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
-
-  useEffect(() => {
-    if (disabled) setOpen(false);
-  }, [disabled]);
 
   async function choose(workId: string | null): Promise<void> {
     if (busy) return;
@@ -86,7 +83,6 @@ export function WorkspaceSwitcher({
         aria-expanded={open}
         aria-label={current === null ? '未绑定作品，打开作品菜单' : `当前作品《${current.title}》，打开作品菜单`}
         title={current === null ? '未绑定作品' : `当前作品：${current.title}`}
-        disabled={disabled}
         onClick={() => setOpen((previous) => !previous)}
       >
         <IconBook size={15} />
@@ -105,6 +101,12 @@ export function WorkspaceSwitcher({
             </strong>
           </div>
 
+          {bindingLocked && (
+            <p className="work-menu__hint work-menu__hint--locked" role="status">
+              正在生成：可以先打开作品文档查看和编辑；切换、新建或解绑作品要等本轮结束后再用。
+            </p>
+          )}
+
           <div className="work-menu__list" role="listbox" aria-label="已有作品">
             {works.length === 0 && <div className="work-menu__empty">还没有作品。在下面新建一部，或直接聊你的想法。</div>}
             {works.map((work) => {
@@ -116,7 +118,7 @@ export function WorkspaceSwitcher({
                   aria-selected={active}
                   key={work.id}
                   className={`work-option${active ? ' work-option--active' : ''}`}
-                  disabled={busy}
+                  disabled={busy || bindingLocked}
                   onClick={() => void choose(work.id)}
                 >
                   <span className="work-option__name">{work.title}</span>
@@ -133,9 +135,14 @@ export function WorkspaceSwitcher({
               maxLength={80}
               placeholder="新作品名，例如：杂役剑式"
               aria-label="新作品名"
+              disabled={bindingLocked}
               onChange={(event) => setTitle(event.target.value)}
             />
-            <button type="submit" className="button button--primary button--small" disabled={busy || title.trim() === ''}>
+            <button
+              type="submit"
+              className="button button--primary button--small"
+              disabled={busy || bindingLocked || title.trim() === ''}
+            >
               <IconPlus size={13} />
               新建并绑定
             </button>
@@ -155,7 +162,12 @@ export function WorkspaceSwitcher({
                 打开作品文档
                 <span>{documentCount}</span>
               </button>
-              <button type="button" className="text-button" disabled={busy} onClick={() => void choose(null)}>
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy || bindingLocked}
+                onClick={() => void choose(null)}
+              >
                 解除绑定
               </button>
             </div>

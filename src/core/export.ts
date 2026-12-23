@@ -1,4 +1,5 @@
 import type { StoredDocument } from './types.js';
+import { titleFromPath } from './workspace.js';
 
 export type ExportFormat = 'txt' | 'md' | 'docx' | 'json';
 
@@ -76,44 +77,141 @@ function escapeXml(text: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function docxParagraph(text: string, options: { bold?: boolean; sizeHalfPoints?: number } = {}): string {
-  if (text === '') return '<w:p/>';
-  const props = `${options.bold === true ? '<w:b/>' : ''}${
-    options.sizeHalfPoints === undefined
-      ? ''
-      : `<w:sz w:val="${options.sizeHalfPoints}"/><w:szCs w:val="${options.sizeHalfPoints}"/>`
-  }`;
-  return `<w:p><w:r>${props === '' ? '' : `<w:rPr>${props}</w:rPr>`}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`;
+/** 没有可导出的章节正文时固定抛出这条提示，界面直接展示给作者。 */
+export const DOCX_NO_CHAPTERS_MESSAGE = '还没有章节正文，DOCX 只导出 chapters/ 目录下的章节正文。';
+
+export class ExportError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ExportError';
+  }
 }
 
-function buildDocumentXml(title: string, documents: readonly StoredDocument[]): string {
-  const paragraphs: string[] = [docxParagraph(title.trim() || '未命名作品', { bold: true, sizeHalfPoints: 40 })];
-  for (const doc of documents) {
-    paragraphs.push(docxParagraph(`${doc.title}（${doc.path}）`, { bold: true, sizeHalfPoints: 28 }));
-    const lines = doc.content.replace(/\r\n/g, '\n').split('\n');
-    for (const line of lines) {
-      if (line.trim() === '') {
-        paragraphs.push('<w:p/>');
-        continue;
+const DOCX_XML_DECLARATION = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+const DOCX_WORD_NAMESPACE = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const DOCX_HEADING_STYLE_ID = 'Heading1';
+const DOCX_NORMAL_STYLE_ID = 'Normal';
+const DOCX_CHAPTER_PREFIX = /^第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*章\s*[:：、.\-—]?\s*/;
+
+export interface DocxChapter {
+  /** 导出顺序的连续章号，从 1 开始（与旧 Java 版一致）。 */
+  chapterNo: number;
+  heading: string;
+  lines: readonly string[];
+}
+
+/** chapters/ 下以数字开头的（含 000 序章）按章号排；无编号的番外等排在后面按路径排。 */
+function exportChapterNumber(path: string): number | null {
+  const match = /^chapters\/(\d+)-/i.exec(path);
+  if (match === null) return null;
+  const value = Number(match[1]);
+  return Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function isExportableChapterPath(path: string): boolean {
+  return /^chapters\/.+\.md$/i.test(path.replace(/\\/g, '/').replace(/^\.?\//, ''));
+}
+
+/**
+ * 可导出 DOCX 的正文：chapters/ 下所有内容非空的 .md（不要求数字编号，000-序章和无编号番外也算），
+ * 有编号的按章号升序，无编号的排在其后按路径排序。分类里的「正文」与这里的导出资格保持一致。
+ */
+export function exportChapterDocuments(documents: readonly StoredDocument[]): StoredDocument[] {
+  return documents
+    .filter((doc) => isExportableChapterPath(doc.path) && doc.content.trim() !== '')
+    .map((doc) => ({
+      doc,
+      number: exportChapterNumber(doc.path.replace(/\\/g, '/').replace(/^\.?\//, '')),
+    }))
+    .sort((left, right) => {
+      if (left.number !== null && right.number !== null) {
+        return left.number - right.number || left.doc.path.localeCompare(right.doc.path, 'zh-Hans-CN');
       }
-      const heading = /^(#{1,6})\s+(.*)$/.exec(line);
-      if (heading !== null) {
-        const depth = heading[1]!.length;
-        const size = depth === 1 ? 32 : depth === 2 ? 28 : 24;
-        paragraphs.push(docxParagraph(heading[2]!.trim(), { bold: true, sizeHalfPoints: size }));
-      } else if (/^\s*[-*+]\s+/.test(line)) {
-        paragraphs.push(docxParagraph(`• ${line.replace(/^\s*[-*+]\s+/, '')}`));
-      } else {
-        paragraphs.push(docxParagraph(line));
-      }
-    }
+      if (left.number !== null) return -1;
+      if (right.number !== null) return 1;
+      return left.doc.path.localeCompare(right.doc.path, 'zh-Hans-CN');
+    })
+    .map((item) => item.doc);
+}
+
+/** 取可导出的 chapters/ 正文，按导出顺序重排为 1..N，并准备好每章标题与正文行。 */
+export function docxChapters(documents: readonly StoredDocument[]): DocxChapter[] {
+  return exportChapterDocuments(documents).map((doc, index) => {
+    const chapterNo = index + 1;
+    return {
+      chapterNo,
+      heading: formatDocxChapterHeading(chapterNo, chapterDisplayTitle(doc)),
+      lines: doc.content
+        .replace(/\r\n?/g, '\n')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line !== ''),
+    };
+  });
+}
+
+/** 可导入番茄的 DOCX 只有 chapters/ 下的非空正文，界面用这个数量提示当前能导出几章。 */
+export function exportableChapterCount(documents: readonly StoredDocument[]): number {
+  return exportChapterDocuments(documents).length;
+}
+
+/** 章节标题「第N章 标题」：去掉文档标题里重复的“第N章”前缀与 Markdown # 修饰，单行化。 */
+export function formatDocxChapterHeading(chapterNo: number, title: string): string {
+  const clean = title
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .replace(/^#{1,6}\s*/, '')
+    .replace(DOCX_CHAPTER_PREFIX, '')
+    .trim();
+  return clean === '' ? `第${chapterNo}章` : `第${chapterNo}章 ${clean}`;
+}
+
+/** 写章时文档标题是「第 1 章 夜雨」；手动新建的章节标题可能还是文件名「001-夜雨」，都清理成纯标题。 */
+function chapterDisplayTitle(doc: StoredDocument): string {
+  const title = doc.title.replace(/[\r\n\t]+/g, ' ').trim();
+  if (title !== '' && title !== titleFromPath(doc.path)) return title;
+  return titleFromPath(doc.path).replace(/^\d+[-_ ]*/, '').trim();
+}
+
+/** 按旧 Java `DocxChapterWriter` 的段落写法：正文段落用 Normal，章标题用 Heading1。 */
+function docxParagraph(styleId: string, text: string): string {
+  return `<w:p><w:pPr><w:pStyle w:val="${styleId}"/></w:pPr><w:r><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`;
+}
+
+function buildDocumentXml(chapters: readonly DocxChapter[]): string {
+  const paragraphs: string[] = [];
+  for (const chapter of chapters) {
+    paragraphs.push(docxParagraph(DOCX_HEADING_STYLE_ID, chapter.heading));
+    for (const line of chapter.lines) paragraphs.push(docxParagraph(DOCX_NORMAL_STYLE_ID, line));
   }
   return [
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
-    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>',
+    DOCX_XML_DECLARATION,
+    `<w:document xmlns:w="${DOCX_WORD_NAMESPACE}"><w:body>`,
     paragraphs.join(''),
     '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>',
     '</w:body></w:document>',
+  ].join('');
+}
+
+/**
+ * 对齐旧 Java `DocxChapterWriter.ensureStyles`：Normal 为正文样式，
+ * Heading1 与 Word 内置「heading 1」同 id、同内置名，按 id 或样式名拆章的导入器都能识别。
+ */
+function buildDocxStylesXml(): string {
+  return [
+    DOCX_XML_DECLARATION,
+    `<w:styles xmlns:w="${DOCX_WORD_NAMESPACE}">`,
+    `<w:style w:type="paragraph" w:default="1" w:styleId="${DOCX_NORMAL_STYLE_ID}">`,
+    '<w:name w:val="Normal"/>',
+    '</w:style>',
+    `<w:style w:type="paragraph" w:styleId="${DOCX_HEADING_STYLE_ID}">`,
+    '<w:name w:val="heading 1"/>',
+    `<w:basedOn w:val="${DOCX_NORMAL_STYLE_ID}"/>`,
+    `<w:next w:val="${DOCX_NORMAL_STYLE_ID}"/>`,
+    '<w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr>',
+    '<w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr>',
+    '</w:style>',
+    '</w:styles>',
   ].join('');
 }
 
@@ -222,27 +320,34 @@ export function buildStoredZip(entries: readonly ZipEntryInput[], timestamp: num
   return output;
 }
 
-/** 最小可用 DOCX（OOXML）生成：标题 + 每份文档/标题/段落，支持中文。 */
+/**
+ * 章节式 DOCX（OOXML）生成，格式对齐旧 Java 项目 `DocxChapterWriter`：
+ * 书名只进文档属性；每章「第N章 标题」用 Heading1 样式，正文按非空行用 Normal 段落；
+ * 只导出 chapters/ 下的非空正文，章号按导出顺序重排 1..N。没有章节正文时抛出提示，不生成伪章节。
+ */
 export function buildDocxExport(
   title: string,
   documents: readonly StoredDocument[],
   timestamp: number = Date.now(),
 ): Uint8Array {
+  const chapters = docxChapters(documents);
+  if (chapters.length === 0) throw new ExportError(DOCX_NO_CHAPTERS_MESSAGE);
   const encoder = new TextEncoder();
   const stamp = isoTime(timestamp);
   const safeTitle = escapeXml(title.trim() || '未命名作品');
   const contentTypes = [
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    DOCX_XML_DECLARATION,
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
     '<Default Extension="xml" ContentType="application/xml"/>',
     '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>',
+    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>',
     '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>',
     '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>',
     '</Types>',
   ].join('');
   const rootRels = [
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    DOCX_XML_DECLARATION,
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
     '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>',
     '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>',
@@ -250,18 +355,20 @@ export function buildDocxExport(
     '</Relationships>',
   ].join('');
   const documentRels = [
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>',
+    DOCX_XML_DECLARATION,
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
+    '</Relationships>',
   ].join('');
   const coreProps = [
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    DOCX_XML_DECLARATION,
     '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">',
     `<dc:title>${safeTitle}</dc:title><dc:creator>Novel Harness</dc:creator><cp:lastModifiedBy>Novel Harness</cp:lastModifiedBy>`,
     `<dcterms:created xsi:type="dcterms:W3CDTF">${stamp}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${stamp}</dcterms:modified>`,
     '</cp:coreProperties>',
   ].join('');
   const appProps = [
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    DOCX_XML_DECLARATION,
     '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Novel Harness</Application></Properties>',
   ].join('');
   return buildStoredZip(
@@ -270,7 +377,8 @@ export function buildDocxExport(
       { name: '_rels/.rels', data: encoder.encode(rootRels) },
       { name: 'docProps/core.xml', data: encoder.encode(coreProps) },
       { name: 'docProps/app.xml', data: encoder.encode(appProps) },
-      { name: 'word/document.xml', data: encoder.encode(buildDocumentXml(title, documents)) },
+      { name: 'word/document.xml', data: encoder.encode(buildDocumentXml(chapters)) },
+      { name: 'word/styles.xml', data: encoder.encode(buildDocxStylesXml()) },
       { name: 'word/_rels/document.xml.rels', data: encoder.encode(documentRels) },
     ],
     timestamp,

@@ -27,7 +27,7 @@
 - **轻量 Markdown Skill 编辑器与导入**：Skills 设置里有轻量 Md 编辑器：命令（`/name`）、标题、适用说明、适用模式多选 chips、启用开关、Markdown 正文区 + 格式工具条（粗体/标题/列表/引用/代码/链接/分隔线）+ 右侧实时预览（marked + DOMPurify），支持新建与编辑（自动校验命令唯一、不可占用 `/goal` `/plan` `/compact` `/skill` 等系统命令、模式至少一项、字长上限）。导入支持：新通用 Skill JSON `{ skills: [{ name|command?, title, description?, content, enabled?, modes? }] }`、旧文风库 JSON `{ samples: [...] }`（转为自定义样段 Skill，适用短篇/长篇）、带 YAML frontmatter 的 Markdown/TXT（`name/title/description/modes/enabled` → 单个通用 Skill，缺省 modes 为四模式）、无 frontmatter 的 `---` 分片 Markdown/TXT（兼容旧样段导入，适用短篇/长篇）。
 - **输入框 `/` 命令与 Skill 菜单（DSH 式 `/xxx`）**：在空输入框输入 `/`（或继续输入 `/pl`、`/古`、`/outline` 等过滤）弹出可选面板：8 个系统命令（`/goal`、`/goal resume`、`/goal pause`、`/goal edit`、`/goal clear`、`/plan`、`/plan off`、`/compact`）与**当前会话模式适用的启用 Skills**，每个 Skill 的触发就是它自己的命令 `/xxx`（如 `/gulong`、`/outline-check`），**不再有 `/skill xxx` 写法**。支持 ↑/↓、Enter/Tab 填入、Esc、鼠标/触摸点选。发送 `/xxx <请求>` 时客户端直接把该 Skill 正文作为显式加载内联进本轮（模型不再需要先调一次 `load_skill`；用户气泡/复制/标题只显示简洁的 `/xxx 请求`）；停用、不适用当前模式或未知 Skill 会返回回执并保留草稿。
 - **导出标题取文章/作品标题**：书籍导出文件名与内容标题由 `resolveExportTitle(workTitle, documents)` 决定——优先绑定作品（文章）标题，未绑定才用首篇文档标题或「未命名作品」，**绝不使用会话标题**（例如会话标题是「写第一章…《一只碗》。」，导出仍是 `长夜行.*` / `雨夜行.*`）。
-- **书籍导出下拉（txt / md / docx / json）**：书籍头部由两个导出按钮改为一个「导出 ▾」下拉菜单，四项：`导出 txt`、`导出 md`、`导出 docx`、`导出 json`；文件名取当前作品名（未取到时用会话标题）并清洗非法字符。TXT 为书名 + 文档分隔标题 + 原文；MD 为 `# 书名` + 注释路径 + 正文；JSON 保留 title/exportedAt/documents；DOCX 为纯 TS 生成的最小 OOXML（ZIP store + CRC32，含标题/文档路径用 Word 文档，粗体标题、标题层级与 `•` 列表，中文正常），不引入额外依赖。
+- **书籍导出下拉（txt / md / docx / json）**：书籍头部一个「导出 ▾」下拉菜单，四项：`导出 txt`、`导出 md`、`导出 docx`、`导出 json`；文件名取当前作品名并清洗非法字符。TXT 为书名 + 文档分隔标题 + 原文；MD 为 `# 书名` + 注释路径 + 正文；JSON 保留 title/exportedAt/documents。**DOCX 对齐旧 Java 项目 `DocxChapterWriter`，用于导入番茄**：只导出 `chapters/` 下非空正文，按章号排序并重排为「第1章…第N章」，章标题用 `Heading1` 样式、正文按非空行用 `Normal` 段落，书名只写进文档属性不占正文；`styles.xml` 显式定义与 Word 内置同 id/同名的 `Heading1`（basedOn Normal、keepNext、段前 240/段后 120、大纲级别 0、加粗 16pt）。没有章节正文时给出内联提示、不生成文件；导出成功也在面板内提示下载文件名。ZIP store + CRC32 纯 TS 生成，不引入额外依赖。
 - **手机竖屏锁定**：Android `MainActivity` 在 Manifest 中声明 `screenOrientation="portrait"`，系统强制横屏请求时应用仍保持竖屏（`360×800`、`ROTATION_0`）。手机书籍文档 Tab 也改为上方横向文档条 + 下方全宽编辑/预览，避免窄栏挤压。
 - **不同模式按需给知识工具**：脑洞（`idea`）不给设定/伏笔上下文与写工具；框架（`framework`）可写设定卡与伏笔、无回收工具；短篇（`short`）设定只读、可写并回收伏笔；长篇（`long`）与通用（`null`）拥有全部设定/伏笔工具。`load_skill` 作为通用 Skills 入口始终可调用，但每轮目录与 `/` 菜单只列**启用且适用当前模式**的 Skill（自定义 Skill 可勾选脑洞/框架，使任意模式都能加载对应流程；预设文风默认仅短篇/长篇，通用会话全部可用）。
 - **书籍页面优化**：「作品」面板改为「书籍」，新增「文档 / 设定实体 / 伏笔」三个 Tab；设定实体按类型 chip 筛选（全部/人物/地点/势力/物品/力量体系/其他，含计数），点任意实体展开完整详情、别名与硬约束/当前状态；伏笔按待回收/已回收/全部筛选，点条目展开埋设/回收说明与久未回收提示。
@@ -106,9 +106,9 @@ Android 系统返回键：菜单/弹层/面板逐层收起，主页面第一次�
 
 ## 功能
 
-- **会话**：新建空白会话、自动起标题、重命名、删除、切换；IndexedDB 本机持久化，刷新/重启恢复。
+- **会话**：新建空白会话、自动起标题、重命名、删除、切换；侧栏按绑定作品分组（组可折叠、带数量，未绑定归「未绑定作品」），顶部搜索框按会话标题、作品名或消息内容查找（内容命中显示片段，输入停顿后再扫描）。IndexedDB 本机持久化，刷新/重启恢复。
 - **作品与绑定**：会话与作品解耦，会话可不绑定；顶栏作品按钮可切换/新建绑定/解除绑定/打开作品面板；模型也可通过 `list_works`、`create_work`、`switch_work` 自动建书/切书。写出来的章节、框架、设定等都落在当前绑定作品。
-- **产物入口**：顶栏作品按钮、消息里的绿色「已保存到作品」直达条、书籍面板（文档列表、Markdown 编辑/预览、新建/删除、导出下拉 txt/md/docx/json）以及「设定实体 / 伏笔」Tap 展示（设定卡详情可切换 Markdown 预览/原文，文档手机为横向文档条 + 全宽编辑/预览）。
+- **产物入口**：顶栏作品按钮、消息里的绿色「已保存到作品」直达条、书籍面板（文档列表按路径自动分组：正文 / 大纲 / 设定 / 中间文件 / 其他，组可折叠并带数量；Markdown 编辑/预览、新建/删除、导出下拉 txt/md/docx/json）以及「设定实体 / 伏笔」Tap 展示（设定卡详情可切换 Markdown 预览/原文，文档手机为横向文档条 + 全宽编辑/预览）。
 - **四种创作模式**：脑洞 / 框架 / 短篇 / 长篇（`SessionMode` 枚举：`idea/framework/short/long`，通用会话为 `null`）；模式影响提示词、设定/伏笔知识工具与 Skills 的适用目录，不强制固定流程；通用模式保留全部知识工具并可使用全部启用 Skills。
 - **8 个写作工具**：`list_works`、`create_work`、`switch_work`、`list_documents`、`read_document`、`write_document`、`write_chapter`、`get_story_context`。
 - **8 个任务/协作工具**：`get_goal`、`create_goal`、`update_goal`、`exit_plan_mode`、`todo_write`、`subagent`、`list_attachments`、`read_attachment`；写工具在计划模式下返回不可执行并显示为「未执行」。

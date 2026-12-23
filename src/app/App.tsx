@@ -17,6 +17,8 @@ export function App() {
     <div className="app-shell">
       <Sidebar
         sessions={h.sessions}
+        works={h.works}
+        repo={h.repo}
         currentId={session?.id ?? null}
         settings={h.settings}
         configured={!h.needsModelConfig}
@@ -65,7 +67,7 @@ export function App() {
                   works={h.works}
                   currentWorkId={session.workspaceId}
                   documentCount={h.documents.length}
-                  disabled={h.running}
+                  bindingLocked={h.running}
                   onBind={h.bindWork}
                   onCreate={h.createWork}
                   onOpen={() => h.setWorkspaceOpen(true)}

@@ -26,7 +26,7 @@ describe('chat scroll follow rules', () => {
     expect(didScrollUp(500, 600)).toBe(false);
   });
 
-  it('keeps following on its own programmatic scroll but never resumes a user-paused view', () => {
+  it('keeps following on its own programmatic scroll and never rearms a stationary paused view', () => {
     expect(
       resolveScrollFollow({
         metrics: metrics(3000, 1100),
@@ -129,6 +129,18 @@ describe('chat scroll follow rules', () => {
         userUpIntent: false,
       }),
     ).toEqual({ following: false, away: true });
+  });
+
+  it('resumes when the user scrolls back to the bottom over a stale programmatic marker', () => {
+    expect(
+      resolveScrollFollow({
+        metrics: metrics(3000, 2400),
+        previousTop: 1800,
+        programmatic: true,
+        following: false,
+        userUpIntent: false,
+      }),
+    ).toEqual({ following: true, away: false });
   });
 
   it('never pauses on content growth when the position stays put', () => {
