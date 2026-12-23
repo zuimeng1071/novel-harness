@@ -3,6 +3,10 @@
 const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const path = require('node:path');
 
+// Windows 上 GPU 进程沙箱在管理员权限/部分虚拟机环境会启动失败，Chromium 会直接退出；
+// 只放宽 GPU 子进程的沙箱，渲染进程沙箱保持开启；应用只加载本地 dist，不加载远程页面。
+if (process.platform === 'win32') app.commandLine.appendSwitch('disable-gpu-sandbox');
+
 const activeStreams = new Map();
 const STREAM_ID_PATTERN = /^[A-Za-z0-9_-]{1,96}$/;
 const MAX_ERROR_BODY_CHARS = 1600;
