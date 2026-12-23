@@ -3496,6 +3496,12 @@ select:focus-visible,
   gap: 10px;
 }
 
+.about-links {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .about-link {
   display: inline-flex;
   align-items: center;
@@ -3506,6 +3512,18 @@ select:focus-visible,
   font-weight: 600;
   text-decoration: none;
   word-break: break-all;
+}
+
+.about-link__site {
+  margin-right: 6px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
 
 .about-link:hover {

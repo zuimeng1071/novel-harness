@@ -3,11 +3,17 @@ import packageJson from '../../package.json';
 import { copyText } from './clipboard.js';
 import { IconBook, IconCheck, IconCopy } from './icons.js';
 
-export const SOURCE_REPO_URL = 'https://gitee.com/zuimeng1071/novel-harness';
+export const GITEE_REPO_URL = 'https://gitee.com/zuimeng1071/novel-harness';
+export const GITHUB_REPO_URL = 'https://github.com/zuimeng1071/novel-harness';
 export const AUTHOR_QQ = '2450907441';
 export const APP_VERSION: string = packageJson.version;
 
-type CopyTarget = 'source' | 'qq';
+type CopyTarget = 'gitee' | 'github' | 'qq';
+
+const SOURCE_LINKS: ReadonlyArray<{ target: CopyTarget; label: string; url: string }> = [
+  { target: 'gitee', label: 'Gitee', url: GITEE_REPO_URL },
+  { target: 'github', label: 'GitHub', url: GITHUB_REPO_URL },
+];
 
 interface CopyFeedback {
   target: CopyTarget;
@@ -68,28 +74,39 @@ export function AboutSettings() {
 
       <section className="about-card">
         <h4>开源地址</h4>
-        <div className="about-row">
-          <a
-            className="about-link"
-            href={SOURCE_REPO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            title="在浏览器中打开 Gitee 仓库"
-          >
-            <IconBook size={15} />
-            <span>{SOURCE_REPO_URL.replace(/^https:\/\//, '')}</span>
-          </a>
-          <button
-            type="button"
-            className="about-copy"
-            onClick={() => void copy('source', SOURCE_REPO_URL)}
-            aria-label="复制开源地址"
-          >
-            {copyFeedback?.target === 'source' && copyFeedback.ok ? <IconCheck size={13} /> : <IconCopy size={13} />}
-            {copyLabel('source', '复制链接')}
-          </button>
+        <div className="about-links">
+          {SOURCE_LINKS.map((source) => (
+            <div className="about-row" key={source.target}>
+              <a
+                className="about-link"
+                href={source.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`在浏览器中打开 ${source.label} 仓库`}
+              >
+                <IconBook size={15} />
+                <span>
+                  <em className="about-link__site">{source.label}</em>
+                  {source.url.replace(/^https:\/\//, '')}
+                </span>
+              </a>
+              <button
+                type="button"
+                className="about-copy"
+                onClick={() => void copy(source.target, source.url)}
+                aria-label={`复制 ${source.label} 开源地址`}
+              >
+                {copyFeedback?.target === source.target && copyFeedback.ok ? (
+                  <IconCheck size={13} />
+                ) : (
+                  <IconCopy size={13} />
+                )}
+                {copyLabel(source.target, '复制链接')}
+              </button>
+            </div>
+          ))}
         </div>
-        <p className="about-card__note">欢迎 Star、提 Issue 或 Pull Request；GitHub 镜像开通后也会列在这里。</p>
+        <p className="about-card__note">Gitee 与 GitHub 同步维护，欢迎 Star、提 Issue 或 Pull Request。</p>
       </section>
 
       <section className="about-card">
