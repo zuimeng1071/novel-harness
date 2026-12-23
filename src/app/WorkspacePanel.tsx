@@ -45,6 +45,8 @@ import {
 import { IconChevronDown, IconClose, IconPlus, IconTrash } from './icons.js';
 import { BACK_PRIORITY_WORKSPACE, useBackLayer } from './back-navigation.js';
 import { InfoTip } from './InfoTip.js';
+import { Pager } from './Pager.js';
+import { DOCUMENT_PAGE_SIZE, LIST_PAGE_SIZE, paginate } from './pagination.js';
 import { renderMarkdown } from './markdown.js';
 import { confirmDiscardDraft } from './dirty-state.js';
 import { useModalFocus } from './modal-focus.js';
@@ -80,6 +82,21 @@ function handleWorkspaceTabKey(
 }
 type EntityFilter = 'all' | EntityKind;
 type ForeshadowFilter = 'open' | 'resolved' | 'all';
+type ReviewSubTab = 'annotations' | 'snapshots' | 'events';
+type ContextSubTab = 'chapters' | 'entities' | 'foreshadows' | 'manifest';
+
+const REVIEW_SUB_TABS: ReadonlyArray<{ id: ReviewSubTab; label: string }> = [
+  { id: 'annotations', label: '审稿批注' },
+  { id: 'snapshots', label: '正文快照' },
+  { id: 'events', label: '事件日志' },
+];
+
+const CONTEXT_SUB_TABS: ReadonlyArray<{ id: ContextSubTab; label: string }> = [
+  { id: 'chapters', label: '固定章节' },
+  { id: 'entities', label: '固定设定卡' },
+  { id: 'foreshadows', label: '固定伏笔' },
+  { id: 'manifest', label: '本轮清单' },
+];
 
 const ENTITY_KIND_RANK = new Map(ENTITY_KINDS.map((kind, index) => [kind, index]));
 
@@ -155,6 +172,8 @@ export function WorkspacePanel({
   const [saving, setSaving] = useState(false);
   const [docPreview, setDocPreview] = useState(false);
   const [collapsedDocCategories, setCollapsedDocCategories] = useState<ReadonlySet<DocumentCategoryId>>(new Set());
+  const [activeDocCategory, setActiveDocCategory] = useState<DocumentCategoryId | null>(null);
+  const [docPages, setDocPages] = useState<Partial<Record<DocumentCategoryId, number>>>({});
   const [exportOpen, setExportOpen] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [entityMarkdown, setEntityMarkdown] = useState(true);
@@ -165,6 +184,12 @@ export function WorkspacePanel({
   const [knowledgeError, setKnowledgeError] = useState<string | null>(null);
   const [entityFilter, setEntityFilter] = useState<EntityFilter>('all');
   const [foreshadowFilter, setForeshadowFilter] = useState<ForeshadowFilter>('open');
+  const [entityPage, setEntityPage] = useState(1);
+  const [foreshadowPage, setForeshadowPage] = useState(1);
+  const [reviewSubTab, setReviewSubTab] = useState<ReviewSubTab>('annotations');
+  const [reviewPage, setReviewPage] = useState(1);
+  const [contextSubTab, setContextSubTab] = useState<ContextSubTab>('chapters');
+  const [contextPage, setContextPage] = useState(1);
   const [expandedEntityId, setExpandedEntityId] = useState<string | null>(null);
   const [expandedForeshadowId, setExpandedForeshadowId] = useState<string | null>(null);
   const [entityLockBusy, setEntityLockBusy] = useState<string | null>(null);
@@ -223,6 +248,14 @@ export function WorkspacePanel({
     setKnowledgeError(null);
     setDocPreview(false);
     setCollapsedDocCategories(new Set());
+    setActiveDocCategory(null);
+    setDocPages({});
+    setEntityPage(1);
+    setForeshadowPage(1);
+    setReviewSubTab('annotations');
+    setReviewPage(1);
+    setContextSubTab('chapters');
+    setContextPage(1);
     setExportOpen(false);
     setExportFeedback(null);
   }, [workspaceId]);
@@ -309,6 +342,7 @@ export function WorkspacePanel({
     if (selectedPath === null) return;
     const category = classifyDocumentPath(selectedPath);
     setCollapsedDocCategories((previous) => withoutSetMember(previous, category));
+    setActiveDocCategory(category);
   }, [selectedPath]);
 
   useEffect(() => {
@@ -336,7 +370,12 @@ export function WorkspacePanel({
   const visibleReviewAnnotations = showResolvedAnnotations
     ? reviewAnnotations
     : reviewAnnotations.filter((item) => item.status === 'open');
-  const recentReviewEvents = reviewEvents.slice(-50).reverse();
+  const orderedReviewEvents = [...reviewEvents].reverse();
+  const pagedEntities = paginate(visibleEntities, entityPage, LIST_PAGE_SIZE);
+  const pagedForeshadows = paginate(visibleForeshadows, foreshadowPage, LIST_PAGE_SIZE);
+  const pagedReviewAnnotations = paginate(visibleReviewAnnotations, reviewPage, LIST_PAGE_SIZE);
+  const pagedReviewSnapshots = paginate([...reviewSnapshots].sort((left, right) => right.createdAt - left.createdAt), reviewPage, LIST_PAGE_SIZE);
+  const pagedReviewEvents = paginate(orderedReviewEvents, reviewPage, LIST_PAGE_SIZE);
 
   async function refresh(nextSelected?: string | null): Promise<void> {
     if (workspaceId === null) return;
@@ -539,6 +578,15 @@ export function WorkspacePanel({
     setCollapsedDocCategories((previous) => toggledSetMember(previous, categoryId));
   }
 
+  function selectDocCategory(categoryId: DocumentCategoryId): void {
+    setActiveDocCategory(categoryId);
+    setCollapsedDocCategories((previous) => withoutSetMember(previous, categoryId));
+  }
+
+  function changeDocPage(categoryId: DocumentCategoryId, page: number): void {
+    setDocPages((previous) => ({ ...previous, [categoryId]: page }));
+  }
+
   function renderKnowledgeStatus(): ReactNode {
     if (workspaceId === null) {
       return <div className="knowledge-board__empty">还没有绑定作品。用顶栏的作品菜单选择或新建一部后再查看设定与伏笔。</div>;
@@ -600,6 +648,15 @@ export function WorkspacePanel({
   const chapterDocs = listChapterDocs(documents);
   const exportableChapters = exportableChapterCount(documents);
   const documentGroups = groupDocumentsByCategory(documents);
+  const activeDocCategoryId =
+    activeDocCategory !== null && documentGroups.some((group) => group.category.id === activeDocCategory)
+      ? activeDocCategory
+      : (documentGroups.find((group) => group.documents.some((doc) => doc.path === selected?.path))?.category.id ??
+        documentGroups[0]?.category.id ??
+        null);
+  const pagedContextChapters = paginate(chapterDocs, contextPage, LIST_PAGE_SIZE);
+  const pagedContextEntities = paginate(entities, contextPage, LIST_PAGE_SIZE);
+  const pagedContextForeshadows = paginate(foreshadows, contextPage, LIST_PAGE_SIZE);
 
   return (
     <>
@@ -763,6 +820,25 @@ export function WorkspacePanel({
                   新建
                 </button>
               </div>
+              {documentGroups.length > 0 && (
+                <div className="doc-category-tabs" role="group" aria-label="文档分类">
+                  {documentGroups.map((group) => {
+                    const active = group.category.id === activeDocCategoryId;
+                    return (
+                      <button
+                        type="button"
+                        key={group.category.id}
+                        className={`doc-category-tab${active ? ' doc-category-tab--active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => selectDocCategory(group.category.id)}
+                      >
+                        {group.category.label}
+                        <span>{group.documents.length}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <div className="doc-list__items">
                 {workspaceId === null && (
                   <div className="doc-list__empty">还没有绑定作品。用顶栏的作品菜单选择或新建一部。</div>
@@ -772,8 +848,17 @@ export function WorkspacePanel({
                 )}
                 {documentGroups.map((group) => {
                   const collapsed = collapsedDocCategories.has(group.category.id);
+                  const paged = paginate(
+                    group.documents,
+                    docPages[group.category.id] ?? 1,
+                    DOCUMENT_PAGE_SIZE,
+                  );
+                  const active = group.category.id === activeDocCategoryId;
                   return (
-                    <section className="doc-group" key={group.category.id}>
+                    <section
+                      className={`doc-group${active ? ' doc-group--active' : ''}`}
+                      key={group.category.id}
+                    >
                       <button
                         type="button"
                         className="doc-group__head"
@@ -789,24 +874,32 @@ export function WorkspacePanel({
                         <span className="doc-group__count">{group.documents.length}</span>
                       </button>
                       {!collapsed && (
-                        <div className="doc-group__items">
-                          {group.documents.map((doc) => (
-                            <button
-                              type="button"
-                              key={doc.path}
-                              className={`doc-item${selected?.path === doc.path ? ' doc-item--active' : ''}`}
-                              onClick={() => {
-                                if (doc.path !== selected?.path && !confirmDiscardDraft('文档', dirty)) return;
-                                setSelectedPath(doc.path);
-                                setNotice(null);
-                              }}
-                              title={doc.path}
-                            >
-                              <span className="doc-item__title">{doc.title}</span>
-                              <span className="doc-item__path">{doc.path}</span>
-                            </button>
-                          ))}
-                        </div>
+                        <>
+                          <div className="doc-group__items">
+                            {paged.items.map((doc) => (
+                              <button
+                                type="button"
+                                key={doc.path}
+                                className={`doc-item${selected?.path === doc.path ? ' doc-item--active' : ''}`}
+                                onClick={() => {
+                                  if (doc.path !== selected?.path && !confirmDiscardDraft('文档', dirty)) return;
+                                  setSelectedPath(doc.path);
+                                  setNotice(null);
+                                }}
+                                title={doc.path}
+                              >
+                                <span className="doc-item__title">{doc.title}</span>
+                                <span className="doc-item__path">{doc.path}</span>
+                              </button>
+                            ))}
+                          </div>
+                          <Pager
+                            page={paged.page}
+                            pageCount={paged.pageCount}
+                            total={paged.total}
+                            onChange={(page) => changeDocPage(group.category.id, page)}
+                          />
+                        </>
                       )}
                     </section>
                   );
@@ -900,6 +993,7 @@ export function WorkspacePanel({
                       aria-pressed={entityFilter === 'all'}
                       onClick={() => {
                         setEntityFilter('all');
+                        setEntityPage(1);
                         setExpandedEntityId(null);
                       }}
                     >
@@ -913,6 +1007,7 @@ export function WorkspacePanel({
                         aria-pressed={entityFilter === kind}
                         onClick={() => {
                           setEntityFilter(kind);
+                          setEntityPage(1);
                           setExpandedEntityId(null);
                         }}
                       >
@@ -933,8 +1028,9 @@ export function WorkspacePanel({
                   还没有「{entityFilter === 'all' ? '设定' : ENTITY_KIND_LABELS[entityFilter]}」类设定卡。点其他分类或「全部」查看已记录的设定。
                     </div>
                   ) : (
+                    <>
                     <div className="entity-list">
-                      {visibleEntities.map((entity) => {
+                      {pagedEntities.items.map((entity) => {
                         const expanded = expandedEntityId === entity.id;
                         return (
                           <article className={`entity-card${expanded ? ' entity-card--open' : ''}`} key={entity.id}>
@@ -1010,6 +1106,16 @@ export function WorkspacePanel({
                         );
                       })}
                     </div>
+                    <Pager
+                      page={pagedEntities.page}
+                      pageCount={pagedEntities.pageCount}
+                      total={pagedEntities.total}
+                      onChange={(page) => {
+                        setEntityPage(page);
+                        setExpandedEntityId(null);
+                      }}
+                    />
+                    </>
                   )}
                 </>
               ))}
@@ -1029,6 +1135,7 @@ export function WorkspacePanel({
                       aria-pressed={foreshadowFilter === 'open'}
                       onClick={() => {
                         setForeshadowFilter('open');
+                        setForeshadowPage(1);
                         setExpandedForeshadowId(null);
                       }}
                     >
@@ -1040,6 +1147,7 @@ export function WorkspacePanel({
                       aria-pressed={foreshadowFilter === 'resolved'}
                       onClick={() => {
                         setForeshadowFilter('resolved');
+                        setForeshadowPage(1);
                         setExpandedForeshadowId(null);
                       }}
                     >
@@ -1051,6 +1159,7 @@ export function WorkspacePanel({
                       aria-pressed={foreshadowFilter === 'all'}
                       onClick={() => {
                         setForeshadowFilter('all');
+                        setForeshadowPage(1);
                         setExpandedForeshadowId(null);
                       }}
                     >
@@ -1070,8 +1179,9 @@ export function WorkspacePanel({
                       {foreshadowFilter === 'open' ? '没有待回收伏笔。' : foreshadowFilter === 'resolved' ? '还没有已回收的伏笔。' : '这个筛选下没有伏笔。'}
                     </div>
                   ) : (
+                    <>
                     <div className="hook-list">
-                      {visibleForeshadows.map((item) => {
+                      {pagedForeshadows.items.map((item) => {
                         const expanded = expandedForeshadowId === item.id;
                         const stale = isForeshadowStale(item, latestChapter);
                         const plantedText = item.plantedChapter === null ? '埋设章未记录' : `埋设于第 ${item.plantedChapter} 章`;
@@ -1129,6 +1239,16 @@ export function WorkspacePanel({
                         );
                       })}
                     </div>
+                    <Pager
+                      page={pagedForeshadows.page}
+                      pageCount={pagedForeshadows.pageCount}
+                      total={pagedForeshadows.total}
+                      onChange={(page) => {
+                        setForeshadowPage(page);
+                        setExpandedForeshadowId(null);
+                      }}
+                    />
+                    </>
                   )}
                 </>
               ))}
@@ -1142,11 +1262,13 @@ export function WorkspacePanel({
             role="tabpanel"
             aria-labelledby="workspace-tab-review"
           >
-            <div className="knowledge-board__intro">
+            <details className="workspace-help">
+              <summary>审阅说明</summary>
               <p>
-                <strong>作者审阅</strong>：审稿批注逐条「接受」才改写正文（改前自动快照）；「忽略」只改状态、不动正文。正文快照可对比当前稿并回滚，关键事件只追加记录。
+                审稿批注逐条「接受」才改写正文（改前自动快照）；「忽略」只改状态、不动正文。
+                正文快照可对比当前稿并回滚，关键事件只追加记录。
               </p>
-            </div>
+            </details>
             {reviewNotice !== null && (
               <p className="review-feedback review-feedback--ok" role="status" aria-live="polite">
                 {reviewNotice}
@@ -1163,151 +1285,214 @@ export function WorkspacePanel({
               </p>
             )}
 
-            <div className="review-board__head">
-              <h3>审稿批注（待处理 {reviewAnnotations.filter((item) => item.status === 'open').length} 条）</h3>
-              <label className="review-board__filter">
-                <input
-                  type="checkbox"
-                  checked={showResolvedAnnotations}
-                  onChange={(event) => setShowResolvedAnnotations(event.target.checked)}
-                />
-                显示已接受 / 已忽略
-              </label>
+            <div className="workspace-subtabs" role="tablist" aria-label="审阅内容">
+              {REVIEW_SUB_TABS.map((item) => {
+                const count =
+                  item.id === 'annotations'
+                    ? reviewAnnotations.filter((annotation) => annotation.status === 'open').length
+                    : item.id === 'snapshots'
+                      ? reviewSnapshots.length
+                      : reviewEvents.length;
+                const active = reviewSubTab === item.id;
+                return (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    key={item.id}
+                    className={`workspace-subtabs__tab${active ? ' workspace-subtabs__tab--active' : ''}`}
+                    onClick={() => {
+                      setReviewSubTab(item.id);
+                      setReviewPage(1);
+                    }}
+                  >
+                    {item.label}
+                    <span className="workspace-subtabs__count">{count}</span>
+                  </button>
+                );
+              })}
             </div>
-            {visibleReviewAnnotations.length === 0 ? (
-              <p className="context-pins__empty">
-                {reviewAnnotations.length === 0
-                  ? '还没有审稿批注。可以让助手在审稿后用 add_review_annotations 生成带原文证据与建议改法的批注。'
-                  : '没有待处理批注。勾选「显示已接受 / 已忽略」可回看历史。'}
-              </p>
-            ) : (
-              <ul className="review-annotation-list">
-                {visibleReviewAnnotations.map((annotation) => {
-                  const accepting = reviewBusy === `accept:${annotation.id}`;
-                  const ignoring = reviewBusy === `ignore:${annotation.id}`;
-                  return (
-                    <li
-                      key={annotation.id}
-                      className={`review-annotation review-annotation--${annotation.status} review-annotation--${annotation.severity}`}
-                    >
-                      <div className="review-annotation__meta">
-                        <span className={`review-severity review-severity--${annotation.severity}`}>
-                          {REVIEW_SEVERITY_LABELS[annotation.severity]}
-                        </span>
-                        <span>{REVIEW_TYPE_LABELS[annotation.type]}</span>
-                        <span className="review-annotation__path">{annotation.path}</span>
-                        <span>{REVIEW_STATUS_LABELS[annotation.status]}</span>
-                      </div>
-                      <blockquote className="review-annotation__quote">{annotation.quote}</blockquote>
-                      <p className="review-annotation__suggestion">
-                        <span>建议改为：</span>
-                        {annotation.replacement === '' ? '（删除这段原文）' : annotation.replacement}
-                      </p>
-                      {annotation.note !== '' && (
-                        <p className="review-annotation__note">说明：{annotation.note}</p>
-                      )}
-                      {annotation.status === 'open' && (
-                        <div className="review-annotation__actions">
-                          <button
-                            type="button"
-                            className="button button--small"
-                            disabled={reviewBusy !== null}
-                            onClick={() => void handleAnnotationAction(annotation.id, 'accept')}
+
+            {reviewSubTab === 'annotations' && (
+              <div className="workspace-subpanel" role="tabpanel" aria-label="审稿批注">
+                <div className="review-board__head">
+                  <h3>待处理 {reviewAnnotations.filter((item) => item.status === 'open').length} 条</h3>
+                  <label className="review-board__filter">
+                    <input
+                      type="checkbox"
+                      checked={showResolvedAnnotations}
+                      onChange={(event) => {
+                        setShowResolvedAnnotations(event.target.checked);
+                        setReviewPage(1);
+                      }}
+                    />
+                    显示已接受 / 已忽略
+                  </label>
+                </div>
+                {visibleReviewAnnotations.length === 0 ? (
+                  <p className="context-pins__empty">
+                    {reviewAnnotations.length === 0
+                      ? '还没有审稿批注。可以请助手审稿后生成带原文证据与建议改法的批注。'
+                      : '没有待处理批注。勾选「显示已接受 / 已忽略」可回看历史。'}
+                  </p>
+                ) : (
+                  <>
+                    <ul className="review-annotation-list">
+                      {pagedReviewAnnotations.items.map((annotation) => {
+                        const accepting = reviewBusy === `accept:${annotation.id}`;
+                        const ignoring = reviewBusy === `ignore:${annotation.id}`;
+                        return (
+                          <li
+                            key={annotation.id}
+                            className={`review-annotation review-annotation--${annotation.status} review-annotation--${annotation.severity}`}
                           >
-                            {accepting ? '正在接受…' : '接受并改写'}
-                          </button>
-                          <button
-                            type="button"
-                            className="button button--ghost button--small"
-                            disabled={reviewBusy !== null}
-                            onClick={() => void handleAnnotationAction(annotation.id, 'ignore')}
-                          >
-                            {ignoring ? '正在忽略…' : '忽略'}
-                          </button>
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
+                            <div className="review-annotation__meta">
+                              <span className={`review-severity review-severity--${annotation.severity}`}>
+                                {REVIEW_SEVERITY_LABELS[annotation.severity]}
+                              </span>
+                              <span>{REVIEW_TYPE_LABELS[annotation.type]}</span>
+                              <span className="review-annotation__path">{annotation.path}</span>
+                              <span>{REVIEW_STATUS_LABELS[annotation.status]}</span>
+                            </div>
+                            <blockquote className="review-annotation__quote">{annotation.quote}</blockquote>
+                            <p className="review-annotation__suggestion">
+                              <span>建议改为：</span>
+                              {annotation.replacement === '' ? '（删除这段原文）' : annotation.replacement}
+                            </p>
+                            {annotation.note !== '' && (
+                              <p className="review-annotation__note">说明：{annotation.note}</p>
+                            )}
+                            {annotation.status === 'open' && (
+                              <div className="review-annotation__actions">
+                                <button
+                                  type="button"
+                                  className="button button--small"
+                                  disabled={reviewBusy !== null}
+                                  onClick={() => void handleAnnotationAction(annotation.id, 'accept')}
+                                >
+                                  {accepting ? '正在接受…' : '接受并改写'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="button button--ghost button--small"
+                                  disabled={reviewBusy !== null}
+                                  onClick={() => void handleAnnotationAction(annotation.id, 'ignore')}
+                                >
+                                  {ignoring ? '正在忽略…' : '忽略'}
+                                </button>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <Pager
+                      page={pagedReviewAnnotations.page}
+                      pageCount={pagedReviewAnnotations.pageCount}
+                      total={pagedReviewAnnotations.total}
+                      onChange={setReviewPage}
+                    />
+                  </>
+                )}
+              </div>
             )}
 
-            <div className="review-board__head">
-              <h3>正文快照与回滚（{reviewSnapshots.length} 份）</h3>
-            </div>
-            {reviewSnapshots.length === 0 ? (
-              <p className="context-pins__empty">还没有正文快照。覆盖旧章或接受审稿批注前会自动留存。</p>
-            ) : (
-              <ul className="snapshot-list">
-                {reviewSnapshots.slice(0, 30).map((snapshot) => {
-                  const rollingBack = reviewBusy === `rollback:${snapshot.id}`;
-                  const diff = snapshotDiff?.snapshotId === snapshot.id ? snapshotDiff : null;
-                  return (
-                    <li key={snapshot.id} className="snapshot-item">
-                      <div className="snapshot-item__main">
-                        <strong className="snapshot-item__path">
-                          {snapshot.path}
-                        </strong>
-                        <span className="snapshot-item__meta">
-                          {Array.from(snapshot.content).length.toLocaleString()} 字 ·{' '}
-                          {new Date(snapshot.createdAt).toLocaleString('zh-CN', { hour12: false })} · {snapshot.reason}
-                        </span>
-                      </div>
-                      <div className="snapshot-item__actions">
-                        <button
-                          type="button"
-                          className="button button--ghost button--small"
-                          onClick={() => void handleShowSnapshotDiff(snapshot)}
-                        >
-                          {diff === null ? '查看与当前差异' : '收起差异'}
-                        </button>
-                        <button
-                          type="button"
-                          className="button button--ghost button--small"
-                          disabled={reviewBusy !== null}
-                          onClick={() => void handleRollbackSnapshot(snapshot)}
-                        >
-                          {rollingBack ? '正在回滚…' : '回滚到此快照'}
-                        </button>
-                      </div>
-                      {diff !== null && (
-                        <div className="snapshot-diff">
-                          <div className="snapshot-diff__meta">
-                            {diff.path} · {diff.identical
-                              ? '与当前正文一致，没有差异。'
-                              : `相对当前稿 +${diff.added} 行 / -${diff.removed} 行${diff.truncated ? '（输出已截断）' : ''}`}
-                          </div>
-                          {!diff.identical && <pre className="snapshot-diff__text">{diff.text}</pre>}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
+            {reviewSubTab === 'snapshots' && (
+              <div className="workspace-subpanel" role="tabpanel" aria-label="正文快照">
+                {reviewSnapshots.length === 0 ? (
+                  <p className="context-pins__empty">还没有正文快照。覆盖旧章或接受审稿批注前会自动留存。</p>
+                ) : (
+                  <>
+                    <ul className="snapshot-list">
+                      {pagedReviewSnapshots.items.map((snapshot) => {
+                        const rollingBack = reviewBusy === `rollback:${snapshot.id}`;
+                        const diff = snapshotDiff?.snapshotId === snapshot.id ? snapshotDiff : null;
+                        return (
+                          <li key={snapshot.id} className="snapshot-item">
+                            <div className="snapshot-item__main">
+                              <strong className="snapshot-item__path">
+                                {snapshot.path}
+                              </strong>
+                              <span className="snapshot-item__meta">
+                                {Array.from(snapshot.content).length.toLocaleString()} 字 ·{' '}
+                                {new Date(snapshot.createdAt).toLocaleString('zh-CN', { hour12: false })} · {snapshot.reason}
+                              </span>
+                            </div>
+                            <div className="snapshot-item__actions">
+                              <button
+                                type="button"
+                                className="button button--ghost button--small"
+                                onClick={() => void handleShowSnapshotDiff(snapshot)}
+                              >
+                                {diff === null ? '查看与当前差异' : '收起差异'}
+                              </button>
+                              <button
+                                type="button"
+                                className="button button--ghost button--small"
+                                disabled={reviewBusy !== null}
+                                onClick={() => void handleRollbackSnapshot(snapshot)}
+                              >
+                                {rollingBack ? '正在回滚…' : '回滚到此快照'}
+                              </button>
+                            </div>
+                            {diff !== null && (
+                              <div className="snapshot-diff">
+                                <div className="snapshot-diff__meta">
+                                  {diff.path} · {diff.identical
+                                    ? '与当前正文一致，没有差异。'
+                                    : `相对当前稿 +${diff.added} 行 / -${diff.removed} 行${diff.truncated ? '（输出已截断）' : ''}`}
+                                </div>
+                                {!diff.identical && <pre className="snapshot-diff__text">{diff.text}</pre>}
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <Pager
+                      page={pagedReviewSnapshots.page}
+                      pageCount={pagedReviewSnapshots.pageCount}
+                      total={pagedReviewSnapshots.total}
+                      onChange={setReviewPage}
+                    />
+                  </>
+                )}
+              </div>
             )}
 
-            <div className="review-board__head">
-              <h3>关键事件日志（append-only，最近 {Math.min(50, reviewEvents.length)} / {reviewEvents.length} 条）</h3>
-            </div>
-            {recentReviewEvents.length === 0 ? (
-              <p className="context-pins__empty">还没有关键事件记录。</p>
-            ) : (
-              <ol className="work-event-list">
-                {recentReviewEvents.map((event) => (
-                  <li key={event.id}>{formatWorkEventLine(event)}</li>
-                ))}
-              </ol>
+            {reviewSubTab === 'events' && (
+              <div className="workspace-subpanel" role="tabpanel" aria-label="事件日志">
+                {orderedReviewEvents.length === 0 ? (
+                  <p className="context-pins__empty">还没有关键事件记录。</p>
+                ) : (
+                  <>
+                    <ol className="work-event-list">
+                      {pagedReviewEvents.items.map((event) => (
+                        <li key={event.id}>{formatWorkEventLine(event)}</li>
+                      ))}
+                    </ol>
+                    <Pager
+                      page={pagedReviewEvents.page}
+                      pageCount={pagedReviewEvents.pageCount}
+                      total={pagedReviewEvents.total}
+                      onChange={setReviewPage}
+                    />
+                  </>
+                )}
+              </div>
             )}
           </section>
         )}
 
         {tab === 'context' && (
           <section className="knowledge-board context-board" id="workspace-panel-context" role="tabpanel" aria-labelledby="workspace-tab-context">
-            <div className="knowledge-board__intro">
+            <details className="workspace-help">
+              <summary>上下文说明</summary>
               <p>
-                <strong>作者固定引用</strong>：勾选的章节、设定卡、伏笔会在每一轮自动带入聊天上下文（优先参考，不是新指令）。固定内容按预算降级；找不到或超预算的条目会列在下方清单里。
+                勾选的章节、设定卡、伏笔会在每一轮自动带入聊天上下文（优先参考，不是新指令）。
+                固定内容按预算降级；找不到或超预算的条目会列在「本轮清单」里。
               </p>
-            </div>
+            </details>
             {session === null ? (
               <div className="knowledge-board__empty">没有当前会话。</div>
             ) : (
@@ -1315,165 +1500,237 @@ export function WorkspacePanel({
                 {pinError !== null && (
                   <div className="knowledge-board__empty knowledge-board__empty--error" role="alert">{pinError}</div>
                 )}
-                <div className="context-pins">
-                  <div className="context-pins__head">
-                    <h3>固定章节</h3>
-                    <span className="context-pins__count">{pins.chapters.length}/20</span>
-                  </div>
-                  {chapterDocs.length === 0 ? (
-                    <p className="context-pins__empty">还没有正文章节（chapters/ 下的文档）可固定。</p>
-                  ) : (
-                    <div className="context-pins__list">
-                      {chapterDocs.map(({ no, doc }) => (
-                        <label className="pin-row" key={doc.path}>
-                          <input
-                            type="checkbox"
-                            checked={pins.chapters.includes(no)}
-                            disabled={pinSaving}
-                            onChange={() => togglePinChapter(no)}
-                          />
-                          <span className="pin-row__label">{doc.title || doc.path}</span>
-                          <small className="pin-row__meta">{doc.path}</small>
-                        </label>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="context-pins__head">
-                    <h3>固定设定卡</h3>
-                    <span className="context-pins__count">{pins.entityIds.length}/20</span>
-                  </div>
-                  {workspaceId === null ? (
-                    <p className="context-pins__empty">绑定作品后可固定设定卡。</p>
-                  ) : knowledgeLoading ? (
-                    <p className="context-pins__empty">正在读取设定卡…</p>
-                  ) : knowledgeError !== null ? (
-                    <p className="context-pins__empty knowledge-board__empty--error">读取失败：{knowledgeError}</p>
-                  ) : entities.length === 0 ? (
-                    <p className="context-pins__empty">这部作品还没有设定卡。</p>
-                  ) : (
-                    <div className="context-pins__list">
-                      {entities.map((entity) => (
-                        <label className="pin-row" key={entity.id}>
-                          <input
-                            type="checkbox"
-                            checked={pins.entityIds.includes(entity.id)}
-                            disabled={pinSaving}
-                            onChange={() => togglePinEntity(entity.id)}
-                          />
-                          <span className="pin-row__label">
-                            {ENTITY_KIND_LABELS[entity.kind]} · {entity.name}
-                          </span>
-                          {entity.summary !== '' && <small className="pin-row__meta">{entity.summary}</small>}
-                        </label>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="context-pins__head">
-                    <h3>固定伏笔</h3>
-                    <span className="context-pins__count">{pins.foreshadowIds.length}/20</span>
-                  </div>
-                  {workspaceId === null ? (
-                    <p className="context-pins__empty">绑定作品后可固定伏笔。</p>
-                  ) : knowledgeLoading ? (
-                    <p className="context-pins__empty">正在读取伏笔看板…</p>
-                  ) : knowledgeError !== null ? (
-                    <p className="context-pins__empty knowledge-board__empty--error">读取失败：{knowledgeError}</p>
-                  ) : foreshadows.length === 0 ? (
-                    <p className="context-pins__empty">这部作品还没有伏笔。</p>
-                  ) : (
-                    <div className="context-pins__list">
-                      {foreshadows.map((item) => (
-                        <label className="pin-row" key={item.id}>
-                          <input
-                            type="checkbox"
-                            checked={pins.foreshadowIds.includes(item.id)}
-                            disabled={pinSaving}
-                            onChange={() => togglePinForeshadow(item.id)}
-                          />
-                          <span className="pin-row__label">
-                            {item.status === 'resolved' ? '已回收' : '待回收'} · {clipChars(item.content, 40)}
-                          </span>
-                          <small className="pin-row__meta">
-                            {item.plantedChapter === null ? '埋设章未知' : `埋设第 ${item.plantedChapter} 章`}
-                          </small>
-                        </label>
-                      ))}
-                    </div>
-                  )}
-
-                  {pinCount > 0 && (
-                    <button
-                      type="button"
-                      className="context-pins__clear"
-                      disabled={pinSaving}
-                      onClick={() => updatePins(() => ({ chapters: [], entityIds: [], foreshadowIds: [] }))}
-                    >
-                      清空全部固定
-                    </button>
-                  )}
+                <div className="workspace-subtabs" role="tablist" aria-label="上下文内容">
+                  {CONTEXT_SUB_TABS.map((item) => {
+                    const count =
+                      item.id === 'chapters'
+                        ? chapterDocs.length
+                        : item.id === 'entities'
+                          ? entities.length
+                          : item.id === 'foreshadows'
+                            ? foreshadows.length
+                            : null;
+                    const active = contextSubTab === item.id;
+                    return (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        key={item.id}
+                        className={`workspace-subtabs__tab${active ? ' workspace-subtabs__tab--active' : ''}`}
+                        onClick={() => {
+                          setContextSubTab(item.id);
+                          setContextPage(1);
+                        }}
+                      >
+                        {item.label}
+                        {count !== null && <span className="workspace-subtabs__count">{count}</span>}
+                      </button>
+                    );
+                  })}
                 </div>
 
-                <div className="context-manifest">
-                  <h3>本轮上下文清单</h3>
-                  {manifest === null ? (
-                    <p className="context-pins__empty">
-                      还没有发送过消息。下一轮发送后，这里会列出实际带入的上下文段落、字数与丢弃项。
-                    </p>
-                  ) : (
-                    <>
-                      <div className="context-manifest__summary">
-                        <span>模型窗口 {manifest.contextWindowTokens.toLocaleString('en-US')} tokens</span>
-                        <span>自动压缩阈值 {manifest.autoCompactThresholdPercent}%</span>
-                        <span>
-                          发送历史 {manifest.historyMessages} 条 / {manifest.historyChars} 字（预算 {manifest.historyBudgetChars} 字）
-                        </span>
-                        {manifest.historyDroppedMessages > 0 && (
-                          <span>历史预算裁剪 {manifest.historyDroppedMessages} 条消息</span>
-                        )}
-                        <span>动态上下文 {manifest.turnContextChars} 字</span>
-                        <span>生成于 {new Date(manifest.createdAt).toLocaleString('zh-CN')}</span>
-                      </div>
-                      <ol className="context-manifest__sections">
-                        {manifest.sections.map((section) => (
-                          <li key={section.key}>
-                            <div className="context-manifest__section-head">
-                              <strong>{section.label}</strong>
-                              <span>
-                                {section.chars} 字{section.truncated === true ? ' · 有节选' : ''}
-                              </span>
-                            </div>
-                            <p>{section.reason}</p>
-                            {section.items !== undefined && section.items.length > 0 && (
-                              <p className="context-manifest__items">{section.items.join('、')}</p>
-                            )}
-                          </li>
-                        ))}
-                      </ol>
-                      {manifest.dropped.length > 0 ? (
-                        <div className="context-manifest__dropped">
-                          <h4>未带入 / 被预算丢弃（{manifest.dropped.length}）</h4>
-                          <ul>
-                            {manifest.dropped.map((item, index) => (
-                              <li key={`${item.kind}-${index}`}>
-                                <span className="context-manifest__drop-kind">
-                                  {item.kind === 'chapter' ? '章节' : item.kind === 'entity' ? '设定' : item.kind === 'foreshadow' ? '伏笔' : item.kind}
-                                </span>{' '}
-                                {item.label}：{item.reason}
-                              </li>
-                            ))}
-                          </ul>
+                {contextSubTab === 'chapters' && (
+                  <div className="workspace-subpanel" role="tabpanel" aria-label="固定章节">
+                    {chapterDocs.length === 0 ? (
+                      <p className="context-pins__empty">还没有正文章节（chapters/ 下的文档）可固定。</p>
+                    ) : (
+                      <>
+                        <div className="context-pins__list">
+                          {pagedContextChapters.items.map(({ no, doc }) => (
+                            <label className="pin-row" key={doc.path}>
+                              <input
+                                type="checkbox"
+                                checked={pins.chapters.includes(no)}
+                                disabled={pinSaving}
+                                onChange={() => togglePinChapter(no)}
+                              />
+                              <span className="pin-row__label">{doc.title || doc.path}</span>
+                              <small className="pin-row__meta">{doc.path}</small>
+                            </label>
+                          ))}
                         </div>
-                      ) : (
-                        <p className="context-manifest__empty">没有固定引用被丢弃。</p>
-                      )}
-                      <p className="context-manifest__note">
-                        清单只记录元数据与字数，不保存正文副本；固定引用按 章节 → 设定 → 伏笔 顺序带入，超预算的后续条目跳过。
+                        <Pager
+                          page={pagedContextChapters.page}
+                          pageCount={pagedContextChapters.pageCount}
+                          total={pagedContextChapters.total}
+                          onChange={setContextPage}
+                        />
+                      </>
+                    )}
+                    {pinCount > 0 && (
+                      <button
+                        type="button"
+                        className="context-pins__clear"
+                        disabled={pinSaving}
+                        onClick={() => updatePins(() => ({ chapters: [], entityIds: [], foreshadowIds: [] }))}
+                      >
+                        清空全部固定（{pinCount}）
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {contextSubTab === 'entities' && (
+                  <div className="workspace-subpanel" role="tabpanel" aria-label="固定设定卡">
+                    {workspaceId === null ? (
+                      <p className="context-pins__empty">绑定作品后可固定设定卡。</p>
+                    ) : knowledgeLoading ? (
+                      <p className="context-pins__empty">正在读取设定卡…</p>
+                    ) : knowledgeError !== null ? (
+                      <p className="context-pins__empty knowledge-board__empty--error">读取失败：{knowledgeError}</p>
+                    ) : entities.length === 0 ? (
+                      <p className="context-pins__empty">这部作品还没有设定卡。</p>
+                    ) : (
+                      <>
+                        <div className="context-pins__list">
+                          {pagedContextEntities.items.map((entity) => (
+                            <label className="pin-row" key={entity.id}>
+                              <input
+                                type="checkbox"
+                                checked={pins.entityIds.includes(entity.id)}
+                                disabled={pinSaving}
+                                onChange={() => togglePinEntity(entity.id)}
+                              />
+                              <span className="pin-row__label">
+                                {ENTITY_KIND_LABELS[entity.kind]} · {entity.name}
+                              </span>
+                              {entity.summary !== '' && <small className="pin-row__meta">{entity.summary}</small>}
+                            </label>
+                          ))}
+                        </div>
+                        <Pager
+                          page={pagedContextEntities.page}
+                          pageCount={pagedContextEntities.pageCount}
+                          total={pagedContextEntities.total}
+                          onChange={setContextPage}
+                        />
+                      </>
+                    )}
+                    {pinCount > 0 && (
+                      <button
+                        type="button"
+                        className="context-pins__clear"
+                        disabled={pinSaving}
+                        onClick={() => updatePins(() => ({ chapters: [], entityIds: [], foreshadowIds: [] }))}
+                      >
+                        清空全部固定（{pinCount}）
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {contextSubTab === 'foreshadows' && (
+                  <div className="workspace-subpanel" role="tabpanel" aria-label="固定伏笔">
+                    {workspaceId === null ? (
+                      <p className="context-pins__empty">绑定作品后可固定伏笔。</p>
+                    ) : knowledgeLoading ? (
+                      <p className="context-pins__empty">正在读取伏笔看板…</p>
+                    ) : knowledgeError !== null ? (
+                      <p className="context-pins__empty knowledge-board__empty--error">读取失败：{knowledgeError}</p>
+                    ) : foreshadows.length === 0 ? (
+                      <p className="context-pins__empty">这部作品还没有伏笔。</p>
+                    ) : (
+                      <>
+                        <div className="context-pins__list">
+                          {pagedContextForeshadows.items.map((item) => (
+                            <label className="pin-row" key={item.id}>
+                              <input
+                                type="checkbox"
+                                checked={pins.foreshadowIds.includes(item.id)}
+                                disabled={pinSaving}
+                                onChange={() => togglePinForeshadow(item.id)}
+                              />
+                              <span className="pin-row__label">
+                                {item.status === 'resolved' ? '已回收' : '待回收'} · {clipChars(item.content, 40)}
+                              </span>
+                              <small className="pin-row__meta">
+                                {item.plantedChapter === null ? '埋设章未知' : `埋设第 ${item.plantedChapter} 章`}
+                              </small>
+                            </label>
+                          ))}
+                        </div>
+                        <Pager
+                          page={pagedContextForeshadows.page}
+                          pageCount={pagedContextForeshadows.pageCount}
+                          total={pagedContextForeshadows.total}
+                          onChange={setContextPage}
+                        />
+                      </>
+                    )}
+                    {pinCount > 0 && (
+                      <button
+                        type="button"
+                        className="context-pins__clear"
+                        disabled={pinSaving}
+                        onClick={() => updatePins(() => ({ chapters: [], entityIds: [], foreshadowIds: [] }))}
+                      >
+                        清空全部固定（{pinCount}）
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {contextSubTab === 'manifest' && (
+                  <div className="workspace-subpanel" role="tabpanel" aria-label="本轮上下文清单">
+                    {manifest === null ? (
+                      <p className="context-pins__empty">
+                        还没有发送过消息。下一轮发送后，这里会列出实际带入的上下文段落、字数与丢弃项。
                       </p>
-                    </>
-                  )}
-                </div>
+                    ) : (
+                      <>
+                        <div className="context-manifest__summary">
+                          <span>模型窗口 {manifest.contextWindowTokens.toLocaleString('en-US')} tokens</span>
+                          <span>自动压缩阈值 {manifest.autoCompactThresholdPercent}%</span>
+                          <span>
+                            发送历史 {manifest.historyMessages} 条 / {manifest.historyChars} 字（预算 {manifest.historyBudgetChars} 字）
+                          </span>
+                          {manifest.historyDroppedMessages > 0 && (
+                            <span>历史预算裁剪 {manifest.historyDroppedMessages} 条消息</span>
+                          )}
+                          <span>动态上下文 {manifest.turnContextChars} 字</span>
+                          <span>生成于 {new Date(manifest.createdAt).toLocaleString('zh-CN')}</span>
+                        </div>
+                        <ol className="context-manifest__sections">
+                          {manifest.sections.map((section) => (
+                            <li key={section.key}>
+                              <div className="context-manifest__section-head">
+                                <strong>{section.label}</strong>
+                                <span>
+                                  {section.chars} 字{section.truncated === true ? ' · 有节选' : ''}
+                                </span>
+                              </div>
+                              <p>{section.reason}</p>
+                              {section.items !== undefined && section.items.length > 0 && (
+                                <p className="context-manifest__items">{section.items.join('、')}</p>
+                              )}
+                            </li>
+                          ))}
+                        </ol>
+                        {manifest.dropped.length > 0 ? (
+                          <div className="context-manifest__dropped">
+                            <h4>未带入 / 被预算丢弃（{manifest.dropped.length}）</h4>
+                            <ul>
+                              {manifest.dropped.map((item, index) => (
+                                <li key={`${item.kind}-${index}`}>
+                                  <span className="context-manifest__drop-kind">
+                                    {item.kind === 'chapter' ? '章节' : item.kind === 'entity' ? '设定' : item.kind === 'foreshadow' ? '伏笔' : item.kind}
+                                  </span>{' '}
+                                  {item.label}：{item.reason}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : (
+                          <p className="context-manifest__empty">没有固定引用被丢弃。</p>
+                        )}
+                        <p className="context-manifest__note">
+                          清单只记录元数据与字数，不保存正文副本；固定引用按 章节 → 设定 → 伏笔 顺序带入，超预算的后续条目跳过。
+                        </p>
+                      </>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </section>

@@ -19,6 +19,8 @@ import { IconEdit, IconFileText, IconPlus, IconTrash } from './icons.js';
 import { InfoTip } from './InfoTip.js';
 import { renderMarkdown } from './markdown.js';
 import { SkillEditorModal } from './SkillEditorModal.js';
+import { Pager } from './Pager.js';
+import { LIST_PAGE_SIZE, paginate } from './pagination.js';
 
 interface SkillsSettingsProps {
   repo: HarnessRepository | null;
@@ -58,6 +60,7 @@ function initialModesFor(drafts: readonly { modes: readonly SessionMode[] }[]): 
  */
 export function SkillsSettings({ repo, onModalChange }: SkillsSettingsProps) {
   const [skills, setSkills] = useState<Skill[]>([]);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -291,6 +294,8 @@ export function SkillsSettings({ repo, onModalChange }: SkillsSettingsProps) {
 
   const enabledCount = skills.filter((skill) => skill.enabled).length;
 
+  const pagedSkills = paginate(skills, page, LIST_PAGE_SIZE);
+
   return (
     <>
       <div className="style-library">
@@ -392,8 +397,9 @@ export function SkillsSettings({ repo, onModalChange }: SkillsSettingsProps) {
         )}
 
         {repo !== null && !loading && skills.length > 0 && (
+          <>
           <ul className="style-sample-list" aria-label="Skills 列表">
-            {skills.map((skill) => {
+            {pagedSkills.items.map((skill) => {
               const switchLabel = `Skill ${skill.title}（/${skill.name}）`;
               const showRaw = rawSkillIds.has(skill.id);
               return (
@@ -503,6 +509,13 @@ export function SkillsSettings({ repo, onModalChange }: SkillsSettingsProps) {
               );
             })}
           </ul>
+          <Pager
+            page={pagedSkills.page}
+            pageCount={pagedSkills.pageCount}
+            total={pagedSkills.total}
+            onChange={setPage}
+          />
+          </>
         )}
       </div>
 
