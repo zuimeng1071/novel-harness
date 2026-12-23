@@ -6371,6 +6371,7 @@ body:has(.workspace-export__menu) .workspace {
 
 .workspace__export-feedback {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
@@ -6382,6 +6383,38 @@ body:has(.workspace-export__menu) .workspace {
   color: var(--ink-soft);
   font-size: 12px;
   line-height: 1.6;
+}
+
+.workspace__export-feedback-text {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workspace__export-feedback-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.workspace__export-feedback-action {
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid rgba(66, 122, 84, 0.4);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.5);
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.workspace__export-feedback-action:hover {
+  background: rgba(255, 255, 255, 0.85);
 }
 
 .workspace__export-feedback--success {

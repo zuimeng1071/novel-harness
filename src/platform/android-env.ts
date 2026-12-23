@@ -1,5 +1,7 @@
 export interface AndroidFileBridge {
   saveFile(name: string, mimeType: string, base64: string): string;
+  /** 打开系统文件管理器的下载目录；返回 `ok` 或 `error:原因`。 */
+  openDownloadFolder?: () => string;
 }
 
 interface AndroidHostInsets {

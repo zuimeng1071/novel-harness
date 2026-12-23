@@ -108,20 +108,19 @@ function base64Of(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function downloadBytes(filename: string, bytes: Uint8Array, mime: string): void {
+type DownloadResult = { ok: true; location: string | null } | { ok: false; message: string };
+
+function downloadBytes(filename: string, bytes: Uint8Array, mime: string): DownloadResult {
   const nativeFiles = window.__novelFiles;
   if (nativeFiles !== undefined) {
     try {
       const result = nativeFiles.saveFile(filename, mime.split(';')[0] ?? mime, base64Of(bytes));
       if (result.startsWith('ok:')) {
-        window.alert(`已导出到：${result.slice(3)}`);
-      } else {
-        window.alert(`导出失败：${result.replace(/^error:/, '')}`);
+        return { ok: true, location: result.slice(3) };
       }
-      return;
+      return { ok: false, message: result.replace(/^error:/, '') };
     } catch (error) {
-      window.alert(`导出失败：${error instanceof Error ? error.message : String(error)}`);
-      return;
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
   }
   const blob = new Blob([new Uint8Array(bytes).buffer], { type: mime });
@@ -133,6 +132,7 @@ function downloadBytes(filename: string, bytes: Uint8Array, mime: string): void 
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { ok: true, location: null };
 }
 
 function clipChars(text: string, maxChars: number): string {
@@ -175,7 +175,11 @@ export function WorkspacePanel({
   const [activeDocCategory, setActiveDocCategory] = useState<DocumentCategoryId | null>(null);
   const [docPages, setDocPages] = useState<Partial<Record<DocumentCategoryId, number>>>({});
   const [exportOpen, setExportOpen] = useState(false);
-  const [exportFeedback, setExportFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [exportFeedback, setExportFeedback] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+    location?: string;
+  } | null>(null);
   const [entityMarkdown, setEntityMarkdown] = useState(true);
   const [tab, setTab] = useState<WorkspaceTab>('docs');
   const [entities, setEntities] = useState<WorkEntity[]>([]);
@@ -261,7 +265,8 @@ export function WorkspacePanel({
   }, [workspaceId]);
 
   useEffect(() => {
-    if (exportFeedback?.kind !== 'success') return undefined;
+    // Android 原生导出带「打开所在文件夹」操作时保留提示，等作者手动关闭或再次导出。
+    if (exportFeedback?.kind !== 'success' || exportFeedback.location !== undefined) return undefined;
     const timer = window.setTimeout(() => setExportFeedback(null), 4000);
     return () => window.clearTimeout(timer);
   }, [exportFeedback]);
@@ -564,12 +569,39 @@ export function WorkspacePanel({
     setExportOpen(false);
     try {
       const file = buildExportFile(format, resolveExportTitle(workTitle, documents), documents);
-      downloadBytes(file.fileName, file.bytes, file.mime);
-      setExportFeedback({ kind: 'success', text: `已开始下载：${file.fileName}` });
+      const result = downloadBytes(file.fileName, file.bytes, file.mime);
+      if (!result.ok) {
+        setExportFeedback({ kind: 'error', text: `导出失败：${result.message}` });
+        return;
+      }
+      setExportFeedback({
+        kind: 'success',
+        text: result.location === null ? `已开始下载：${file.fileName}` : `已导出到：${result.location}`,
+        ...(result.location === null ? {} : { location: result.location }),
+      });
     } catch (error) {
       setExportFeedback({
         kind: 'error',
         text: `导出失败：${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+  }
+
+  function openExportFolder(): void {
+    const nativeFiles = window.__novelFiles;
+    if (nativeFiles?.openDownloadFolder === undefined) return;
+    try {
+      const result = nativeFiles.openDownloadFolder();
+      if (result.startsWith('error:')) {
+        setExportFeedback({
+          kind: 'error',
+          text: `无法打开文件管理器：${result.slice(6)}`,
+        });
+      }
+    } catch (error) {
+      setExportFeedback({
+        kind: 'error',
+        text: `无法打开文件管理器：${error instanceof Error ? error.message : String(error)}`,
       });
     }
   }
@@ -722,15 +754,28 @@ export function WorkspacePanel({
             className={`workspace__export-feedback workspace__export-feedback--${exportFeedback.kind}`}
             role={exportFeedback.kind === 'error' ? 'alert' : 'status'}
           >
-            <span>{exportFeedback.text}</span>
-            <button
-              type="button"
-              className="workspace__export-feedback-close"
-              aria-label="关闭导出提示"
-              onClick={() => setExportFeedback(null)}
-            >
-              <IconClose size={13} />
-            </button>
+            <span className="workspace__export-feedback-text">{exportFeedback.text}</span>
+            <span className="workspace__export-feedback-actions">
+              {exportFeedback.kind === 'success' &&
+                exportFeedback.location !== undefined &&
+                window.__novelFiles?.openDownloadFolder !== undefined && (
+                  <button
+                    type="button"
+                    className="workspace__export-feedback-action"
+                    onClick={openExportFolder}
+                  >
+                    打开所在文件夹
+                  </button>
+                )}
+              <button
+                type="button"
+                className="workspace__export-feedback-close"
+                aria-label="关闭导出提示"
+                onClick={() => setExportFeedback(null)}
+              >
+                <IconClose size={13} />
+              </button>
+            </span>
           </div>
         )}
 

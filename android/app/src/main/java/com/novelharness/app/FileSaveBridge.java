@@ -1,14 +1,20 @@
 package com.novelharness.app;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.DocumentsContract;
 import android.util.Base64;
+import android.util.Log;
 import android.webkit.JavascriptInterface;
 
 import java.io.File;
@@ -35,6 +41,7 @@ public final class FileSaveBridge {
     private static final String DEFAULT_MIME_TYPE = "application/octet-stream";
     private static final int MAX_FILE_NAME_LENGTH = 120;
     private static final int MAX_DUPLICATE_SUFFIX = 1000;
+    private static final String TAG = "NovelFileSave";
 
     private final Activity activity;
 
@@ -70,6 +77,59 @@ public final class FileSaveBridge {
             return saveToDownloads(safeName, safeMimeType, bytes);
         }
         return saveToAppFiles(safeName, bytes);
+    }
+
+    /**
+     * 打开系统文件管理器并定位到导出目录。
+     *
+     * <p>API 29+ 的导出写在 MediaStore Downloads（外部存储的 Download/），用 DocumentsUI 的
+     * externalstorage 文档 URI 打开该目录；API 23-28 的导出写在应用专属外部下载目录，
+     * 换算成同一 authority 下的相对路径。没有可用文件管理器时返回错误，由网页提示作者。
+     *
+     * @return "ok" 或 "error:原因"
+     */
+    @JavascriptInterface
+    public String openDownloadFolder() {
+        try {
+            String relativePath = "Download";
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                File downloads = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                if (downloads == null) {
+                    return "error:找不到导出目录";
+                }
+                String root = Environment.getExternalStorageDirectory().getAbsolutePath();
+                String absolute = downloads.getAbsolutePath();
+                if (!absolute.startsWith(root)) {
+                    return "error:找不到导出目录";
+                }
+                relativePath = absolute.substring(root.length()).replace('\\', '/');
+                while (relativePath.startsWith("/")) {
+                    relativePath = relativePath.substring(1);
+                }
+            }
+            Uri uri = DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:" + relativePath
+            );
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            ResolveInfo handler = activity.getPackageManager()
+                    .resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY);
+            if (handler == null) {
+                return "error:没有可用的文件管理器";
+            }
+            activity.runOnUiThread(() -> {
+                try {
+                    activity.startActivity(intent);
+                } catch (ActivityNotFoundException error) {
+                    Log.w(TAG, "打开文件管理器失败", error);
+                }
+            });
+            return "ok";
+        } catch (RuntimeException error) {
+            return "error:" + describe(error);
+        }
     }
 
     /** API 29+：MediaStore Downloads，写入期间标记 IS_PENDING，失败清理挂起项。 */
