@@ -8,14 +8,18 @@ import {
 import { newId } from '../core/ids.js';
 import type {
   AttachmentRef,
+  ChapterSnapshot,
   Foreshadow,
+  MemoryBlock,
   ModelSettings,
+  ReviewAnnotation,
   Session,
   Skill,
   StoredAttachment,
   StoredDocument,
   StoredMessage,
   Work,
+  WorkEvent,
   WorkEntity,
 } from '../core/types.js';
 import { attachmentRefOf } from '../core/attachments.js';
@@ -23,11 +27,12 @@ import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.
 import { readLegacyContextWindowTokens } from '../core/context-config.js';
 import { normalizeGenerationPreferences, type GenerationPreferences } from '../core/preferences.js';
 import { normalizeStoredSkill } from '../core/skills.js';
+import { MEMORY_SECTIONS } from '../core/memory-blocks.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { normalizeModelSettings } from './memory.js';
 
 export const DATABASE_NAME = 'novel-harness';
-const DATABASE_VERSION = 8;
+const DATABASE_VERSION = 11;
 
 interface SettingsRow {
   key: string;
@@ -78,6 +83,26 @@ interface NovelHarnessDB extends DBSchema {
   foreshadows: {
     key: string;
     value: Foreshadow;
+    indexes: { 'by-work': string };
+  };
+  memoryBlocks: {
+    key: string;
+    value: MemoryBlock;
+    indexes: { 'by-work': string };
+  };
+  chapterSnapshots: {
+    key: string;
+    value: ChapterSnapshot;
+    indexes: { 'by-work': string };
+  };
+  workEvents: {
+    key: string;
+    value: WorkEvent;
+    indexes: { 'by-work': string };
+  };
+  reviewAnnotations: {
+    key: string;
+    value: ReviewAnnotation;
     indexes: { 'by-work': string };
   };
   skills: {
@@ -142,6 +167,22 @@ export async function openHarnessDatabase(name = DATABASE_NAME): Promise<Harness
       }
       if (!db.objectStoreNames.contains('skills')) {
         db.createObjectStore('skills', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('memoryBlocks')) {
+        const store = db.createObjectStore('memoryBlocks', { keyPath: 'id' });
+        store.createIndex('by-work', 'workId');
+      }
+      if (!db.objectStoreNames.contains('chapterSnapshots')) {
+        const store = db.createObjectStore('chapterSnapshots', { keyPath: 'id' });
+        store.createIndex('by-work', 'workId');
+      }
+      if (!db.objectStoreNames.contains('workEvents')) {
+        const store = db.createObjectStore('workEvents', { keyPath: 'id' });
+        store.createIndex('by-work', 'workId');
+      }
+      if (!db.objectStoreNames.contains('reviewAnnotations')) {
+        const store = db.createObjectStore('reviewAnnotations', { keyPath: 'id' });
+        store.createIndex('by-work', 'workId');
       }
       if (oldVersion > 0 && oldVersion < 8) {
         // v8：历史消息按会话 + 时间 + id 游标分页；老库补建复合索引，不搬动消息数据。
@@ -217,6 +258,14 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       if (patch.contextSummary !== undefined) session.contextSummary = patch.contextSummary;
       if (patch.contextCutoffMessageId !== undefined) session.contextCutoffMessageId = patch.contextCutoffMessageId;
       if (patch.contextCompactedAt !== undefined) session.contextCompactedAt = patch.contextCompactedAt;
+      if ('contextPins' in patch) {
+        if (patch.contextPins === null || patch.contextPins === undefined) delete session.contextPins;
+        else session.contextPins = patch.contextPins;
+      }
+      if ('contextManifest' in patch) {
+        if (patch.contextManifest === null || patch.contextManifest === undefined) delete session.contextManifest;
+        else session.contextManifest = patch.contextManifest;
+      }
       if ('goal' in patch) session.goal = patch.goal ?? null;
       if (patch.planMode !== undefined) session.planMode = patch.planMode;
       if ('planReview' in patch) session.planReview = patch.planReview ?? null;
@@ -283,7 +332,20 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       await tx.done;
     },
     async deleteWork(id) {
-      const tx = db.transaction(['works', 'documents', 'sessions', 'entities', 'foreshadows'], 'readwrite');
+      const tx = db.transaction(
+        [
+          'works',
+          'documents',
+          'sessions',
+          'entities',
+          'foreshadows',
+          'memoryBlocks',
+          'chapterSnapshots',
+          'workEvents',
+          'reviewAnnotations',
+        ],
+        'readwrite',
+      );
       const work = await tx.objectStore('works').get(id);
       if (work === undefined) {
         await tx.done;
@@ -301,6 +363,22 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       const foreshadowKeys = await tx.objectStore('foreshadows').index('by-work').getAllKeys(id);
       for (const key of foreshadowKeys) {
         await tx.objectStore('foreshadows').delete(key);
+      }
+      const memoryBlockKeys = await tx.objectStore('memoryBlocks').index('by-work').getAllKeys(id);
+      for (const key of memoryBlockKeys) {
+        await tx.objectStore('memoryBlocks').delete(key);
+      }
+      const snapshotKeys = await tx.objectStore('chapterSnapshots').index('by-work').getAllKeys(id);
+      for (const key of snapshotKeys) {
+        await tx.objectStore('chapterSnapshots').delete(key);
+      }
+      const eventKeys = await tx.objectStore('workEvents').index('by-work').getAllKeys(id);
+      for (const key of eventKeys) {
+        await tx.objectStore('workEvents').delete(key);
+      }
+      const annotationKeys = await tx.objectStore('reviewAnnotations').index('by-work').getAllKeys(id);
+      for (const key of annotationKeys) {
+        await tx.objectStore('reviewAnnotations').delete(key);
       }
       const sessionsStore = tx.objectStore('sessions');
       const sessionKeys = await sessionsStore.getAllKeys();
@@ -420,6 +498,71 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
     async deleteForeshadow(workId, foreshadowId) {
       const item = await db.get('foreshadows', foreshadowId);
       if (item !== undefined && item.workId === workId) await db.delete('foreshadows', foreshadowId);
+    },
+
+    async listMemoryBlocks(workId) {
+      const rows = await db.getAllFromIndex('memoryBlocks', 'by-work', workId);
+      const rank = (section: MemoryBlock['section']): number => MEMORY_SECTIONS.indexOf(section);
+      return rows.sort(
+        (a, b) =>
+          rank(a.section) - rank(b.section) ||
+          a.sourceChapter - b.sourceChapter ||
+          a.createdAt - b.createdAt ||
+          a.id.localeCompare(b.id),
+      );
+    },
+    async getMemoryBlock(workId, blockId) {
+      const block = await db.get('memoryBlocks', blockId);
+      if (block === undefined || block.workId !== workId) return null;
+      return block;
+    },
+    async putMemoryBlock(block) {
+      await db.put('memoryBlocks', block);
+    },
+    async deleteMemoryBlock(workId, blockId) {
+      const block = await db.get('memoryBlocks', blockId);
+      if (block !== undefined && block.workId === workId) await db.delete('memoryBlocks', blockId);
+    },
+
+    async listChapterSnapshots(workId, path) {
+      const rows = await db.getAllFromIndex('chapterSnapshots', 'by-work', workId);
+      return rows
+        .filter((snapshot) => path === undefined || snapshot.path === path)
+        .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+    },
+    async getChapterSnapshot(workId, snapshotId) {
+      const snapshot = await db.get('chapterSnapshots', snapshotId);
+      if (snapshot === undefined || snapshot.workId !== workId) return null;
+      return snapshot;
+    },
+    async putChapterSnapshot(snapshot) {
+      await db.put('chapterSnapshots', snapshot);
+    },
+    async deleteChapterSnapshot(workId, snapshotId) {
+      const snapshot = await db.get('chapterSnapshots', snapshotId);
+      if (snapshot !== undefined && snapshot.workId === workId) await db.delete('chapterSnapshots', snapshotId);
+    },
+    async appendWorkEvent(event) {
+      await db.put('workEvents', event);
+    },
+    async listWorkEvents(workId) {
+      const rows = await db.getAllFromIndex('workEvents', 'by-work', workId);
+      return rows.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    },
+
+    async listReviewAnnotations(workId, path) {
+      const rows = await db.getAllFromIndex('reviewAnnotations', 'by-work', workId);
+      return rows
+        .filter((annotation) => path === undefined || annotation.path === path)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    },
+    async getReviewAnnotation(workId, annotationId) {
+      const annotation = await db.get('reviewAnnotations', annotationId);
+      if (annotation === undefined || annotation.workId !== workId) return null;
+      return annotation;
+    },
+    async putReviewAnnotation(annotation) {
+      await db.put('reviewAnnotations', annotation);
     },
 
     async listSkills() {

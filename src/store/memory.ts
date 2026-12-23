@@ -1,7 +1,11 @@
 import type {
   AttachmentRef,
+  ChapterSnapshot,
+  ContextManifest,
   Foreshadow,
+  MemoryBlock,
   ModelSettings,
+  ReviewAnnotation,
   Session,
   SessionMode,
   Skill,
@@ -9,9 +13,11 @@ import type {
   StoredDocument,
   StoredMessage,
   Work,
+  WorkEvent,
   WorkEntity,
 } from '../core/types.js';
 import { attachmentRefOf } from '../core/attachments.js';
+import { cloneEntityStateEvents } from '../core/entities.js';
 import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
 import {
   DEFAULT_GENERATION_PREFERENCES,
@@ -27,9 +33,44 @@ import {
   type HarnessRepository,
 } from '../core/repository.js';
 import { normalizeStoredSkill } from '../core/skills.js';
+import { MEMORY_SECTIONS } from '../core/memory-blocks.js';
 
 export function defaultSettings(): ModelSettings {
   return { ...DEFAULT_MODEL_SETTINGS };
+}
+
+function cloneContextManifest(manifest: ContextManifest): ContextManifest {
+  return {
+    ...manifest,
+    pins: {
+      chapters: [...manifest.pins.chapters],
+      entityIds: [...manifest.pins.entityIds],
+      foreshadowIds: [...manifest.pins.foreshadowIds],
+    },
+    sections: manifest.sections.map((section) => ({
+      ...section,
+      ...(section.items === undefined ? {} : { items: [...section.items] }),
+    })),
+    dropped: manifest.dropped.map((item) => ({ ...item })),
+  };
+}
+
+function cloneSession(session: Session): Session {
+  return {
+    ...session,
+    ...(session.contextPins === undefined
+      ? {}
+      : {
+          contextPins: {
+            chapters: [...session.contextPins.chapters],
+            entityIds: [...session.contextPins.entityIds],
+            foreshadowIds: [...session.contextPins.foreshadowIds],
+          },
+        }),
+    ...(session.contextManifest === undefined || session.contextManifest === null
+      ? {}
+      : { contextManifest: cloneContextManifest(session.contextManifest) }),
+  };
 }
 
 export function normalizeModelSettings(raw: Partial<ModelSettings> | null | undefined): ModelSettings {
@@ -54,6 +95,10 @@ export function createMemoryRepository(seed?: {
   const attachments = new Map<string, StoredAttachment>();
   const entities = new Map<string, WorkEntity>();
   const foreshadows = new Map<string, Foreshadow>();
+  const memoryBlocks = new Map<string, MemoryBlock>();
+  const chapterSnapshots = new Map<string, ChapterSnapshot>();
+  const workEvents = new Map<string, WorkEvent>();
+  const reviewAnnotations = new Map<string, ReviewAnnotation>();
   const skills = new Map<string, Skill>();
   let settings: ModelSettings = normalizeModelSettings(seed?.settings);
   let modelCatalog: ModelCatalog | null =
@@ -73,10 +118,11 @@ export function createMemoryRepository(seed?: {
 
   return {
     async listSessions() {
-      return [...sessions.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      return [...sessions.values()].sort((a, b) => b.updatedAt - a.updatedAt).map(cloneSession);
     },
     async getSession(id) {
-      return sessions.get(id) ?? null;
+      const session = sessions.get(id);
+      return session === undefined ? null : cloneSession(session);
     },
     async createSession(input: CreateSessionInput) {
       const id = newId('session');
@@ -90,7 +136,7 @@ export function createMemoryRepository(seed?: {
         updatedAt: now,
       };
       sessions.set(id, session);
-      return { ...session };
+      return cloneSession(session);
     },
     async updateSession(id, patch) {
       const session = sessions.get(id);
@@ -101,6 +147,24 @@ export function createMemoryRepository(seed?: {
       if (patch.contextSummary !== undefined) session.contextSummary = patch.contextSummary;
       if (patch.contextCutoffMessageId !== undefined) session.contextCutoffMessageId = patch.contextCutoffMessageId;
       if (patch.contextCompactedAt !== undefined) session.contextCompactedAt = patch.contextCompactedAt;
+      if ('contextPins' in patch) {
+        if (patch.contextPins === null || patch.contextPins === undefined) {
+          delete session.contextPins;
+        } else {
+          session.contextPins = {
+            chapters: [...patch.contextPins.chapters],
+            entityIds: [...patch.contextPins.entityIds],
+            foreshadowIds: [...patch.contextPins.foreshadowIds],
+          };
+        }
+      }
+      if ('contextManifest' in patch) {
+        if (patch.contextManifest === null || patch.contextManifest === undefined) {
+          delete session.contextManifest;
+        } else {
+          session.contextManifest = cloneContextManifest(patch.contextManifest);
+        }
+      }
       if ('goal' in patch) session.goal = patch.goal ?? null;
       if (patch.planMode !== undefined) session.planMode = patch.planMode;
       if ('planReview' in patch) session.planReview = patch.planReview ?? null;
@@ -158,6 +222,18 @@ export function createMemoryRepository(seed?: {
       }
       for (const [key, foreshadow] of foreshadows) {
         if (foreshadow.workId === id) foreshadows.delete(key);
+      }
+      for (const [key, block] of memoryBlocks) {
+        if (block.workId === id) memoryBlocks.delete(key);
+      }
+      for (const [key, snapshot] of chapterSnapshots) {
+        if (snapshot.workId === id) chapterSnapshots.delete(key);
+      }
+      for (const [key, event] of workEvents) {
+        if (event.workId === id) workEvents.delete(key);
+      }
+      for (const [key, annotation] of reviewAnnotations) {
+        if (annotation.workId === id) reviewAnnotations.delete(key);
       }
       for (const session of sessions.values()) {
         if (session.workspaceId === id) session.workspaceId = null;
@@ -233,15 +309,27 @@ export function createMemoryRepository(seed?: {
       return [...entities.values()]
         .filter((entity) => entity.workId === workId)
         .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id.localeCompare(b.id))
-        .map((entity) => ({ ...entity, aliases: [...entity.aliases] }));
+        .map((entity) => ({
+          ...entity,
+          aliases: [...entity.aliases],
+          ...(entity.stateEvents === undefined ? {} : { stateEvents: cloneEntityStateEvents(entity.stateEvents)! }),
+        }));
     },
     async getEntity(workId, entityId) {
       const entity = entities.get(entityId);
       if (entity === undefined || entity.workId !== workId) return null;
-      return { ...entity, aliases: [...entity.aliases] };
+      return {
+        ...entity,
+        aliases: [...entity.aliases],
+        ...(entity.stateEvents === undefined ? {} : { stateEvents: cloneEntityStateEvents(entity.stateEvents)! }),
+      };
     },
     async putEntity(entity) {
-      entities.set(entity.id, { ...entity, aliases: [...entity.aliases] });
+      entities.set(entity.id, {
+        ...entity,
+        aliases: [...entity.aliases],
+        ...(entity.stateEvents === undefined ? {} : { stateEvents: cloneEntityStateEvents(entity.stateEvents)! }),
+      });
     },
     async deleteEntity(workId, entityId) {
       const entity = entities.get(entityId);
@@ -265,6 +353,78 @@ export function createMemoryRepository(seed?: {
     async deleteForeshadow(workId, foreshadowId) {
       const item = foreshadows.get(foreshadowId);
       if (item !== undefined && item.workId === workId) foreshadows.delete(foreshadowId);
+    },
+
+    async listMemoryBlocks(workId) {
+      const rank = (section: MemoryBlock['section']): number => MEMORY_SECTIONS.indexOf(section);
+      return [...memoryBlocks.values()]
+        .filter((block) => block.workId === workId)
+        .sort(
+          (a, b) =>
+            rank(a.section) - rank(b.section) ||
+            a.sourceChapter - b.sourceChapter ||
+            a.createdAt - b.createdAt ||
+            a.id.localeCompare(b.id),
+        )
+        .map((block) => ({ ...block }));
+    },
+    async getMemoryBlock(workId, blockId) {
+      const block = memoryBlocks.get(blockId);
+      if (block === undefined || block.workId !== workId) return null;
+      return { ...block };
+    },
+    async putMemoryBlock(block) {
+      memoryBlocks.set(block.id, { ...block });
+    },
+    async deleteMemoryBlock(workId, blockId) {
+      const block = memoryBlocks.get(blockId);
+      if (block !== undefined && block.workId === workId) memoryBlocks.delete(blockId);
+    },
+
+    async listChapterSnapshots(workId, path) {
+      return [...chapterSnapshots.values()]
+        .filter((snapshot) => snapshot.workId === workId && (path === undefined || snapshot.path === path))
+        .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
+        .map((snapshot) => ({ ...snapshot }));
+    },
+    async getChapterSnapshot(workId, snapshotId) {
+      const snapshot = chapterSnapshots.get(snapshotId);
+      if (snapshot === undefined || snapshot.workId !== workId) return null;
+      return { ...snapshot };
+    },
+    async putChapterSnapshot(snapshot) {
+      chapterSnapshots.set(snapshot.id, { ...snapshot });
+    },
+    async deleteChapterSnapshot(workId, snapshotId) {
+      const snapshot = chapterSnapshots.get(snapshotId);
+      if (snapshot !== undefined && snapshot.workId === workId) chapterSnapshots.delete(snapshotId);
+    },
+    async appendWorkEvent(event) {
+      workEvents.set(event.id, {
+        ...event,
+        ...(event.data === undefined ? {} : { data: { ...event.data } }),
+      });
+    },
+    async listWorkEvents(workId) {
+      return [...workEvents.values()]
+        .filter((event) => event.workId === workId)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+        .map((event) => ({ ...event, ...(event.data === undefined ? {} : { data: { ...event.data } }) }));
+    },
+
+    async listReviewAnnotations(workId, path) {
+      return [...reviewAnnotations.values()]
+        .filter((annotation) => annotation.workId === workId && (path === undefined || annotation.path === path))
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+        .map((annotation) => ({ ...annotation }));
+    },
+    async getReviewAnnotation(workId, annotationId) {
+      const annotation = reviewAnnotations.get(annotationId);
+      if (annotation === undefined || annotation.workId !== workId) return null;
+      return { ...annotation };
+    },
+    async putReviewAnnotation(annotation) {
+      reviewAnnotations.set(annotation.id, { ...annotation });
     },
 
     async listSkills() {
@@ -306,6 +466,10 @@ export function createMemoryRepository(seed?: {
       attachments.clear();
       entities.clear();
       foreshadows.clear();
+      memoryBlocks.clear();
+      chapterSnapshots.clear();
+      workEvents.clear();
+      reviewAnnotations.clear();
       skills.clear();
       settings = normalizeModelSettings(seed?.settings);
       modelCatalog = seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);

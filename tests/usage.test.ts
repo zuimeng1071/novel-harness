@@ -109,6 +109,7 @@ describe('usage telemetry helpers', () => {
       responseTimeMs: 3000,
       tps: 53.3,
       contextTokens: 1300,
+      peakContextTokens: 1300,
     });
     expect(buildTurnTelemetry([])).toBeNull();
     expect(buildTurnTelemetry([{ usage: {}, performance: {} }])?.tps).toBeNull();

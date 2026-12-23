@@ -1,4 +1,4 @@
-import type { EntityKind, WorkEntity } from './types.js';
+import type { EntityKind, EntityStateEvent, EntityStateEventMode, WorkEntity } from './types.js';
 
 /** 作品级设定卡的简化分类（对应旧项目七类设定卡，合并力量体系/金手指到 power）。 */
 export const ENTITY_KINDS: readonly EntityKind[] = ['character', 'location', 'faction', 'item', 'power', 'other'];
@@ -22,6 +22,18 @@ export const ENTITY_MAX_PER_WORK = 120;
 export const ENTITY_INDEX_MAX_ITEMS = 24;
 export const ENTITY_INDEX_MAX_CHARS = 1_600;
 export const ENTITY_DIGEST_MAX_CHARS = 4_800;
+
+/** 状态事件（Progressions 简化）：锚定章节的追加/替换，不覆盖旧事件。 */
+export const ENTITY_STATE_EVENT_CONTENT_MAX_CHARS = 600;
+export const ENTITY_STATE_EVENT_SCENE_MAX_CHARS = 60;
+export const ENTITY_STATE_EVENTS_MAX_COUNT = 100;
+export const ENTITY_STATE_CHAPTER_MIN = 1;
+export const ENTITY_STATE_CHAPTER_MAX = 9_999;
+export const ENTITY_STATE_EVENT_MODES: readonly EntityStateEventMode[] = ['addition', 'replacement'];
+export const ENTITY_STATE_MODE_LABELS: Readonly<Record<EntityStateEventMode, string>> = {
+  addition: '追加',
+  replacement: '替换',
+};
 
 export interface EntityFields {
   kind: EntityKind;
@@ -122,21 +134,148 @@ export function findEntityConflict(
   return null;
 }
 
+export interface EntityStateEventFields {
+  chapter: number;
+  scene?: string;
+  mode: EntityStateEventMode;
+  content: string;
+}
+
+export type EntityStateEventValidation =
+  | { ok: true; value: EntityStateEventFields }
+  | { ok: false; message: string };
+
+/** 校验一条状态事件（锚定章、addition/replacement、内容长度与可选场景标签）。 */
+export function validateEntityStateEvent(input: {
+  chapter: unknown;
+  mode: unknown;
+  content: unknown;
+  scene?: unknown;
+}): EntityStateEventValidation {
+  if (
+    typeof input.chapter !== 'number' ||
+    !Number.isInteger(input.chapter) ||
+    input.chapter < ENTITY_STATE_CHAPTER_MIN ||
+    input.chapter > ENTITY_STATE_CHAPTER_MAX
+  ) {
+    return { ok: false, message: `状态事件章节需为 ${ENTITY_STATE_CHAPTER_MIN}–${ENTITY_STATE_CHAPTER_MAX} 的整数` };
+  }
+  if (typeof input.mode !== 'string' || !(ENTITY_STATE_EVENT_MODES as readonly string[]).includes(input.mode)) {
+    return { ok: false, message: '状态事件模式必须是 addition（追加）或 replacement（替换）' };
+  }
+  if (typeof input.content !== 'string') return { ok: false, message: '状态事件需要文字内容' };
+  const content = input.content.replace(/\r\n/g, '\n').trim();
+  if (content === '') return { ok: false, message: '状态事件内容不能为空' };
+  if (stringChars(content) > ENTITY_STATE_EVENT_CONTENT_MAX_CHARS) {
+    return { ok: false, message: `状态事件内容最多 ${ENTITY_STATE_EVENT_CONTENT_MAX_CHARS} 字` };
+  }
+  let scene: string | undefined;
+  if (input.scene !== undefined && input.scene !== null) {
+    if (typeof input.scene !== 'string') return { ok: false, message: '状态事件的场景标签必须是文字' };
+    const cleaned = cleanInline(input.scene);
+    if (stringChars(cleaned) > ENTITY_STATE_EVENT_SCENE_MAX_CHARS) {
+      return { ok: false, message: `状态事件的场景标签最多 ${ENTITY_STATE_EVENT_SCENE_MAX_CHARS} 字` };
+    }
+    if (cleaned !== '') scene = cleaned;
+  }
+  return {
+    ok: true,
+    value: {
+      chapter: input.chapter,
+      mode: input.mode as EntityStateEventMode,
+      content,
+      ...(scene === undefined ? {} : { scene }),
+    },
+  };
+}
+
+/** 按章节升序、同章按记录时间/原顺序稳定排序（乱序补记不影响推导）。 */
+export function orderedEntityStateEvents(events: readonly EntityStateEvent[]): EntityStateEvent[] {
+  return events
+    .map((event, index) => ({ event, index }))
+    .sort(
+      (left, right) =>
+        left.event.chapter - right.event.chapter ||
+        left.event.createdAt - right.event.createdAt ||
+        left.index - right.index,
+    )
+    .map((item) => item.event);
+}
+
+export interface EntityStateView {
+  /** 截至 asOfChapter（含；不传为全部）已应用的事件，按章节顺序。 */
+  timeline: EntityStateEvent[];
+  /** 推导出的生效状态事实：addition 追加，replacement 清空旧状态后放入本条。 */
+  activeFacts: string[];
+}
+
+/** 推导设定卡截至某章（缺省最新）的生效状态；只读、不修改事件。 */
+export function entityStateAsOf(
+  entity: Pick<WorkEntity, 'stateEvents'>,
+  asOfChapter?: number,
+): EntityStateView {
+  const events = entity.stateEvents ?? [];
+  const filtered =
+    asOfChapter === undefined ? [...events] : events.filter((event) => event.chapter <= asOfChapter);
+  const timeline = orderedEntityStateEvents(filtered);
+  const activeFacts: string[] = [];
+  for (const event of timeline) {
+    if (event.mode === 'replacement') activeFacts.length = 0;
+    if (!activeFacts.includes(event.content)) activeFacts.push(event.content);
+  }
+  return { timeline, activeFacts };
+}
+
+/** 设定卡状态时间线与推导状态的可读文本行；没有事件且未指定 asOfChapter 时返回空数组。 */
+export function renderEntityStateLines(
+  entity: Pick<WorkEntity, 'stateEvents'>,
+  asOfChapter?: number,
+): string[] {
+  const events = entity.stateEvents ?? [];
+  if (events.length === 0 && asOfChapter === undefined) return [];
+  if (events.length === 0) {
+    return [`状态事件：尚未记录（截至第 ${asOfChapter} 章没有事件；以上详情为初始设定/自由补充）。`];
+  }
+  const view = entityStateAsOf(entity, asOfChapter);
+  const scope = asOfChapter === undefined ? '全部已记录事件' : `截至第 ${asOfChapter} 章`;
+  const lines = [`状态时间线（${scope}，按章节排序；追加=保留旧状态，替换=覆盖此前状态）：`];
+  if (view.timeline.length === 0) lines.push(`- （${scope}尚无生效事件）`);
+  for (const event of view.timeline) {
+    lines.push(
+      `- 第 ${event.chapter} 章${event.scene === undefined ? '' : `（${event.scene}）`} [${ENTITY_STATE_MODE_LABELS[event.mode]}] ${event.content}`,
+    );
+  }
+  const stateLabel = asOfChapter === undefined ? '最新' : `截至第 ${asOfChapter} 章`;
+  lines.push(
+    `由事件推导的状态（${stateLabel}）：${view.activeFacts.length > 0 ? view.activeFacts.join('；') : '（无生效事实）'}`,
+  );
+  return lines;
+}
+
+/** 复制状态事件数组（防止仓储返回的数组被调用方原地修改）。 */
+export function cloneEntityStateEvents(
+  events: readonly EntityStateEvent[] | undefined,
+): EntityStateEvent[] | undefined {
+  return events === undefined ? undefined : events.map((event) => ({ ...event }));
+}
+
 export function formatEntityIndexLine(entity: WorkEntity): string {
   const kind = ENTITY_KIND_LABELS[entity.kind];
   const summary = entity.summary.trim() === '' ? '（暂无摘要）' : entity.summary;
   const aliases = entity.aliases.length > 0 ? `；别名：${entity.aliases.join('、')}` : '';
-  return `- [${kind}] ${entity.name}（id: ${entity.id}${aliases}）：${summary}`;
+  return `- [${kind}] ${entity.name}（id: ${entity.id}${aliases}）：${summary}${entity.locked === true ? '（已锁定）' : ''}`;
 }
 
-export function formatEntityDetail(entity: WorkEntity): string {
+export function formatEntityDetail(entity: WorkEntity, asOfChapter?: number): string {
   const lines = [
-    `【${ENTITY_KIND_LABELS[entity.kind]}】${entity.name}（id: ${entity.id}）`,
+    `【${ENTITY_KIND_LABELS[entity.kind]}】${entity.name}（id: ${entity.id}）${entity.locked === true ? '【已锁定】' : ''}`,
     `别名：${entity.aliases.length > 0 ? entity.aliases.join('、') : '（无）'}`,
     `摘要：${entity.summary === '' ? '（暂无）' : entity.summary}`,
     '详情：',
     entity.details === '' ? '（暂无详情）' : entity.details,
   ];
+  const stateLines = renderEntityStateLines(entity, asOfChapter);
+  if (stateLines.length > 0) lines.push('', ...stateLines);
   return lines.join('\n');
 }
 
@@ -172,6 +311,7 @@ export function renderEntityIndex(
   }
   lines.push(
     '需要具体事实、语言习惯或硬约束时先 get_entity 读详情；不要改动未冲突的旧设定，写新章时检查是否与这些设定矛盾。',
+    '设定状态变化用 get_entity（可传 asOfChapter 查截至某章）确认，并用 record_entity_state 追加/替换事件；不要覆盖旧事件或静默改写详情。',
     '</story_entities>',
   );
   return lines.join('\n');
@@ -181,6 +321,7 @@ export function renderEntityIndex(
 export function renderEntityDigest(
   entities: readonly WorkEntity[],
   maxChars = ENTITY_DIGEST_MAX_CHARS,
+  asOfChapter?: number,
 ): string {
   if (entities.length === 0) return '';
   const kindRank = new Map(ENTITY_KINDS.map((kind, index) => [kind, index]));
@@ -193,12 +334,20 @@ export function renderEntityDigest(
   let used = 0;
   let omitted = 0;
   for (const entity of sorted) {
-    const block = [
+    const blockLines = [
       `### [${ENTITY_KIND_LABELS[entity.kind]}] ${entity.name}（id: ${entity.id}）`,
       `别名：${entity.aliases.length > 0 ? entity.aliases.join('、') : '（无）'}`,
       `摘要：${entity.summary === '' ? '（暂无）' : entity.summary}`,
       entity.details === '' ? '详情：（暂无）' : `详情：\n${entity.details}`,
-    ].join('\n');
+    ];
+    if ((entity.stateEvents ?? []).length > 0) {
+      const state = entityStateAsOf(entity, asOfChapter);
+      const stateLabel = asOfChapter === undefined ? '最新' : `截至第 ${asOfChapter} 章`;
+      blockLines.push(
+        `事件推导状态（${stateLabel}）：${state.activeFacts.length > 0 ? state.activeFacts.join('；') : '（尚无生效事实）'}`,
+      );
+    }
+    const block = blockLines.join('\n');
     const cost = stringChars(block) + 2;
     if (used + cost > maxChars) {
       omitted += 1;

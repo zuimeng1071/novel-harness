@@ -1,6 +1,7 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { WRITING_TOOL_LABELS } from '../core/tools.js';
 import { renderMarkdown } from './markdown.js';
+import { authorFriendlyError, isUnboundWorkError } from './message-errors.js';
 import type { ChatMessage } from '../core/types.js';
 import { copyableTextOf, messageTextOf } from './message-copy.js';
 import { MessageCopyButton } from './MessageCopyButton.js';
@@ -81,12 +82,13 @@ function isToolRefusal(info: ToolPartInfo): boolean {
 }
 
 function toolOutcomeText(info: ToolPartInfo): string {
-  if (info.state === 'output-error') return info.errorText || '执行失败';
-  if (info.state === 'output-denied') return '已拒绝执行';
-  if (info.state === 'output-available') {
-    return typeof info.output === 'string' ? oneLine(info.output) : oneLine(formatValue(info.output));
+  let text = '';
+  if (info.state === 'output-error') text = info.errorText || '执行失败';
+  else if (info.state === 'output-denied') text = '已拒绝执行';
+  else if (info.state === 'output-available') {
+    text = typeof info.output === 'string' ? oneLine(info.output) : oneLine(formatValue(info.output));
   }
-  return '';
+  return isUnboundWorkError(text) ? authorFriendlyError(text) : text;
 }
 
 function ToolStatusIcon({ info }: { info: ToolPartInfo }) {
@@ -102,12 +104,29 @@ function ToolStatusIcon({ info }: { info: ToolPartInfo }) {
   return <span className="spinner spinner--small" aria-hidden="true" />;
 }
 
-function ToolStep({ info }: { info: ToolPartInfo }) {
+function ToolStep({ info, onOpenWorkspace }: { info: ToolPartInfo; onOpenWorkspace?: () => void }) {
   const label = WRITING_TOOL_LABELS[info.name] ?? info.name;
   const refused = isToolRefusal(info);
-  const isError = info.state === 'output-error' || info.state === 'output-denied' || refused;
+  const rawDetail =
+    info.state === 'output-error' || info.state === 'output-denied'
+      ? info.errorText || '工具执行失败'
+      : typeof info.output === 'string'
+        ? info.output
+        : info.output === undefined
+          ? ''
+          : formatValue(info.output);
+  const unbound = isUnboundWorkError(rawDetail) || isUnboundWorkError(info.errorText);
+  const isError = info.state === 'output-error' || info.state === 'output-denied' || refused || unbound;
   const outcome = toolOutcomeText(info);
-  const statusWord = refused ? '未执行' : info.state === 'output-available' ? '完成' : isError ? '失败' : '进行中';
+  const statusWord = unbound
+    ? '需要绑定作品'
+    : refused
+      ? '未执行'
+      : info.state === 'output-available'
+        ? '完成'
+        : isError
+          ? '失败'
+          : '进行中';
   return (
     <details className={`tool-step${isError ? ' tool-step--error' : ''}`}>
       <summary>
@@ -128,7 +147,7 @@ function ToolStep({ info }: { info: ToolPartInfo }) {
         {isError ? (
           <div>
             <span className="tool-step__caption">错误</span>
-            <pre>{info.errorText || '工具执行失败'}</pre>
+            <pre>{unbound ? authorFriendlyError(rawDetail) : rawDetail || info.errorText || '工具执行失败'}</pre>
           </div>
         ) : (
           info.output !== undefined && (
@@ -137,6 +156,11 @@ function ToolStep({ info }: { info: ToolPartInfo }) {
               <pre>{shorten(formatValue(info.output))}</pre>
             </div>
           )
+        )}
+        {unbound && onOpenWorkspace !== undefined && (
+          <button type="button" className="tool-step__cta" onClick={onOpenWorkspace}>
+            去绑定作品
+          </button>
         )}
       </div>
     </details>
@@ -216,10 +240,12 @@ function ProcessBlock({
   entries,
   streaming,
   retries,
+  onOpenWorkspace,
 }: {
   entries: readonly ProcessEntry[];
   streaming: boolean;
   retries: number;
+  onOpenWorkspace?: () => void;
 }) {
   const running = streaming && entries.some((entry) => entry.kind === 'tool' && entry.info !== undefined && !isTerminalTool(entry.info.state));
   return (
@@ -234,7 +260,9 @@ function ProcessBlock({
       </summary>
       <div className="process-block__body">
         {entries.map((entry, index) =>
-          entry.info === undefined ? null : <ToolStep info={entry.info} key={`tool-${index}`} />,
+          entry.info === undefined ? null : (
+            <ToolStep info={entry.info} key={`tool-${index}`} onOpenWorkspace={onOpenWorkspace} />
+          ),
         )}
       </div>
     </details>
@@ -244,8 +272,13 @@ function ProcessBlock({
 function BodyBlock({ text, streaming }: { text: string; streaming: boolean }) {
   const chars = Array.from(text).length;
   const preview = oneLine(text, 52);
+  const [expanded, setExpanded] = useState(true);
   return (
-    <details className="process-block message-block message-block--body">
+    <details
+      className="process-block message-block message-block--body"
+      open={expanded}
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
+    >
       <summary>
         <IconFileText size={14} className="process-block__icon" />
         <span className="process-block__title">正文</span>
@@ -366,7 +399,12 @@ function MessageViewImpl({ message, streaming = false, runStatus = null, onOpenW
         )}
 
         {toolEntries.length > 0 && (
-          <ProcessBlock entries={toolEntries} streaming={streaming} retries={retries} />
+          <ProcessBlock
+            entries={toolEntries}
+            streaming={streaming}
+            retries={retries}
+            onOpenWorkspace={onOpenWorkspace}
+          />
         )}
 
         {latestWrite !== undefined && onOpenWorkspace !== undefined && (

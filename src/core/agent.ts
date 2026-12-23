@@ -10,6 +10,7 @@ import {
 import type { HarnessRepository } from './repository.js';
 import type {
   ChatMessage,
+  ContextManifest,
   HarnessMessageMetadata,
   ModelSettings,
   Session,
@@ -18,31 +19,42 @@ import type {
   Work,
 } from './types.js';
 import { newId } from './ids.js';
-import { buildSystemPrompt, buildTurnContext } from './prompts.js';
+import { buildSystemPrompt, buildTurnContextWithManifest } from './prompts.js';
+import { normalizeContextPins } from './context-pins.js';
 import { createWritingTools, type WorkspaceBinding } from './tools.js';
 import { createControlTools } from './control-tools.js';
 import { createKnowledgeTools, knowledgeAccessForMode } from './knowledge-tools.js';
 import { latestChapterFromDocuments } from './foreshadows.js';
 import {
   COMPACTION_THRESHOLD_MARGIN_CHARS,
-  HISTORY_CHAR_BUDGET,
+  estimateVisibleContextTokens,
   latestMessageTimestamp,
+  loadRecentRawMessagesForRetry,
   loadRecentVisibleMessages,
+  reportedContextUsage,
   sessionHasRealMessage,
   trimMessagesForModel,
-  visibleContextTokens,
 } from './history.js';
 import {
   autoCompactThresholdTokens,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
+  estimateTokensFromChars,
   estimatedCharsForTokens,
   normalizeContextWindowTokens,
+  sendHistoryCharBudget,
 } from './context-config.js';
 import { createRetryingFetch } from './retrying-fetch.js';
 import { createHarnessModel, parseCustomHeaders } from './model-http.js';
 import { normalizeGenerationPreferences, type GenerationPreferences } from './preferences.js';
 import { buildTurnTelemetry, type UsageStepLike } from './usage.js';
+import { projectDialogueHistory } from './history-replay.js';
+import {
+  buildRetryContinuationNote,
+  collectCompletedChapterWrites,
+  findRetryUserIndex,
+} from './retry.js';
 import { compactSessionContext, type CompactionInput } from './compaction.js';
+import { guardStepContext, type StepUsageSnapshot } from './step-context.js';
 
 export { parseCustomHeaders } from './model-http.js';
 
@@ -218,6 +230,9 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   if (settings.model.trim() === '') throw new Error('请先在设置里填写模型名');
   parseCustomHeaders(settings.headersJson);
   const preferences = normalizeGenerationPreferences(input.preferences ?? {});
+  const modelWindowTokens = normalizeContextWindowTokens(input.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS);
+  const thresholdTokens = autoCompactThresholdTokens(modelWindowTokens, preferences.autoCompactThresholdPercent);
+  const historyBudgetChars = sendHistoryCharBudget(modelWindowTokens, preferences.autoCompactThresholdPercent);
 
   let session: Session = input.session;
   const refreshedSession = await repo.getSession(session.id);
@@ -228,27 +243,45 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   let latestMessageAt = 0;
   if (isRetry) {
     latestMessageAt = await latestMessageTimestamp(repo, session.id);
-    const visible = (await loadRecentVisibleMessages(repo, session)).map(toChatMessage);
-    const lastUser = visible[visible.length - 1];
-    if (lastUser === undefined || lastUser.role !== 'user' || userTextOf(lastUser).trim() === '') {
+    // 按轮次重试：从原始可见窗口（含失败/中断的 assistant）里定位最近一条用户原文，
+    // 跳过其后失败或中断的 assistant，并带上已成功写章提示，避免重跑重复写同一章。
+    const rawWindow = await loadRecentRawMessagesForRetry(repo, session, { budgetChars: historyBudgetChars });
+    const lastUserIndex = findRetryUserIndex(rawWindow);
+    if (lastUserIndex < 0) {
       throw new Error('没有可重试的上一条用户消息');
     }
+    const lastUser = toChatMessage(rawWindow[lastUserIndex]!);
     turnText = userTextOf(lastUser).trim();
     currentUserUi = lastUser;
-    existingVisible = visible.slice(0, -1);
+    existingVisible = rawWindow
+      .slice(0, lastUserIndex)
+      .filter((item) => item.metadata?.status !== 'error')
+      .map(toChatMessage);
+    const completedChapters = collectCompletedChapterWrites(rawWindow.slice(lastUserIndex + 1));
+    turnText += buildRetryContinuationNote(completedChapters);
   } else {
-    const modelWindowTokens = normalizeContextWindowTokens(input.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS);
-    const thresholdTokens = autoCompactThresholdTokens(modelWindowTokens, preferences.autoCompactThresholdPercent);
-    // 检查是否达到阈值时必须能读到该 token 上限对应的历史，而不是固定 6 万字窗口。
+    // 检查是否达到阈值时必须能读到该 token 上限对应的历史；有可信 usage 锚点时加载更少也能判断。
     const compactCheckBudget = Math.max(
-      HISTORY_CHAR_BUDGET,
+      historyBudgetChars,
       estimatedCharsForTokens(thresholdTokens) + COMPACTION_THRESHOLD_MARGIN_CHARS,
     );
     const beforeVisible = await loadRecentVisibleMessages(repo, session, { budgetChars: compactCheckBudget });
+    const beforeEstimate = estimateVisibleContextTokens(beforeVisible, {
+      ...(session.contextSummary === undefined ? {} : { contextSummary: session.contextSummary }),
+      ...(session.contextCompactedAt === undefined ? {} : { trustedAfter: session.contextCompactedAt }),
+      pendingChars: Array.from(turnText).length,
+    });
+    // 轮末 usage 可能被步级守卫裁剪过，低于下一轮首步会重新发送的完整历史；
+    // 同一轮的峰值（任一步 input+output 上限）超过阈值时也必须触发自动压缩。
+    const reportedBefore = reportedContextUsage(beforeVisible, {
+      ...(session.contextCompactedAt === undefined ? {} : { trustedAfter: session.contextCompactedAt }),
+    });
+    const pendingTokenEstimate = estimateTokensFromChars(Array.from(turnText).length);
+    const peakTokensBefore = (reportedBefore?.peakTokens ?? 0) + pendingTokenEstimate;
     if (
       preferences.autoCompact &&
       beforeVisible.length > 2 &&
-      visibleContextTokens(beforeVisible) > thresholdTokens
+      (beforeEstimate.tokens > thresholdTokens || peakTokensBefore > thresholdTokens)
     ) {
       input.onStatus?.('上下文较长，正在自动压缩…');
       try {
@@ -262,6 +295,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           ...(input.summarize === undefined ? {} : { summarize: input.summarize }),
           contextWindowTokens: modelWindowTokens,
           thresholdPercent: preferences.autoCompactThresholdPercent,
+          pendingChars: Array.from(turnText).length,
+          peakContextTokens: peakTokensBefore,
           retryAttempts: preferences.maxRetries + 1,
           now,
         });
@@ -276,7 +311,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     }
 
     const [existingVisibleStored, latestAt, hadRealMessages] = await Promise.all([
-      loadRecentVisibleMessages(repo, session),
+      loadRecentVisibleMessages(repo, session, { budgetChars: historyBudgetChars }),
       latestMessageTimestamp(repo, session.id),
       sessionHasRealMessage(repo, session.id),
     ]);
@@ -327,21 +362,25 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   const knowledgeTools = createKnowledgeTools({ repo, sessionId: session.id, binding, mode: session.mode });
   const tools: HarnessTools = { ...writingTools, ...controlTools, ...knowledgeTools };
   const knowledgeAccess = knowledgeAccessForMode(session.mode);
+  const pins = normalizeContextPins(session.contextPins);
   const [works, docs, attachments, entities, foreshadows, skills] = await Promise.all([
     repo.listWorks(),
     session.workspaceId === null ? Promise.resolve([]) : repo.listDocuments(session.workspaceId),
     repo.listAttachments(session.id),
-    session.workspaceId !== null && knowledgeAccess.entities !== 'none'
+    session.workspaceId !== null && (knowledgeAccess.entities !== 'none' || pins.entityIds.length > 0)
       ? repo.listEntities(session.workspaceId)
       : Promise.resolve([]),
-    session.workspaceId !== null && knowledgeAccess.foreshadows !== 'none'
+    session.workspaceId !== null && (knowledgeAccess.foreshadows !== 'none' || pins.foreshadowIds.length > 0)
       ? repo.listForeshadows(session.workspaceId)
       : Promise.resolve([]),
     repo.listSkills(),
   ]);
   const work: Work | null = works.find((item) => item.id === session.workspaceId) ?? null;
   const system = buildSystemPrompt(session.mode, session.contextSummary, { planMode: session.planMode === true });
-  const historyUi = trimMessagesForModel([...existingVisible, currentUserUi], HISTORY_CHAR_BUDGET);
+  // 旧轮次的工具调用/结果是体积最大且已落库的部分：发送前投影为纯对话文本（user 原文 + assistant 正文），
+  // 再按窗口预算裁剪；否则一条数千字的工具步骤消息就会把整轮历史挤出预算。
+  const dialogueHistory = projectDialogueHistory(existingVisible);
+  const historyUi = trimMessagesForModel([...dialogueHistory, currentUserUi], historyBudgetChars);
   const previousUi = historyUi.slice(0, -1);
 
   let message: ChatMessage | null = null;
@@ -367,7 +406,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       },
     });
     const model = createHarnessModel(settings, fetchWithRetry, { sessionId: session.id });
-    const turnContext = buildTurnContext({
+    const builtContext = buildTurnContextWithManifest({
       works,
       work,
       documents: docs,
@@ -376,11 +415,35 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       goal: session.goal ?? null,
       todos: session.todos ?? [],
       attachments,
-      entities,
-      foreshadows,
+      entities: knowledgeAccess.entities === 'none' ? [] : entities,
+      foreshadows: knowledgeAccess.foreshadows === 'none' ? [] : foreshadows,
+      pins,
+      pinnedEntities: entities,
+      pinnedForeshadows: foreshadows,
       latestChapter: latestChapterFromDocuments(docs),
       skills,
     });
+    const turnContext = builtContext.text;
+    const historyChars = historyUi.reduce(
+      (total, item) => total + JSON.stringify(item.parts ?? []).length,
+      0,
+    );
+    const manifest: ContextManifest = {
+      version: 1,
+      createdAt: now(),
+      mode: session.mode,
+      contextWindowTokens: modelWindowTokens,
+      autoCompactThresholdPercent: preferences.autoCompactThresholdPercent,
+      historyBudgetChars,
+      historyChars,
+      historyMessages: historyUi.length,
+      historyDroppedMessages: Math.max(0, dialogueHistory.length + 1 - historyUi.length),
+      turnContextChars: Array.from(turnContext).length,
+      pins,
+      sections: builtContext.sections,
+      dropped: builtContext.dropped,
+    };
+    await repo.updateSession(session.id, { contextManifest: manifest });
     const modelMessages = await makeModelMessages(previousUi, tools, turnText, turnContext);
     const result = streamText({
       model,
@@ -389,6 +452,18 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       tools,
       // 不按步骤数停止：显式使用“永不满足”的停止条件，让工具循环自然运行到模型不再调用工具或用户停止。
       stopWhen: isLoopFinished(),
+      ...(preferences.autoCompact
+        ? {
+            prepareStep: ({ messages, steps }) => {
+              const guarded = guardStepContext({
+                messages,
+                steps: steps as unknown as readonly StepUsageSnapshot[],
+                thresholdTokens,
+              });
+              return guarded === null ? undefined : { messages: guarded };
+            },
+          }
+        : {}),
       maxRetries: 0,
       ...(input.signal === undefined ? {} : { abortSignal: input.signal }),
       onError: ({ error: streamError }) => {

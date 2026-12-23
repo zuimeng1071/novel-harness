@@ -64,6 +64,14 @@ const SLASH_COMMANDS: readonly SlashItem[] = [
     insertText: '/goal clear ',
   },
   {
+    id: 'goal-start',
+    kind: 'command',
+    token: '/goal',
+    label: '开始长期目标…',
+    hint: '输入要持续自动推进的目标（例如：写完《长夜行》第一卷十章）',
+    insertText: '/goal ',
+  },
+  {
     id: 'plan',
     kind: 'command',
     token: '/plan',

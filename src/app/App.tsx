@@ -114,6 +114,8 @@ export function App() {
                 workTitle={h.works.find((work) => work.id === session.workspaceId)?.title ?? ''}
                 documents={h.documents}
                 repo={h.repo}
+                session={session}
+                onSessionUpdated={h.refreshCurrentSession}
                 onClose={() => h.setWorkspaceOpen(false)}
                 onChanged={h.handleDocumentsChanged}
               />

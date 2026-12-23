@@ -55,7 +55,7 @@ async function makeRepos(): Promise<Array<{ name: string; repo: HarnessRepositor
   const memory = createMemoryRepository();
   const dbName = `novel-harness-knowledge-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const db = await openHarnessDatabase(dbName);
-  expect(db.version).toBe(8);
+    expect(db.version).toBe(11);
   return [
     { name: 'memory', repo: memory, cleanup: async () => memory.reset() },
     {
@@ -164,7 +164,7 @@ describe('story knowledge persistence (memory + IndexedDB v7)', () => {
     legacy.close();
     const db = await openHarnessDatabase(dbName);
     try {
-      expect(db.version).toBe(8);
+    expect(db.version).toBe(11);
       const repo = createIdbRepository(db);
       const skills = await repo.listSkills();
       expect(skills.map((skill) => skill.name)).toEqual(['gulong', 'de-ai']);

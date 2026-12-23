@@ -147,9 +147,10 @@ export function createSubagentTool(options: SubagentToolOptions) {
         });
         const readTools = {
           list_works: writingTools.list_works,
-          list_documents: writingTools.list_documents,
-          read_document: writingTools.read_document,
-          get_story_context: writingTools.get_story_context,
+  list_documents: writingTools.list_documents,
+  read_document: writingTools.read_document,
+  search_work: writingTools.search_work,
+  get_story_context: writingTools.get_story_context,
           ...attachmentTools,
           ...knowledgeTools,
         };

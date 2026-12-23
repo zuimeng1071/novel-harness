@@ -1,4 +1,6 @@
-import type { StoredDocument } from './types.js';
+import type { MemoryBlock, StoredDocument } from './types.js';
+import { findChapterContract, renderChapterContractForPrompt } from './chapter-contract.js';
+import { renderMemoryBlockDigest } from './memory-blocks.js';
 
 /** 去空白后的字数（按 Unicode 码点，不按 UTF-16 码元；含中文标点）。 */
 export function countChars(text: string): number {
@@ -74,6 +76,12 @@ export function chapterPath(chapterNo: number, title: string): string {
   return `chapters/${String(no).padStart(3, '0')}-${safeTitleSegment(title)}.md`;
 }
 
+/** 章纲文档约定路径：outlines/NNN-标题.md（与 chapters/NNN-标题.md 平行）。 */
+export function chapterOutlinePath(chapterNo: number, title: string): string {
+  const no = Math.trunc(chapterNo);
+  return `outlines/${String(no).padStart(3, '0')}-${safeTitleSegment(title)}.md`;
+}
+
 const CHAPTER_HEADING_MAX_CHARS = 60;
 const CHINESE_NUMBER_CHARS = '0-9０-９零〇一二三四五六七八九十百千万两';
 
@@ -124,7 +132,11 @@ function getDoc(documents: readonly StoredDocument[], path: string): StoredDocum
  * 给写章准备的短上下文：大纲/框架、设定、文风、连续性、摘要与上一章结尾。
  * 纯函数，只读文档，不评价不阻断；模型仍可再用 read_document 看细节。
  */
-export function buildStoryContext(documents: readonly StoredDocument[], chapterNoInput?: number): string {
+export function buildStoryContext(
+  documents: readonly StoredDocument[],
+  chapterNoInput?: number,
+  memoryBlocks: readonly MemoryBlock[] = [],
+): string {
   if (documents.length === 0) {
     return '工作区还没有文档。可以先和作者确认想法，直接开始写或一起搭框架。';
   }
@@ -142,6 +154,12 @@ export function buildStoryContext(documents: readonly StoredDocument[], chapterN
   const extraOutlines = documents.filter((doc) => /^(outline|framework)(\/|-)/.test(doc.path) && !outlinePaths.includes(doc.path));
   for (const doc of extraOutlines.slice(0, 2)) {
     sections.push(`【${doc.path}】\n${clip(doc.content, 2500)}`);
+  }
+  const contractHit = findChapterContract(documents, nextNo);
+  if (contractHit !== null) {
+    sections.push(
+      `【本章契约（第 ${nextNo} 章，来自 ${contractHit.doc.path}）】\n${renderChapterContractForPrompt(contractHit.contract)}`,
+    );
   }
 
   const biblePaths: Array<[string, string]> = [
@@ -163,6 +181,13 @@ export function buildStoryContext(documents: readonly StoredDocument[], chapterN
   const continuity = getDoc(documents, 'memory/continuity.md');
   if (continuity !== undefined) {
     sections.push(`【连续性记忆】\n${clip(continuity.content, 3000)}`);
+  }
+  if (memoryBlocks.length > 0) {
+    const memoryDigest = renderMemoryBlockDigest(memoryBlocks, {
+      maxChars: 1_800,
+      asOfChapter: nextNo - 1,
+    });
+    if (memoryDigest !== '') sections.push(memoryDigest);
   }
   const summaries = documents
     .filter((doc) => /^memory\/summary-\d+\.md$/i.test(doc.path))

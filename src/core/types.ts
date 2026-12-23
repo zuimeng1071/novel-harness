@@ -25,8 +25,52 @@ export interface Session {
   /** 被摘要覆盖到的最后一条消息 id；其后的消息才按原文发给模型。 */
   contextCutoffMessageId?: string;
   contextCompactedAt?: number;
+  /** 作者手动固定的参考章节/设定卡/伏笔（每轮随上下文带入，按预算降级）。 */
+  contextPins?: ContextPins;
+  /** 最近一轮的 context manifest（带了什么、多少字、为何带入、丢弃了什么）。 */
+  contextManifest?: ContextManifest | null;
   createdAt: number;
   updatedAt: number;
+}
+
+/** 作者 pin：只保存引用标识，不复制原文；每个会话独立。 */
+export interface ContextPins {
+  chapters: number[];
+  entityIds: string[];
+  foreshadowIds: string[];
+}
+
+export interface ContextManifestSection {
+  key: string;
+  label: string;
+  chars: number;
+  reason: string;
+  items?: string[];
+  truncated?: boolean;
+}
+
+export interface ContextManifestDrop {
+  kind: string;
+  label: string;
+  reason: string;
+}
+
+/** 每轮发给模型前装配的上下文清单（只记录元数据，不保存正文副本）。 */
+export interface ContextManifest {
+  version: 1;
+  createdAt: number;
+  mode: SessionMode | null;
+  contextWindowTokens: number;
+  autoCompactThresholdPercent: number;
+  /** 本轮可发送历史的字符预算（窗口感知）。 */
+  historyBudgetChars: number;
+  historyChars: number;
+  historyMessages: number;
+  historyDroppedMessages: number;
+  turnContextChars: number;
+  pins: ContextPins;
+  sections: ContextManifestSection[];
+  dropped: ContextManifestDrop[];
 }
 
 export type GoalPhase = 'active' | 'paused' | 'blocked' | 'complete';
@@ -82,6 +126,25 @@ export interface Work {
 
 export type EntityKind = 'character' | 'location' | 'faction' | 'item' | 'power' | 'other';
 
+export type EntityStateEventMode = 'addition' | 'replacement';
+
+/**
+ * 设定卡的状态事件：锚定到某一章（可带场景标签）的追加或替换。
+ * 旧事件不覆盖；读取时按章节先后推导「截至第 N 章」与最新状态。
+ */
+export interface EntityStateEvent {
+  id: string;
+  /** 生效起始章节（1–9999）；从该章起生效，乱序补记时仍按章排序。 */
+  chapter: number;
+  /** 可选场景/桥段标签（≤60 字）；只作定位说明，不参与排序。 */
+  scene?: string;
+  /** addition 追加一条事实；replacement 替换此前全部生效状态。 */
+  mode: EntityStateEventMode;
+  /** 状态事实（非空，≤600 字）。 */
+  content: string;
+  createdAt: number;
+}
+
 /** 作品级结构化设定卡（简化自旧项目 story_entity + 事实卡）。 */
 export interface WorkEntity {
   id: string;
@@ -92,6 +155,11 @@ export interface WorkEntity {
   summary: string;
   /** 自由 Markdown 详情：硬约束、当前状态、关系、关键经历等。 */
   details: string;
+  /** 按章节锚定的状态事件流；缺省视为空（旧记录不迁移）。 */
+  stateEvents?: EntityStateEvent[];
+  /** 作者锁定后 save_entity 不得改写设定卡核心字段（状态事件时间线仍可追加）。 */
+  locked?: boolean;
+  lockedAt?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -111,6 +179,103 @@ export interface Foreshadow {
   resolution: string;
   createdAt: number;
   updatedAt: number;
+}
+
+/** 分区长期记忆的五个分区（对应 research §13 的分区记忆模板）。 */
+export type MemorySection = 'character' | 'item' | 'timeline' | 'foreshadow' | 'conflict';
+
+/** 作品级长期记忆块：一条带来源章的事实/状态/未决冲突，不静默修改正文与其它块。 */
+export interface MemoryBlock {
+  id: string;
+  workId: string;
+  section: MemorySection;
+  /** 记忆对象（人物/物品/时间线主题/伏笔/冲突主题）。 */
+  subject: string;
+  /** 可选属性名，如「当前状态」「数量」「境界」。 */
+  key?: string;
+  /** 记忆内容（单行）。 */
+  content: string;
+  /** 这条记忆来自第几章（1–9999）；读取时可按章过滤。 */
+  sourceChapter: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 正文快照：覆写/回滚前保留的章节原文，可按 id 回滚。 */
+export interface ChapterSnapshot {
+  id: string;
+  workId: string;
+  path: string;
+  chapterNo: number;
+  title: string;
+  content: string;
+  reason: string;
+  createdAt: number;
+}
+
+export type WorkEventType =
+  | 'chapter_saved'
+  | 'chapter_snapshot'
+  | 'chapter_rollback'
+  | 'chapter_outline_saved'
+  | 'entity_saved'
+  | 'entity_state_recorded'
+  | 'entity_lock_changed'
+  | 'foreshadow_saved'
+  | 'foreshadow_resolved'
+  | 'memory_recorded'
+  | 'context_compacted'
+  | 'plan_submitted'
+  | 'plan_approved'
+  | 'review_annotation_created'
+  | 'review_annotation_accepted'
+  | 'review_annotation_ignored'
+  | 'deai_rewrite_applied'
+  | 'deai_rewrite_rejected'
+  | 'goal_completed';
+
+/** 作品级关键事件（append-only；只追加、不修改或删除单条）。 */
+export interface WorkEvent {
+  id: string;
+  workId: string;
+  type: WorkEventType;
+  summary: string;
+  data?: Record<string, string | number | boolean | null>;
+  createdAt: number;
+}
+
+export type ReviewAnnotationType =
+  | 'continuity'
+  | 'character'
+  | 'logic'
+  | 'pacing'
+  | 'style'
+  | 'typo'
+  | 'foreshadow'
+  | 'other';
+export type ReviewSeverity = 'high' | 'medium' | 'low';
+export type ReviewAnnotationStatus = 'open' | 'accepted' | 'ignored';
+
+/**
+ * 结构化审稿批注：定位到章节正文的字符区间（start 含 / end 不含，JS 字符串偏移），
+ * quote 必须与原文区间逐字一致；replacement 是建议改法，接受时才写回正文并先留快照。
+ */
+export interface ReviewAnnotation {
+  id: string;
+  workId: string;
+  path: string;
+  chapterNo: number;
+  type: ReviewAnnotationType;
+  severity: ReviewSeverity;
+  start: number;
+  end: number;
+  quote: string;
+  replacement: string;
+  note: string;
+  status: ReviewAnnotationStatus;
+  createdAt: number;
+  updatedAt: number;
+  appliedSnapshotId?: string;
 }
 
 /**
@@ -191,6 +356,11 @@ export interface TurnUsageTelemetry {
   tps: number | null;
   /** 最后一次模型请求的 input + output tokens，近似当前上下文占用。 */
   contextTokens: number;
+  /**
+   * 本轮各模型步骤中 input + output 的最大值。步级守卫可能在末步裁剪历史，
+   * 轮末 contextTokens 会低于下一轮首步将发送的完整上下文；跨轮判断需参考此峰值。
+   */
+  peakContextTokens?: number;
 }
 
 export type ChatMessage = UIMessage<HarnessMessageMetadata>;

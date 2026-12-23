@@ -35,9 +35,98 @@ export function visibleContextChars(messages: readonly StoredMessage[]): number 
   return messages.reduce((sum, message) => sum + messageCharSize(message), 0);
 }
 
-/** 可见历史字符数按统一系数粗估为 tokens，供自动压缩阈值判断。 */
+/** 可见历史字符数按统一系数粗估为 tokens（无 provider usage 锚点时的兜底口径）。 */
 export function visibleContextTokens(messages: readonly StoredMessage[]): number {
   return estimateTokensFromChars(visibleContextChars(messages));
+}
+
+export interface VisibleContextTokenEstimate {
+  tokens: number;
+  /** true 表示完全靠字符粗估；false 表示使用了 provider 上报的锚点。 */
+  estimated: boolean;
+  anchoredMessageId: string | null;
+}
+
+export interface VisibleContextTokenOptions {
+  contextSummary?: string;
+  /** 只信任 createdAt 严格大于该时间的 assistant usage（通常是 session.contextCompactedAt）。 */
+  trustedAfter?: number;
+  /** 尚未进入 sessions 消息表、但会随本轮一起发出的新增字符（如本轮作者原文）。 */
+  pendingChars?: number;
+}
+
+/**
+ * 统一的上下文 token 估算：优先取可见消息中最后一条带模型上报 contextTokens 的 assistant 作锚点，
+ * 只对锚点之后的消息做字符估算（锚点已包含其当时 prompt 的 system/工具/历史/输出）；
+ * 没有可信锚点时回退为「可见消息 + 摘要」的字符估算。压缩后旧锚点失效（trustedAfter）。
+ */
+export function estimateVisibleContextTokens(
+  messages: readonly StoredMessage[],
+  options: VisibleContextTokenOptions = {},
+): VisibleContextTokenEstimate {
+  let anchorIndex = -1;
+  let anchorTokens = 0;
+  const pendingChars = Math.max(0, Math.floor(options.pendingChars ?? 0));
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.role !== 'assistant' || isUiOnlyNotice(message)) continue;
+    const reported = message.metadata?.usage?.contextTokens ?? 0;
+    if (reported <= 0) continue;
+    if (options.trustedAfter !== undefined && message.createdAt <= options.trustedAfter) continue;
+    anchorIndex = index;
+    anchorTokens = reported;
+    break;
+  }
+  if (anchorIndex >= 0) {
+    let deltaChars = pendingChars;
+    for (let index = anchorIndex + 1; index < messages.length; index += 1) {
+      deltaChars += messageCharSize(messages[index]!);
+    }
+    return {
+      tokens: anchorTokens + estimateTokensFromChars(deltaChars),
+      estimated: false,
+      anchoredMessageId: messages[anchorIndex]!.id,
+    };
+  }
+  const summaryChars = Array.from(options.contextSummary ?? '').length;
+  return {
+    tokens: estimateTokensFromChars(visibleContextChars(messages) + summaryChars + pendingChars),
+    estimated: true,
+    anchoredMessageId: null,
+  };
+}
+
+export interface ReportedContextUsage {
+  anchorMessageId: string;
+  /** 最近一条可信 assistant 的轮末上下文（最后一步 input+output）。 */
+  anchorTokens: number;
+  /** 该轮各步的最大 input+output；没有记录时退回 anchorTokens。 */
+  peakTokens: number;
+}
+
+/**
+ * 读取可见历史中最近一条可信的 provider 上报上下文用量。
+ * 跨轮压缩判断同时需要轮末锚点与轮内峰值：步级守卫会让轮末值低于下一轮首步真实上下文。
+ */
+export function reportedContextUsage(
+  messages: readonly StoredMessage[],
+  options: { trustedAfter?: number } = {},
+): ReportedContextUsage | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.role !== 'assistant' || isUiOnlyNotice(message)) continue;
+    const reported = message.metadata?.usage?.contextTokens ?? 0;
+    if (reported <= 0 || !Number.isFinite(reported)) continue;
+    if (options.trustedAfter !== undefined && message.createdAt <= options.trustedAfter) continue;
+    const peak = message.metadata?.usage?.peakContextTokens;
+    return {
+      anchorMessageId: message.id,
+      anchorTokens: reported,
+      peakTokens:
+        typeof peak === 'number' && Number.isFinite(peak) && peak > reported ? peak : reported,
+    };
+  }
+  return null;
 }
 
 /**
@@ -48,12 +137,56 @@ export function messagesAfterCutoff(
   messages: readonly StoredMessage[],
   session: Pick<Session, 'contextCutoffMessageId'>,
 ): StoredMessage[] {
-  const usable = messages.filter(
-    (message) => !isUiOnlyNotice(message) && message.metadata?.status !== 'error',
-  );
+  return rawMessagesAfterCutoff(messages, session).filter((message) => message.metadata?.status !== 'error');
+}
+
+/** 同 messagesAfterCutoff 的 cutoff 窗口，但保留 status=error 的失败回复（含已完成的工具结果），供重试识别部分成果。 */
+export function rawMessagesAfterCutoff(
+  messages: readonly StoredMessage[],
+  session: Pick<Session, 'contextCutoffMessageId'>,
+): StoredMessage[] {
+  const usable = messages.filter((message) => !isUiOnlyNotice(message));
   if (session.contextCutoffMessageId === undefined) return usable;
   const index = usable.findIndex((message) => message.id === session.contextCutoffMessageId);
   return index < 0 ? usable : usable.slice(index + 1);
+}
+
+function messageHasUserText(message: StoredMessage): boolean {
+  if (message.role !== 'user') return false;
+  return (message.parts ?? []).some((part) => {
+    const raw = part as { type?: unknown; text?: unknown };
+    return raw.type === 'text' && typeof raw.text === 'string' && raw.text.trim() !== '';
+  });
+}
+
+/**
+ * 手动重试用的原始可见窗口：不像普通发送那样跳过 error 回复，避免「失败 assistant 很大 + 末条 user 被挤出预算」；
+ * 向后分页直到找到至少一条用户原文并覆盖预算（最多 100 条），返回 cutoff 之后的消息（升序）。
+ */
+export async function loadRecentRawMessagesForRetry(
+  repo: HarnessRepository,
+  session: Pick<Session, 'id' | 'contextCutoffMessageId'>,
+  options: { budgetChars?: number } = {},
+): Promise<StoredMessage[]> {
+  const budget = Math.max(1, options.budgetChars ?? HISTORY_CHAR_BUDGET);
+  const collectedNewestFirst: StoredMessage[] = [];
+  let totalChars = 0;
+  let before: MessagePageCursor | undefined;
+  let hasMore = true;
+  while (hasMore && collectedNewestFirst.length < 100) {
+    const page = await fetchPageDescending(repo, session.id, MESSAGE_PAGE_DEFAULT_SIZE, before);
+    for (let index = page.messages.length - 1; index >= 0; index -= 1) {
+      const message = page.messages[index]!;
+      collectedNewestFirst.push(message);
+      totalChars += messageSize(message);
+    }
+    hasMore = page.hasMore;
+    if (page.oldest !== undefined) before = { createdAt: page.oldest.createdAt, id: page.oldest.id };
+    const raw = rawMessagesAfterCutoff([...collectedNewestFirst].reverse(), session);
+    if (raw.some(messageHasUserText) && totalChars >= budget) break;
+    if (!hasMore || before === undefined) break;
+  }
+  return rawMessagesAfterCutoff([...collectedNewestFirst].reverse(), session);
 }
 
 /**
@@ -180,4 +313,34 @@ export async function loadRecentVisibleMessages(
     includeExtraPage: true,
   });
   return messagesAfterCutoff(window.messages, session);
+}
+
+/**
+ * 无损压缩用：分页读完 cutoff 之后的全部可见历史（新→旧翻页，页大小用最大页限制）。
+ * 命中 cutoff 所在的页即停，不读取 cutoff 及更早的消息；不调用全量 listMessages。
+ */
+export async function loadVisibleMessagesAfterCutoff(
+  repo: HarnessRepository,
+  session: Pick<Session, 'id' | 'contextCutoffMessageId'>,
+): Promise<StoredMessage[]> {
+  const pages: StoredMessage[][] = [];
+  let before: MessagePageCursor | undefined;
+  for (;;) {
+    const page = await repo.listMessagePage(session.id, {
+      limit: MESSAGE_PAGE_MAX_SIZE,
+      ...(before === undefined ? {} : { before }),
+    });
+    pages.push(page.messages);
+    if (
+      session.contextCutoffMessageId !== undefined &&
+      page.messages.some((message) => message.id === session.contextCutoffMessageId)
+    ) {
+      break;
+    }
+    const oldest = page.messages[0];
+    if (!page.hasMore || oldest === undefined) break;
+    before = { createdAt: oldest.createdAt, id: oldest.id };
+  }
+  const all = pages.reverse().flat();
+  return messagesAfterCutoff(all, session);
 }

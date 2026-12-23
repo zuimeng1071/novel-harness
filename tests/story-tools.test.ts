@@ -161,36 +161,56 @@ describe('knowledge tool surface by mode', () => {
 
     expect(keysOf('idea')).toEqual(['load_skill', 'read_skill_file']);
     expect(keysOf('framework')).toEqual([
+      'check_chapter_plan',
       'get_entity',
       'list_entities',
       'list_foreshadows',
+      'list_story_memory',
       'load_skill',
       'read_skill_file',
+      'record_entity_state',
+      'record_story_memory',
       'save_entity',
       'save_foreshadow',
+      'set_entity_lock',
     ]);
     expect(keysOf('short')).toEqual([
+      'check_chapter_plan',
       'get_entity',
       'list_entities',
       'list_foreshadows',
+      'list_story_memory',
       'load_skill',
       'read_skill_file',
       'resolve_foreshadow',
       'save_foreshadow',
     ]);
     const full = [
+      'check_chapter_plan',
       'get_entity',
       'list_entities',
       'list_foreshadows',
+      'list_story_memory',
       'load_skill',
       'read_skill_file',
+      'record_entity_state',
+      'record_story_memory',
       'resolve_foreshadow',
       'save_entity',
       'save_foreshadow',
+      'set_entity_lock',
     ];
     expect(keysOf('long')).toEqual(full);
     expect(keysOf(null)).toEqual(full);
-    expect(keysOf('long', true)).toEqual(['get_entity', 'list_entities', 'list_foreshadows', 'load_skill', 'read_skill_file']);
+    expect(keysOf('long', true)).toEqual([
+      'check_chapter_plan',
+      'get_entity',
+      'list_entities',
+      'list_foreshadows',
+      'list_story_memory',
+      'load_skill',
+      'read_skill_file',
+    ]);
   });
 });
 

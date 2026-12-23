@@ -347,7 +347,7 @@ describe('generation preferences', () => {
       },
     });
     expect(onResult.error).toBeNull();
-    expect(onSummaries).toBe(1);
+    expect(onSummaries).toBeGreaterThan(1);
     expect((await repoOn.getSession(sessionOn.id))?.contextSummary).toBe('旧对话摘要');
   });
 });

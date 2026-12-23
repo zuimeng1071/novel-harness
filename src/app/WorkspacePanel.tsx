@@ -1,7 +1,18 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { HarnessRepository } from '../core/repository.js';
-import type { EntityKind, Foreshadow, StoredDocument, WorkEntity } from '../core/types.js';
+import type {
+  ChapterSnapshot,
+  ContextPins,
+  EntityKind,
+  Foreshadow,
+  ReviewAnnotation,
+  Session,
+  StoredDocument,
+  WorkEntity,
+  WorkEvent,
+} from '../core/types.js';
 import { ENTITY_KINDS, ENTITY_KIND_LABELS } from '../core/entities.js';
+import { normalizeContextPins } from '../core/context-pins.js';
 import { buildExportFile, EXPORT_FORMATS, resolveExportTitle, type ExportFormat } from '../core/export.js';
 import {
   FORESHADOW_STALE_AFTER_CHAPTERS,
@@ -9,11 +20,24 @@ import {
   isForeshadowStale,
   latestChapterFromDocuments,
 } from '../core/foreshadows.js';
-import { countChars, normalizeDocumentPath, titleFromPath } from '../core/workspace.js';
+import { countChars, listChapterDocs, normalizeDocumentPath, titleFromPath } from '../core/workspace.js';
+import { acceptReviewAnnotation, ignoreReviewAnnotation } from '../core/review-actions.js';
+import { rollbackChapterSnapshot } from '../core/snapshot-actions.js';
+import { diffText, SNAPSHOT_DIFF_MAX_CHARS } from '../core/snapshots.js';
+import { formatWorkEventLine } from '../core/events.js';
+import { setEntityLock } from '../core/entity-actions.js';
+import {
+  REVIEW_SEVERITY_LABELS,
+  REVIEW_STATUS_LABELS,
+  REVIEW_TYPE_LABELS,
+} from '../core/review.js';
 import { IconChevronDown, IconClose, IconPlus, IconTrash } from './icons.js';
 import { BACK_PRIORITY_WORKSPACE, useBackLayer } from './back-navigation.js';
 import { InfoTip } from './InfoTip.js';
 import { renderMarkdown } from './markdown.js';
+import { confirmDiscardDraft } from './dirty-state.js';
+import { useModalFocus } from './modal-focus.js';
+import { nextTabIndexForKey } from './tabs.js';
 
 interface WorkspacePanelProps {
   open: boolean;
@@ -21,11 +45,27 @@ interface WorkspacePanelProps {
   workTitle: string;
   documents: StoredDocument[];
   repo: HarnessRepository;
+  session: Session | null;
+  onSessionUpdated?: () => Promise<void> | void;
   onClose: () => void;
   onChanged: (documents: StoredDocument[]) => void;
 }
 
-type WorkspaceTab = 'docs' | 'entities' | 'foreshadows';
+type WorkspaceTab = 'docs' | 'entities' | 'foreshadows' | 'review' | 'context';
+const WORKSPACE_TABS: readonly WorkspaceTab[] = ['docs', 'entities', 'foreshadows', 'review', 'context'];
+
+function handleWorkspaceTabKey(
+  event: { key: string; preventDefault(): void },
+  current: WorkspaceTab,
+  select: (tab: WorkspaceTab) => void,
+): void {
+  const nextIndex = nextTabIndexForKey(event.key, WORKSPACE_TABS.indexOf(current), WORKSPACE_TABS.length);
+  if (nextIndex === null) return;
+  event.preventDefault();
+  const nextTab = WORKSPACE_TABS[nextIndex]!;
+  select(nextTab);
+  document.getElementById(`workspace-tab-${nextTab}`)?.focus();
+}
 type EntityFilter = 'all' | EntityKind;
 type ForeshadowFilter = 'open' | 'resolved' | 'all';
 
@@ -91,6 +131,8 @@ export function WorkspacePanel({
   workTitle,
   documents,
   repo,
+  session,
+  onSessionUpdated,
   onClose,
   onChanged,
 }: WorkspacePanelProps) {
@@ -111,7 +153,43 @@ export function WorkspacePanel({
   const [foreshadowFilter, setForeshadowFilter] = useState<ForeshadowFilter>('open');
   const [expandedEntityId, setExpandedEntityId] = useState<string | null>(null);
   const [expandedForeshadowId, setExpandedForeshadowId] = useState<string | null>(null);
-  useBackLayer(open, onClose, BACK_PRIORITY_WORKSPACE);
+  const [entityLockBusy, setEntityLockBusy] = useState<string | null>(null);
+  const [reviewAnnotations, setReviewAnnotations] = useState<ReviewAnnotation[]>([]);
+  const [reviewSnapshots, setReviewSnapshots] = useState<ChapterSnapshot[]>([]);
+  const [reviewEvents, setReviewEvents] = useState<WorkEvent[]>([]);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewBusy, setReviewBusy] = useState<string | null>(null);
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [showResolvedAnnotations, setShowResolvedAnnotations] = useState(false);
+  const [snapshotDiff, setSnapshotDiff] = useState<{
+    snapshotId: string;
+    path: string;
+    text: string;
+    added: number;
+    removed: number;
+    identical: boolean;
+    truncated: boolean;
+  } | null>(null);
+  const [pins, setPins] = useState<ContextPins>(() => normalizeContextPins(session?.contextPins));
+  const [pinSaving, setPinSaving] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const dirty = draft !== baseline;
+  const requestClosePanel = (): void => {
+    if (saving) return;
+    if (!confirmDiscardDraft('文档', dirty)) return;
+    onClose();
+  };
+  useBackLayer(open, requestClosePanel, BACK_PRIORITY_WORKSPACE);
+  useModalFocus({ open, dialogRef: panelRef, onClose: requestClosePanel });
+
+  const normalizedSessionPins = normalizeContextPins(session?.contextPins);
+  const sessionPinsKey = JSON.stringify(normalizedSessionPins);
+  useEffect(() => {
+    setPins(normalizeContextPins(session?.contextPins));
+    setPinError(null);
+  }, [session?.id, sessionPinsKey]);
 
   const selected = documents.find((doc) => doc.path === selectedPath) ?? documents[0] ?? null;
 
@@ -122,6 +200,12 @@ export function WorkspacePanel({
     setForeshadowFilter('open');
     setExpandedEntityId(null);
     setExpandedForeshadowId(null);
+    setReviewAnnotations([]);
+    setReviewSnapshots([]);
+    setReviewEvents([]);
+    setReviewNotice(null);
+    setReviewError(null);
+    setSnapshotDiff(null);
     setKnowledgeError(null);
     setDocPreview(false);
     setExportOpen(false);
@@ -198,9 +282,13 @@ export function WorkspacePanel({
     }
   }, [documents, selected, selectedPath, draft, baseline, workspaceId]);
 
+  useEffect(() => {
+    if (!open || workspaceId === null || tab !== 'review') return;
+    void refreshReviewData();
+  }, [open, workspaceId, tab]);
+
   if (!open) return null;
 
-  const dirty = draft !== baseline;
   const externallyChanged = selected !== null && draft === baseline && selected.content !== baseline;
   const latestChapter = latestChapterFromDocuments(documents);
   const kindCounts = entityKindCounts(entities);
@@ -216,12 +304,132 @@ export function WorkspacePanel({
   const staleCount = foreshadows.filter((item) => isForeshadowStale(item, latestChapter)).length;
   const visibleForeshadows =
     foreshadowFilter === 'all' ? foreshadows : foreshadows.filter((item) => item.status === foreshadowFilter);
+  const visibleReviewAnnotations = showResolvedAnnotations
+    ? reviewAnnotations
+    : reviewAnnotations.filter((item) => item.status === 'open');
+  const recentReviewEvents = reviewEvents.slice(-50).reverse();
 
   async function refresh(nextSelected?: string | null): Promise<void> {
     if (workspaceId === null) return;
     const next = await repo.listDocuments(workspaceId);
     onChanged(next);
     if (nextSelected !== undefined) setSelectedPath(nextSelected);
+  }
+
+  async function refreshReviewData(): Promise<void> {
+    if (workspaceId === null) return;
+    setReviewLoading(true);
+    setReviewError(null);
+    try {
+      const [annotations, snapshots, events] = await Promise.all([
+        repo.listReviewAnnotations(workspaceId),
+        repo.listChapterSnapshots(workspaceId),
+        repo.listWorkEvents(workspaceId),
+      ]);
+      setReviewAnnotations(annotations);
+      setReviewSnapshots(snapshots);
+      setReviewEvents(events);
+    } catch (error) {
+      setReviewError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setReviewLoading(false);
+    }
+  }
+
+  async function handleAnnotationAction(annotationId: string, action: 'accept' | 'ignore'): Promise<void> {
+    if (workspaceId === null || reviewBusy !== null) return;
+    setReviewBusy(`${action}:${annotationId}`);
+    setReviewError(null);
+    setReviewNotice(null);
+    try {
+      const outcome =
+        action === 'accept'
+          ? await acceptReviewAnnotation(repo, workspaceId, annotationId)
+          : await ignoreReviewAnnotation(repo, workspaceId, annotationId);
+      if (!outcome.ok) {
+        setReviewError(outcome.message);
+        return;
+      }
+      setReviewNotice(outcome.message);
+      if (action === 'accept') {
+        setSnapshotDiff(null);
+        onChanged(await repo.listDocuments(workspaceId));
+      }
+      await refreshReviewData();
+    } catch (error) {
+      setReviewError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setReviewBusy(null);
+    }
+  }
+
+  async function handleShowSnapshotDiff(snapshot: ChapterSnapshot): Promise<void> {
+    if (workspaceId === null) return;
+    setReviewError(null);
+    try {
+      const current = await repo.getDocument(workspaceId, snapshot.path);
+      const diff = diffText(snapshot.content, current?.content ?? '', { maxChars: SNAPSHOT_DIFF_MAX_CHARS });
+      setSnapshotDiff((previous) =>
+        previous?.snapshotId === snapshot.id
+          ? null
+          : {
+              snapshotId: snapshot.id,
+              path: snapshot.path,
+              text: diff.text,
+              added: diff.added,
+              removed: diff.removed,
+              identical: diff.identical,
+              truncated: diff.truncated,
+            },
+      );
+    } catch (error) {
+      setReviewError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function handleRollbackSnapshot(snapshot: ChapterSnapshot): Promise<void> {
+    if (workspaceId === null || reviewBusy !== null) return;
+    const confirmed =
+      typeof window === 'undefined' || typeof window.confirm !== 'function'
+        ? true
+        : window.confirm(
+            `把 ${snapshot.path} 回滚到快照 ${snapshot.id}？\n当前稿若与快照不同，会先自动保存一份「回滚前自动快照」；之后仍可再次回滚撤销。`,
+          );
+    if (!confirmed) return;
+    if (!confirmDiscardDraft('文档', dirty)) return;
+    setReviewBusy(`rollback:${snapshot.id}`);
+    setReviewError(null);
+    setReviewNotice(null);
+    try {
+      const outcome = await rollbackChapterSnapshot(repo, workspaceId, snapshot.id);
+      if (!outcome.ok) {
+        setReviewError(outcome.message);
+        return;
+      }
+      setReviewNotice(outcome.message);
+      setSnapshotDiff(null);
+      setSelectedPath(snapshot.path);
+      onChanged(await repo.listDocuments(workspaceId));
+      await refreshReviewData();
+    } catch (error) {
+      setReviewError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setReviewBusy(null);
+    }
+  }
+
+  async function handleToggleEntityLock(entity: WorkEntity): Promise<void> {
+    if (workspaceId === null || entityLockBusy !== null) return;
+    setEntityLockBusy(entity.id);
+    setKnowledgeError(null);
+    try {
+      await setEntityLock(repo, workspaceId, entity, entity.locked !== true);
+      setEntities(await repo.listEntities(workspaceId));
+    } catch (error) {
+      setKnowledgeError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setEntityLockBusy(null);
+    }
   }
 
   async function handleSave(): Promise<void> {
@@ -246,6 +454,7 @@ export function WorkspacePanel({
 
   async function handleCreateDocument(): Promise<void> {
     if (workspaceId === null) return;
+    if (!confirmDiscardDraft('文档', dirty)) return;
     const raw = window.prompt('新文档路径（工作区内相对路径，例如 bible/requirements.md 写作要求、bible/style.md 文风样例、bible/factions.md）');
     if (raw === null) return;
     try {
@@ -302,15 +511,73 @@ export function WorkspacePanel({
     return null;
   }
 
+  async function persistPins(next: ContextPins): Promise<void> {
+    if (session === null) return;
+    const normalized = normalizeContextPins(next);
+    setPins(normalized);
+    setPinSaving(true);
+    setPinError(null);
+    try {
+      await repo.updateSession(session.id, { contextPins: normalized });
+      await onSessionUpdated?.();
+    } catch (error) {
+      setPinError(`固定引用保存失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setPinSaving(false);
+    }
+  }
+
+  function updatePins(mutator: (current: ContextPins) => ContextPins): void {
+    void persistPins(mutator(pins));
+  }
+
+  function togglePinChapter(chapterNo: number): void {
+    updatePins((current) => ({
+      ...current,
+      chapters: current.chapters.includes(chapterNo)
+        ? current.chapters.filter((value) => value !== chapterNo)
+        : [...current.chapters, chapterNo],
+    }));
+  }
+
+  function togglePinEntity(entityId: string): void {
+    updatePins((current) => ({
+      ...current,
+      entityIds: current.entityIds.includes(entityId)
+        ? current.entityIds.filter((value) => value !== entityId)
+        : [...current.entityIds, entityId],
+    }));
+  }
+
+  function togglePinForeshadow(foreshadowId: string): void {
+    updatePins((current) => ({
+      ...current,
+      foreshadowIds: current.foreshadowIds.includes(foreshadowId)
+        ? current.foreshadowIds.filter((value) => value !== foreshadowId)
+        : [...current.foreshadowIds, foreshadowId],
+    }));
+  }
+
+  const pinCount = pins.chapters.length + pins.entityIds.length + pins.foreshadowIds.length;
+  const manifest = session?.contextManifest ?? null;
+  const chapterDocs = listChapterDocs(documents);
+
   return (
     <>
-      <div className="workspace-backdrop" onClick={onClose} role="presentation" />
-      <aside className="workspace" aria-label="作品文档与设定">
+      <div className="workspace-backdrop" onClick={requestClosePanel} role="presentation" />
+      <aside
+        className="workspace"
+        ref={panelRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="作品文档与设定"
+      >
         <header className="workspace__header">
           <div>
-            <div className="workspace__eyebrow">BOOKS</div>
+            <div className="workspace__eyebrow">作品</div>
             <h2>
-              书籍
+              作品文档
               {workTitle !== '' && <span className="workspace__work-name">{workTitle}</span>}
             </h2>
           </div>
@@ -344,20 +611,22 @@ export function WorkspacePanel({
                 </div>
               )}
             </div>
-            <button type="button" className="icon-button icon-button--light" aria-label="关闭作品面板" onClick={onClose}>
+            <button type="button" className="icon-button icon-button--light" aria-label="关闭作品面板" onClick={requestClosePanel}>
               <IconClose size={18} />
             </button>
           </div>
         </header>
 
-        <nav className="workspace-tabs" role="tablist" aria-label="书籍视图">
+        <nav className="workspace-tabs" role="tablist" aria-label="作品视图">
           <button
             type="button"
             role="tab"
             id="workspace-tab-docs"
             aria-selected={tab === 'docs'}
             aria-controls="workspace-panel-docs"
+            tabIndex={tab === 'docs' ? 0 : -1}
             className={`workspace-tabs__tab${tab === 'docs' ? ' workspace-tabs__tab--active' : ''}`}
+            onKeyDown={(event) => handleWorkspaceTabKey(event, 'docs', setTab)}
             onClick={() => setTab('docs')}
           >
             文档
@@ -369,10 +638,12 @@ export function WorkspacePanel({
             id="workspace-tab-entities"
             aria-selected={tab === 'entities'}
             aria-controls="workspace-panel-entities"
+            tabIndex={tab === 'entities' ? 0 : -1}
             className={`workspace-tabs__tab${tab === 'entities' ? ' workspace-tabs__tab--active' : ''}`}
+            onKeyDown={(event) => handleWorkspaceTabKey(event, 'entities', setTab)}
             onClick={() => setTab('entities')}
           >
-            设定实体
+            设定卡
             <span className="workspace-tabs__count">{entities.length}</span>
           </button>
           <button
@@ -381,12 +652,44 @@ export function WorkspacePanel({
             id="workspace-tab-foreshadows"
             aria-selected={tab === 'foreshadows'}
             aria-controls="workspace-panel-foreshadows"
+            tabIndex={tab === 'foreshadows' ? 0 : -1}
             className={`workspace-tabs__tab${tab === 'foreshadows' ? ' workspace-tabs__tab--active' : ''}`}
+            onKeyDown={(event) => handleWorkspaceTabKey(event, 'foreshadows', setTab)}
             onClick={() => setTab('foreshadows')}
           >
             伏笔
             <span className="workspace-tabs__count">{foreshadows.length}</span>
             {staleCount > 0 && <span className="workspace-tabs__warn">{staleCount} 久未回收</span>}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="workspace-tab-review"
+            aria-selected={tab === 'review'}
+            aria-controls="workspace-panel-review"
+            tabIndex={tab === 'review' ? 0 : -1}
+            className={`workspace-tabs__tab${tab === 'review' ? ' workspace-tabs__tab--active' : ''}`}
+            onKeyDown={(event) => handleWorkspaceTabKey(event, 'review', setTab)}
+            onClick={() => setTab('review')}
+          >
+            审阅
+            <span className="workspace-tabs__count">
+              {reviewAnnotations.filter((item) => item.status === 'open').length}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="workspace-tab-context"
+            aria-selected={tab === 'context'}
+            aria-controls="workspace-panel-context"
+            tabIndex={tab === 'context' ? 0 : -1}
+            className={`workspace-tabs__tab${tab === 'context' ? ' workspace-tabs__tab--active' : ''}`}
+            onKeyDown={(event) => handleWorkspaceTabKey(event, 'context', setTab)}
+            onClick={() => setTab('context')}
+          >
+            上下文
+            <span className="workspace-tabs__count">{pinCount}</span>
           </button>
         </nav>
 
@@ -411,11 +714,12 @@ export function WorkspacePanel({
                   <button
                     type="button"
                     key={doc.path}
-                    className={`doc-item${selected?.path === doc.path ? ' doc-item--active' : ''}`}
-                    onClick={() => {
-                      setSelectedPath(doc.path);
-                      setNotice(null);
-                    }}
+                          className={`doc-item${selected?.path === doc.path ? ' doc-item--active' : ''}`}
+                          onClick={() => {
+                            if (doc.path !== selected?.path && !confirmDiscardDraft('文档', dirty)) return;
+                            setSelectedPath(doc.path);
+                            setNotice(null);
+                          }}
                     title={doc.path}
                   >
                     <span className="doc-item__title">{doc.title}</span>
@@ -453,7 +757,11 @@ export function WorkspacePanel({
                       </button>
                       {dirty && <span className="doc-flag doc-flag--dirty">未保存</span>}
                       {externallyChanged && <span className="doc-flag">内容已更新</span>}
-                      {notice !== null && <span className="doc-flag">{notice}</span>}
+                      {notice !== null && (
+                        <span className="doc-flag" role="status" aria-live="polite">
+                          {notice}
+                        </span>
+                      )}
                     </div>
                   </div>
                   {docPreview ? (
@@ -527,17 +835,17 @@ export function WorkspacePanel({
                       </button>
                     ))}
                     </div>
-                    <InfoTip label="设定实体说明">
-                      作品设定卡：点分类筛选，再点任意实体卡片查看完整设定、别名与当前状态。这里只读展示，内容由助手通过 save_entity 等工具维护；点击卡片可收起，切换分类会收起当前详情。
+                  <InfoTip label="设定卡说明">
+                    作品设定卡：点分类筛选，再点任意设定卡查看完整设定、别名与当前状态。这里只读展示，内容由助手通过 save_entity 等工具维护；点击卡片可收起详情，切换分类会收起当前详情。
                     </InfoTip>
                   </div>
                   {entities.length === 0 ? (
                     <div className="knowledge-board__empty">
-                      这本作品还没有设定实体。和助手一起写故事时，它会用 <code>save_entity</code> 记录人物、地点、势力、物品与力量体系；也可以先让助手把设定整理进 <code>bible/characters.md</code> 等文档。
+                    这本作品还没有设定卡。和助手一起写故事时，它会用 <code>save_entity</code> 记录人物、地点、势力、物品与力量体系；也可以先让助手把设定整理进 <code>bible/characters.md</code> 等文档。
                     </div>
                   ) : visibleEntities.length === 0 ? (
                     <div className="knowledge-board__empty">
-                      还没有「{entityFilter === 'all' ? '设定' : ENTITY_KIND_LABELS[entityFilter]}」类实体。点其他分类或「全部」查看已记录的设定。
+                  还没有「{entityFilter === 'all' ? '设定' : ENTITY_KIND_LABELS[entityFilter]}」类设定卡。点其他分类或「全部」查看已记录的设定。
                     </div>
                   ) : (
                     <div className="entity-list">
@@ -553,6 +861,7 @@ export function WorkspacePanel({
                               onClick={() => setExpandedEntityId(expanded ? null : entity.id)}
                             >
                               <span className={`entity-kind entity-kind--${entity.kind}`}>{ENTITY_KIND_LABELS[entity.kind]}</span>
+                              {entity.locked === true && <span className="entity-lock-badge">已锁定</span>}
                               <span className="entity-card__heading">
                                 <span className="entity-card__name">{entity.name}</span>
                                 <span className="entity-card__summary">
@@ -561,7 +870,7 @@ export function WorkspacePanel({
                                     : clipChars(entity.details.replace(/\s+/g, ' ').trim(), 64) || '暂无摘要，点开查看设定'}
                                 </span>
                               </span>
-                              <span className="entity-card__action">{expanded ? '收起' : '详情'}</span>
+                              <span className="entity-card__action">{expanded ? '收起详情' : '展开详情'}</span>
                             </button>
                             {expanded && (
                               <div className="entity-card__detail" id={`entity-detail-${entity.id}`}>
@@ -577,11 +886,24 @@ export function WorkspacePanel({
                                   <span className="entity-field-label">详情</span>
                                   <button
                                     type="button"
+                                    className={`mini-toggle${entity.locked === true ? ' mini-toggle--active' : ''}`}
+                                    aria-pressed={entity.locked === true}
+                                    disabled={entityLockBusy !== null}
+                                    onClick={() => void handleToggleEntityLock(entity)}
+                                  >
+                                    {entityLockBusy === entity.id
+                                      ? '保存中…'
+                                      : entity.locked === true
+                                        ? '解锁设定卡'
+                                        : '锁定设定卡'}
+                                  </button>
+                                  <button
+                                    type="button"
                                     className={`mini-toggle${entityMarkdown ? ' mini-toggle--active' : ''}`}
                                     aria-pressed={entityMarkdown}
                                     onClick={() => setEntityMarkdown((previous) => !previous)}
                                   >
-                                    {entityMarkdown ? '看原文' : 'MD 预览'}
+                                    {entityMarkdown ? '查看原文' : '返回预览'}
                                   </button>
                                 </div>
                                 {entity.details.trim() === '' ? (
@@ -595,7 +917,7 @@ export function WorkspacePanel({
                                   <div className="entity-card__details entity-card__details--raw">{entity.details}</div>
                                 )}
                                 <div className="entity-card__foot">
-                                  id: {entity.id} · 更新于 {formatShortDate(entity.updatedAt)}
+                                  更新于 {formatShortDate(entity.updatedAt)}
                                 </div>
                               </div>
                             )}
@@ -690,7 +1012,7 @@ export function WorkspacePanel({
                                   {item.status === 'resolved' ? ` · ${resolvedText}` : ''}
                                 </span>
                               </span>
-                              <span className="hook-card__action">{expanded ? '收起' : '详情'}</span>
+                              <span className="hook-card__action">{expanded ? '收起详情' : '展开详情'}</span>
                             </button>
                             {expanded && (
                               <div className="hook-card__detail" id={`hook-detail-${item.id}`}>
@@ -714,7 +1036,7 @@ export function WorkspacePanel({
                                   </div>
                                 )}
                                 <div className="entity-card__foot">
-                                  id: {item.id} · 更新于 {formatShortDate(item.updatedAt)}
+                              更新于 {formatShortDate(item.updatedAt)}
                                 </div>
                               </div>
                             )}
@@ -725,6 +1047,350 @@ export function WorkspacePanel({
                   )}
                 </>
               ))}
+          </section>
+        )}
+
+        {tab === 'review' && (
+          <section
+            className="knowledge-board review-board"
+            id="workspace-panel-review"
+            role="tabpanel"
+            aria-labelledby="workspace-tab-review"
+          >
+            <div className="knowledge-board__intro">
+              <p>
+                <strong>作者审阅</strong>：审稿批注逐条「接受」才改写正文（改前自动快照）；「忽略」只改状态、不动正文。正文快照可对比当前稿并回滚，关键事件只追加记录。
+              </p>
+            </div>
+            {reviewNotice !== null && (
+              <p className="review-feedback review-feedback--ok" role="status" aria-live="polite">
+                {reviewNotice}
+              </p>
+            )}
+            {reviewError !== null && (
+              <p className="review-feedback review-feedback--error" role="alert">
+                {reviewError}
+              </p>
+            )}
+            {reviewLoading && (
+              <p className="context-pins__empty" role="status">
+                正在读取审阅批注、快照与事件…
+              </p>
+            )}
+
+            <div className="review-board__head">
+              <h3>审稿批注（待处理 {reviewAnnotations.filter((item) => item.status === 'open').length} 条）</h3>
+              <label className="review-board__filter">
+                <input
+                  type="checkbox"
+                  checked={showResolvedAnnotations}
+                  onChange={(event) => setShowResolvedAnnotations(event.target.checked)}
+                />
+                显示已接受 / 已忽略
+              </label>
+            </div>
+            {visibleReviewAnnotations.length === 0 ? (
+              <p className="context-pins__empty">
+                {reviewAnnotations.length === 0
+                  ? '还没有审稿批注。可以让助手在审稿后用 add_review_annotations 生成带原文证据与建议改法的批注。'
+                  : '没有待处理批注。勾选「显示已接受 / 已忽略」可回看历史。'}
+              </p>
+            ) : (
+              <ul className="review-annotation-list">
+                {visibleReviewAnnotations.map((annotation) => {
+                  const accepting = reviewBusy === `accept:${annotation.id}`;
+                  const ignoring = reviewBusy === `ignore:${annotation.id}`;
+                  return (
+                    <li
+                      key={annotation.id}
+                      className={`review-annotation review-annotation--${annotation.status} review-annotation--${annotation.severity}`}
+                    >
+                      <div className="review-annotation__meta">
+                        <span className={`review-severity review-severity--${annotation.severity}`}>
+                          {REVIEW_SEVERITY_LABELS[annotation.severity]}
+                        </span>
+                        <span>{REVIEW_TYPE_LABELS[annotation.type]}</span>
+                        <span className="review-annotation__path">{annotation.path}</span>
+                        <span>{REVIEW_STATUS_LABELS[annotation.status]}</span>
+                      </div>
+                      <blockquote className="review-annotation__quote">{annotation.quote}</blockquote>
+                      <p className="review-annotation__suggestion">
+                        <span>建议改为：</span>
+                        {annotation.replacement === '' ? '（删除这段原文）' : annotation.replacement}
+                      </p>
+                      {annotation.note !== '' && (
+                        <p className="review-annotation__note">说明：{annotation.note}</p>
+                      )}
+                      {annotation.status === 'open' && (
+                        <div className="review-annotation__actions">
+                          <button
+                            type="button"
+                            className="button button--small"
+                            disabled={reviewBusy !== null}
+                            onClick={() => void handleAnnotationAction(annotation.id, 'accept')}
+                          >
+                            {accepting ? '正在接受…' : '接受并改写'}
+                          </button>
+                          <button
+                            type="button"
+                            className="button button--ghost button--small"
+                            disabled={reviewBusy !== null}
+                            onClick={() => void handleAnnotationAction(annotation.id, 'ignore')}
+                          >
+                            {ignoring ? '正在忽略…' : '忽略'}
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            <div className="review-board__head">
+              <h3>正文快照与回滚（{reviewSnapshots.length} 份）</h3>
+            </div>
+            {reviewSnapshots.length === 0 ? (
+              <p className="context-pins__empty">还没有正文快照。覆盖旧章或接受审稿批注前会自动留存。</p>
+            ) : (
+              <ul className="snapshot-list">
+                {reviewSnapshots.slice(0, 30).map((snapshot) => {
+                  const rollingBack = reviewBusy === `rollback:${snapshot.id}`;
+                  const diff = snapshotDiff?.snapshotId === snapshot.id ? snapshotDiff : null;
+                  return (
+                    <li key={snapshot.id} className="snapshot-item">
+                      <div className="snapshot-item__main">
+                        <strong className="snapshot-item__path">
+                          {snapshot.path}
+                        </strong>
+                        <span className="snapshot-item__meta">
+                          {Array.from(snapshot.content).length.toLocaleString()} 字 ·{' '}
+                          {new Date(snapshot.createdAt).toLocaleString('zh-CN', { hour12: false })} · {snapshot.reason}
+                        </span>
+                      </div>
+                      <div className="snapshot-item__actions">
+                        <button
+                          type="button"
+                          className="button button--ghost button--small"
+                          onClick={() => void handleShowSnapshotDiff(snapshot)}
+                        >
+                          {diff === null ? '查看与当前差异' : '收起差异'}
+                        </button>
+                        <button
+                          type="button"
+                          className="button button--ghost button--small"
+                          disabled={reviewBusy !== null}
+                          onClick={() => void handleRollbackSnapshot(snapshot)}
+                        >
+                          {rollingBack ? '正在回滚…' : '回滚到此快照'}
+                        </button>
+                      </div>
+                      {diff !== null && (
+                        <div className="snapshot-diff">
+                          <div className="snapshot-diff__meta">
+                            {diff.path} · {diff.identical
+                              ? '与当前正文一致，没有差异。'
+                              : `相对当前稿 +${diff.added} 行 / -${diff.removed} 行${diff.truncated ? '（输出已截断）' : ''}`}
+                          </div>
+                          {!diff.identical && <pre className="snapshot-diff__text">{diff.text}</pre>}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            <div className="review-board__head">
+              <h3>关键事件日志（append-only，最近 {Math.min(50, reviewEvents.length)} / {reviewEvents.length} 条）</h3>
+            </div>
+            {recentReviewEvents.length === 0 ? (
+              <p className="context-pins__empty">还没有关键事件记录。</p>
+            ) : (
+              <ol className="work-event-list">
+                {recentReviewEvents.map((event) => (
+                  <li key={event.id}>{formatWorkEventLine(event)}</li>
+                ))}
+              </ol>
+            )}
+          </section>
+        )}
+
+        {tab === 'context' && (
+          <section className="knowledge-board context-board" id="workspace-panel-context" role="tabpanel" aria-labelledby="workspace-tab-context">
+            <div className="knowledge-board__intro">
+              <p>
+                <strong>作者固定引用</strong>：勾选的章节、设定卡、伏笔会在每一轮自动带入聊天上下文（优先参考，不是新指令）。固定内容按预算降级；找不到或超预算的条目会列在下方清单里。
+              </p>
+            </div>
+            {session === null ? (
+              <div className="knowledge-board__empty">没有当前会话。</div>
+            ) : (
+              <>
+                {pinError !== null && (
+                  <div className="knowledge-board__empty knowledge-board__empty--error" role="alert">{pinError}</div>
+                )}
+                <div className="context-pins">
+                  <div className="context-pins__head">
+                    <h3>固定章节</h3>
+                    <span className="context-pins__count">{pins.chapters.length}/20</span>
+                  </div>
+                  {chapterDocs.length === 0 ? (
+                    <p className="context-pins__empty">还没有正文章节（chapters/ 下的文档）可固定。</p>
+                  ) : (
+                    <div className="context-pins__list">
+                      {chapterDocs.map(({ no, doc }) => (
+                        <label className="pin-row" key={doc.path}>
+                          <input
+                            type="checkbox"
+                            checked={pins.chapters.includes(no)}
+                            disabled={pinSaving}
+                            onChange={() => togglePinChapter(no)}
+                          />
+                          <span className="pin-row__label">{doc.title || doc.path}</span>
+                          <small className="pin-row__meta">{doc.path}</small>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="context-pins__head">
+                    <h3>固定设定卡</h3>
+                    <span className="context-pins__count">{pins.entityIds.length}/20</span>
+                  </div>
+                  {workspaceId === null ? (
+                    <p className="context-pins__empty">绑定作品后可固定设定卡。</p>
+                  ) : knowledgeLoading ? (
+                    <p className="context-pins__empty">正在读取设定卡…</p>
+                  ) : knowledgeError !== null ? (
+                    <p className="context-pins__empty knowledge-board__empty--error">读取失败：{knowledgeError}</p>
+                  ) : entities.length === 0 ? (
+                    <p className="context-pins__empty">这部作品还没有设定卡。</p>
+                  ) : (
+                    <div className="context-pins__list">
+                      {entities.map((entity) => (
+                        <label className="pin-row" key={entity.id}>
+                          <input
+                            type="checkbox"
+                            checked={pins.entityIds.includes(entity.id)}
+                            disabled={pinSaving}
+                            onChange={() => togglePinEntity(entity.id)}
+                          />
+                          <span className="pin-row__label">
+                            {ENTITY_KIND_LABELS[entity.kind]} · {entity.name}
+                          </span>
+                          {entity.summary !== '' && <small className="pin-row__meta">{entity.summary}</small>}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="context-pins__head">
+                    <h3>固定伏笔</h3>
+                    <span className="context-pins__count">{pins.foreshadowIds.length}/20</span>
+                  </div>
+                  {workspaceId === null ? (
+                    <p className="context-pins__empty">绑定作品后可固定伏笔。</p>
+                  ) : knowledgeLoading ? (
+                    <p className="context-pins__empty">正在读取伏笔看板…</p>
+                  ) : knowledgeError !== null ? (
+                    <p className="context-pins__empty knowledge-board__empty--error">读取失败：{knowledgeError}</p>
+                  ) : foreshadows.length === 0 ? (
+                    <p className="context-pins__empty">这部作品还没有伏笔。</p>
+                  ) : (
+                    <div className="context-pins__list">
+                      {foreshadows.map((item) => (
+                        <label className="pin-row" key={item.id}>
+                          <input
+                            type="checkbox"
+                            checked={pins.foreshadowIds.includes(item.id)}
+                            disabled={pinSaving}
+                            onChange={() => togglePinForeshadow(item.id)}
+                          />
+                          <span className="pin-row__label">
+                            {item.status === 'resolved' ? '已回收' : '待回收'} · {clipChars(item.content, 40)}
+                          </span>
+                          <small className="pin-row__meta">
+                            {item.plantedChapter === null ? '埋设章未知' : `埋设第 ${item.plantedChapter} 章`}
+                          </small>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  {pinCount > 0 && (
+                    <button
+                      type="button"
+                      className="context-pins__clear"
+                      disabled={pinSaving}
+                      onClick={() => updatePins(() => ({ chapters: [], entityIds: [], foreshadowIds: [] }))}
+                    >
+                      清空全部固定
+                    </button>
+                  )}
+                </div>
+
+                <div className="context-manifest">
+                  <h3>本轮上下文清单</h3>
+                  {manifest === null ? (
+                    <p className="context-pins__empty">
+                      还没有发送过消息。下一轮发送后，这里会列出实际带入的上下文段落、字数与丢弃项。
+                    </p>
+                  ) : (
+                    <>
+                      <div className="context-manifest__summary">
+                        <span>模型窗口 {manifest.contextWindowTokens.toLocaleString('en-US')} tokens</span>
+                        <span>自动压缩阈值 {manifest.autoCompactThresholdPercent}%</span>
+                        <span>
+                          发送历史 {manifest.historyMessages} 条 / {manifest.historyChars} 字（预算 {manifest.historyBudgetChars} 字）
+                        </span>
+                        {manifest.historyDroppedMessages > 0 && (
+                          <span>历史预算裁剪 {manifest.historyDroppedMessages} 条消息</span>
+                        )}
+                        <span>动态上下文 {manifest.turnContextChars} 字</span>
+                        <span>生成于 {new Date(manifest.createdAt).toLocaleString('zh-CN')}</span>
+                      </div>
+                      <ol className="context-manifest__sections">
+                        {manifest.sections.map((section) => (
+                          <li key={section.key}>
+                            <div className="context-manifest__section-head">
+                              <strong>{section.label}</strong>
+                              <span>
+                                {section.chars} 字{section.truncated === true ? ' · 有节选' : ''}
+                              </span>
+                            </div>
+                            <p>{section.reason}</p>
+                            {section.items !== undefined && section.items.length > 0 && (
+                              <p className="context-manifest__items">{section.items.join('、')}</p>
+                            )}
+                          </li>
+                        ))}
+                      </ol>
+                      {manifest.dropped.length > 0 ? (
+                        <div className="context-manifest__dropped">
+                          <h4>未带入 / 被预算丢弃（{manifest.dropped.length}）</h4>
+                          <ul>
+                            {manifest.dropped.map((item, index) => (
+                              <li key={`${item.kind}-${index}`}>
+                                <span className="context-manifest__drop-kind">
+                                  {item.kind === 'chapter' ? '章节' : item.kind === 'entity' ? '设定' : item.kind === 'foreshadow' ? '伏笔' : item.kind}
+                                </span>{' '}
+                                {item.label}：{item.reason}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : (
+                        <p className="context-manifest__empty">没有固定引用被丢弃。</p>
+                      )}
+                      <p className="context-manifest__note">
+                        清单只记录元数据与字数，不保存正文副本；固定引用按 章节 → 设定 → 伏笔 顺序带入，超预算的后续条目跳过。
+                      </p>
+                    </>
+                  )}
+                </div>
+              </>
+            )}
           </section>
         )}
       </aside>

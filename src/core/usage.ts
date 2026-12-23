@@ -1,5 +1,5 @@
 import { isUiOnlyNotice, messagesAfterCutoff } from './compaction.js';
-import { estimateTokensFromChars } from './context-config.js';
+import { estimateVisibleContextTokens } from './history.js';
 import { cachedTokensFromUsage, reasoningTokensFromUsage } from './reasoning.js';
 import type { StoredMessage, TurnUsageTelemetry } from './types.js';
 
@@ -31,10 +31,13 @@ export function buildTurnTelemetry(steps: readonly UsageStepLike[]): TurnUsageTe
   let cachedInputTokens = 0;
   let reasoningTokens = 0;
   let responseTimeMs = 0;
+  let peakContextTokens = 0;
   for (const step of steps) {
     const usage = step.usage;
     const input = nonNegative(usage?.inputTokens);
     const output = nonNegative(usage?.outputTokens);
+    const stepContextTokens = input + output;
+    if (stepContextTokens > peakContextTokens) peakContextTokens = stepContextTokens;
     inputTokens += input;
     outputTokens += output;
     totalTokens += nonNegative(usage?.totalTokens) || input + output;
@@ -47,6 +50,7 @@ export function buildTurnTelemetry(steps: readonly UsageStepLike[]): TurnUsageTe
   const lastUsage = steps[steps.length - 1]?.usage;
   const contextTokens =
     nonNegative(lastUsage?.inputTokens) + nonNegative(lastUsage?.outputTokens) || totalTokens;
+  peakContextTokens = Math.max(peakContextTokens, contextTokens);
   const tps =
     outputTokens > 0 && responseTimeMs > 0
       ? Math.round((outputTokens / (responseTimeMs / 1000)) * 10) / 10
@@ -61,6 +65,7 @@ export function buildTurnTelemetry(steps: readonly UsageStepLike[]): TurnUsageTe
     responseTimeMs: Math.round(responseTimeMs),
     tps,
     contextTokens,
+    peakContextTokens,
   };
 }
 
@@ -88,14 +93,8 @@ export interface SessionUsageOptions {
   contextWindowTokens: number;
   contextCutoffMessageId?: string;
   contextSummary?: string;
-}
-
-function visibleCharsOf(messages: readonly StoredMessage[]): number {
-  let chars = 0;
-  for (const message of messages) {
-    chars += JSON.stringify(message.parts ?? []).length;
-  }
-  return chars;
+  /** 最近一次压缩的时间；早于等于它的 usage 锚点已过期，不再可信。 */
+  contextCompactedAt?: number;
 }
 
 function estimatedStepsOf(message: StoredMessage): number {
@@ -125,7 +124,6 @@ export function summarizeSessionUsage(
   let totalTokens = 0;
   let cachedInputTokens = 0;
   let tps: number | null = null;
-  let reportedContextTokens: number | null = null;
   for (const message of messages) {
     if (message.role === 'user') {
       turns += 1;
@@ -140,7 +138,6 @@ export function summarizeSessionUsage(
       totalTokens += usage.totalTokens;
       cachedInputTokens += usage.cachedInputTokens;
       if (usage.tps !== null) tps = usage.tps;
-      if (usage.contextTokens > 0) reportedContextTokens = usage.contextTokens;
     } else if (message.metadata?.status !== 'error' && message.metadata?.status !== 'interrupted') {
       steps += estimatedStepsOf(message);
     }
@@ -148,10 +145,11 @@ export function summarizeSessionUsage(
   const visible = messagesAfterCutoff(messages, {
     ...(options.contextCutoffMessageId === undefined ? {} : { contextCutoffMessageId: options.contextCutoffMessageId }),
   });
-  const estimatedContextTokens =
-    estimateTokensFromChars(visibleCharsOf(visible)) +
-    estimateTokensFromChars((options.contextSummary ?? '').length);
-  const contextTokens = reportedContextTokens ?? estimatedContextTokens;
+  const contextEstimate = estimateVisibleContextTokens(visible, {
+    ...(options.contextSummary === undefined ? {} : { contextSummary: options.contextSummary }),
+    ...(options.contextCompactedAt === undefined ? {} : { trustedAfter: options.contextCompactedAt }),
+  });
+  const contextTokens = contextEstimate.tokens;
   const window = Math.max(1, options.contextWindowTokens);
   const rawPercent = (contextTokens / window) * 100;
   const contextPercent =
@@ -170,7 +168,7 @@ export function summarizeSessionUsage(
     contextTokens,
     contextWindowTokens: window,
     contextPercent,
-    contextEstimated: reportedContextTokens === null,
+    contextEstimated: contextEstimate.estimated,
     hasReportedUsage: inputTokens > 0 || outputTokens > 0 || totalTokens > 0,
   };
 }

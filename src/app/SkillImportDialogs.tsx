@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { SKILL_CONTENT_MAX_CHARS } from '../core/skills.js';
 import { SESSION_MODES, SESSION_MODE_LABELS, type SessionMode } from '../core/session-mode.js';
@@ -8,6 +9,7 @@ import {
 } from './skill-import-plan.js';
 import { IconClose } from './icons.js';
 import { InfoTip } from './InfoTip.js';
+import { useModalFocus } from './modal-focus.js';
 import { EnumSelect } from './Select.js';
 import { SKILL_RESOURCE_MAX_LABEL, SKILL_ZIP_MAX_LABEL } from './skill-import-files.js';
 
@@ -82,15 +84,20 @@ export function SkillImportChooserDialog({
   onPickZip,
   onPickFile,
 }: SkillImportChooserProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const requestClose = (): void => {
+    if (!parsing) onClose();
+  };
+  useModalFocus({ open: true, dialogRef, onClose: requestClose });
   return createPortal(
     <div
       className="modal-backdrop skill-modal-backdrop"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !parsing) onClose();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
-      <div className="modal skill-modal skill-modal--import" role="dialog" aria-modal="true" aria-labelledby="skill-import-title">
+      <div ref={dialogRef} tabIndex={-1} className="modal skill-modal skill-modal--import" role="dialog" aria-modal="true" aria-labelledby="skill-import-title">
         <div className="modal__header skill-modal__header">
           <div>
             <div className="modal__eyebrow">IMPORT SKILLS</div>
@@ -100,7 +107,7 @@ export function SkillImportChooserDialog({
             type="button"
             className="icon-button icon-button--light"
             aria-label="关闭导入弹窗"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={parsing}
           >
             <IconClose size={17} />
@@ -119,7 +126,7 @@ export function SkillImportChooserDialog({
           {error !== null && <p className="skill-modal__error" role="alert">导入解析失败：{error}</p>}
         </div>
         <div className="modal__footer skill-modal__footer">
-          <button type="button" className="button button--ghost button--small" onClick={onClose} disabled={parsing}>
+          <button type="button" className="button button--ghost button--small" onClick={requestClose} disabled={parsing}>
             取消
           </button>
         </div>
@@ -219,15 +226,20 @@ export function SkillImportReviewDialog({
   onConfirm,
 }: SkillImportReviewProps) {
   const selectedCount = review.items.filter((item) => item.selected).length;
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const requestClose = (): void => {
+    if (!applying) onClose();
+  };
+  useModalFocus({ open: true, dialogRef, onClose: requestClose });
   return createPortal(
     <div
       className="modal-backdrop skill-modal-backdrop"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !applying) onClose();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
-      <div className="modal skill-modal skill-modal--review" role="dialog" aria-modal="true" aria-labelledby="skill-review-title">
+      <div ref={dialogRef} tabIndex={-1} className="modal skill-modal skill-modal--review" role="dialog" aria-modal="true" aria-labelledby="skill-review-title">
         <div className="modal__header skill-modal__header">
           <div>
             <div className="modal__eyebrow">CONFIRM IMPORT</div>
@@ -240,7 +252,7 @@ export function SkillImportReviewDialog({
             type="button"
             className="icon-button icon-button--light"
             aria-label="关闭导入确认弹窗"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={applying}
           >
             <IconClose size={17} />

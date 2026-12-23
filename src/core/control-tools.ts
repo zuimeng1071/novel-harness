@@ -6,6 +6,8 @@ import { newId } from './ids.js';
 import { PLAN_EXIT_TOOL_DESCRIPTION, validatePlanMarkdown } from './plan.js';
 import type { HarnessRepository } from './repository.js';
 import { createSubagentTool } from './subagent.js';
+import { appendWorkEvent } from './events.js';
+import { checkGoalCompletionEvidence } from './gates.js';
 import { TODO_CONTENT_MAX_CHARS, TODOS_MAX_ITEMS, todoCounts, validateTodos } from './todos.js';
 import type { GoalState, ModelSettings, TodoItem } from './types.js';
 import type { WorkspaceBinding } from './tools.js';
@@ -90,7 +92,7 @@ export function createControlTools(options: ControlToolOptions) {
     }),
 
     update_goal: tool({
-      description: `更新当前长期目标，必须先用 get_goal 读取并带上精确的 goalId 与 revision（revision 过期会被拒绝）。action：edit（改 objective/maxGoalRounds，只能作者直接轮次）、pause/resume（作者直接轮次）、complete（有可验证证据证明目标已完成）、blocked（同一具体阻塞连续至少 3 轮才可；需 blockedReason）。自动续行轮次只允许 complete 或 blocked。`,
+      description: `更新当前长期目标，必须先用 get_goal 读取并带上精确的 goalId 与 revision（revision 过期会被拒绝）。action：edit（改 objective/maxGoalRounds，只能作者直接轮次）、pause/resume（作者直接轮次）、complete（有可验证证据证明目标已完成；代码会硬校验：会话绑定作品且有章节时，最新章账本必须已更新且没有待处理的高严重度审稿批注，否则拒绝且不改目标状态）、blocked（同一具体阻塞连续至少 3 轮才可；需 blockedReason）。自动续行轮次只允许 complete 或 blocked。`,
       inputSchema: z.object({
         goalId: z.string().min(1),
         revision: z.number().int().min(1),
@@ -115,6 +117,7 @@ export function createControlTools(options: ControlToolOptions) {
         }
         const now = Date.now();
         let next: GoalState;
+        let completedLatestChapter: number | null = null;
         if (action === 'edit') {
           const cleanObjective = (objective ?? '').replace(/\s+/g, ' ').trim();
           if (cleanObjective === '' && maxGoalRounds === undefined) {
@@ -138,6 +141,13 @@ export function createControlTools(options: ControlToolOptions) {
           const { blockedReason: _old, ...rest } = current;
           next = { ...rest, phase: 'active', revision: current.revision + 1, updatedAt: now };
         } else if (action === 'complete') {
+          const evidence = await checkGoalCompletionEvidence(repo, session);
+          if (!evidence.ok) {
+            return rejection(
+              `目标尚不能标记完成（原目标保持 ${current.phase}，revision ${current.revision}）：${evidence.reasons.join('；')}。补齐证据后再调用 update_goal(complete)。`,
+            );
+          }
+          completedLatestChapter = evidence.latestChapterNo;
           const { blockedReason: _old, ...rest } = current;
           next = { ...rest, phase: 'complete', revision: current.revision + 1, updatedAt: now };
         } else {
@@ -150,6 +160,18 @@ export function createControlTools(options: ControlToolOptions) {
           next = { ...current, phase: 'blocked', blockedReason: reason, revision: current.revision + 1, updatedAt: now };
         }
         await saveGoal(next);
+        if (action === 'complete' && session.workspaceId !== null) {
+          await appendWorkEvent(repo, {
+            workId: session.workspaceId,
+            type: 'goal_completed',
+            summary: `长期目标完成：${current.objective}`,
+            data: {
+              goalId: next.id,
+              revision: next.revision,
+              latestChapterNo: completedLatestChapter,
+            },
+          });
+        }
         return JSON.stringify({ goal: goalSnapshot(next) }, null, 2);
       },
     }),
@@ -167,6 +189,14 @@ export function createControlTools(options: ControlToolOptions) {
         await repo.updateSession(sessionId, {
           planReview: { plan: plan.trim(), submittedAt: Date.now() },
         });
+        if (session.workspaceId !== null) {
+          await appendWorkEvent(repo, {
+            workId: session.workspaceId,
+            type: 'plan_submitted',
+            summary: `提交计划等待作者审阅（${plan.trim().length} 字）`,
+            data: { sessionId, chars: plan.trim().length },
+          });
+        }
         return '计划已提交，等待作者审阅。本轮不要继续执行计划或修改作品；作者批准后的下一轮才会解除计划模式。';
       },
     }),

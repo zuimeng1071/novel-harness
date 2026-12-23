@@ -44,6 +44,9 @@ import { resolvePlatformFetch } from '../platform/fetch.js';
 import { EnumSelect } from './Select.js';
 import { SettingsParameters } from './SettingsParameters.js';
 import { SkillsSettings } from './SkillsSettings.js';
+import { confirmDiscardDraft, isSettingsDirty } from './dirty-state.js';
+import { useModalFocus } from './modal-focus.js';
+import { nextTabIndexForKey } from './tabs.js';
 import { InfoTip } from './InfoTip.js';
 import { BACK_PRIORITY_SETTINGS, useBackLayer } from './back-navigation.js';
 import {
@@ -669,10 +672,18 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
   const testTokenRef = useRef(0);
   const fetchTokenRef = useRef(0);
   const skillModalOpenRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const handleSkillModalChange = useCallback((open: boolean): void => {
     skillModalOpenRef.current = open;
   }, []);
-  useBackLayer(open, onClose, BACK_PRIORITY_SETTINGS);
+  const dirty = isSettingsDirty(draft, draftPreferences, catalog, preferences);
+  const requestClose = (): void => {
+    if (saving) return;
+    if (!confirmDiscardDraft('设置', dirty)) return;
+    onClose();
+  };
+  useBackLayer(open, requestClose, BACK_PRIORITY_SETTINGS);
+  useModalFocus({ open, dialogRef, onClose: requestClose });
 
   useEffect(() => {
     if (!open) {
@@ -696,15 +707,6 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
     skillModalOpenRef.current = false;
     configVersionRef.current += 1;
   }, [open, catalog, preferences]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const onKey = (event: globalThis.KeyboardEvent): void => {
-      if (event.key === 'Escape' && !skillModalOpenRef.current) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -977,10 +979,10 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
       className="modal-backdrop"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
-      <div className="modal settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div ref={dialogRef} tabIndex={-1} className="modal settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div className="modal__header settings-dialog__header">
           <div>
             <div className="modal__eyebrow">HARNESS SETTINGS</div>
@@ -989,7 +991,7 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
               <InfoTip label="设置说明">模型连接、思考强度、对话参数与全局 Skills（不止文风；按模式适用、可用 /命令 显式调用或由模型按需加载）。所有配置保存在本机 IndexedDB；左下角模型入口也可打开本面板。</InfoTip>
             </h2>
           </div>
-          <button type="button" className="icon-button icon-button--light" aria-label="关闭设置" onClick={onClose}>
+          <button type="button" className="icon-button icon-button--light" aria-label="关闭设置" onClick={requestClose} disabled={saving}>
             <IconClose size={18} />
           </button>
         </div>
@@ -1003,7 +1005,18 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
               key={tab.id}
               aria-selected={activeTab === tab.id}
               aria-controls={`settings-panel-${tab.id}`}
+              tabIndex={activeTab === tab.id ? 0 : -1}
               className={`settings-tabs__tab${activeTab === tab.id ? ' settings-tabs__tab--active' : ''}`}
+              onKeyDown={(event) => {
+                const currentIndex = SETTINGS_TABS.findIndex((item) => item.id === tab.id);
+                const nextIndex = nextTabIndexForKey(event.key, currentIndex, SETTINGS_TABS.length);
+                if (nextIndex === null) return;
+                event.preventDefault();
+                const nextId = SETTINGS_TABS[nextIndex]!.id;
+                setActiveTab(nextId);
+                setSaveError(null);
+                document.getElementById(`settings-tab-${nextId}`)?.focus();
+              }}
               onClick={() => {
                 setActiveTab(tab.id);
                 setSaveError(null);
@@ -1104,7 +1117,7 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
           </div>
         )}
         <div className="modal__footer settings-dialog__footer">
-          <button type="button" className="button button--ghost" onClick={onClose}>取消</button>
+            <button type="button" className="button button--ghost" onClick={requestClose}>取消</button>
           <button type="button" className="button button--primary" disabled={saving} onClick={() => void handleSave()}>
             {saving ? '保存中…' : '保存并使用'}
           </button>

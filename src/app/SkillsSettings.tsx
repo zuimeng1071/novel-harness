@@ -446,7 +446,7 @@ export function SkillsSettings({ repo, onModalChange }: SkillsSettingsProps) {
                               })
                             }
                           >
-                            {showRaw ? 'MD 预览' : '看原文'}
+            {showRaw ? '返回预览' : '查看原文'}
                           </button>
                         </div>
                         {showRaw ? (

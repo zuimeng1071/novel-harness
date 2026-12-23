@@ -8,7 +8,13 @@ import {
   ENTITY_KIND_LABELS,
   ENTITY_MAX_PER_WORK,
   ENTITY_NAME_MAX_CHARS,
+  ENTITY_STATE_EVENT_CONTENT_MAX_CHARS,
+  ENTITY_STATE_EVENTS_MAX_COUNT,
+  ENTITY_STATE_EVENT_SCENE_MAX_CHARS,
+  ENTITY_STATE_MODE_LABELS,
   ENTITY_SUMMARY_MAX_CHARS,
+  entityStateAsOf,
+  validateEntityStateEvent,
   findEntityConflict,
   formatEntityDetail,
   formatEntityIndexLine,
@@ -21,7 +27,21 @@ import {
   validateForeshadowContent,
   validateForeshadowResolution,
 } from './foreshadows.js';
+import { findChapterContract, renderChapterContractForPrompt } from './chapter-contract.js';
+import { CHAPTER_PLAN_CONFLICT_LABELS, checkChapterPlan } from './chapter-plan-check.js';
+import { nextChapterNo } from './workspace.js';
 import { newId } from './ids.js';
+import { appendWorkEvent } from './events.js';
+import { setEntityLock } from './entity-actions.js';
+import {
+  formatMemoryBlockLine,
+  MEMORY_BLOCKS_MAX_PER_WORK,
+  MEMORY_CONTENT_MAX_CHARS,
+  MEMORY_KEY_MAX_CHARS,
+  MEMORY_SECTION_LABELS,
+  MEMORY_SUBJECT_MAX_CHARS,
+  validateMemoryBlockRecord,
+} from './memory-blocks.js';
 import type { HarnessRepository } from './repository.js';
 import {
   normalizeSkillResourcePath,
@@ -31,7 +51,15 @@ import {
 } from './skills.js';
 import { sessionModeLabel, skillAppliesToSessionMode } from './session-mode.js';
 import type { WorkspaceBinding } from './tools.js';
-import type { EntityKind, Foreshadow, SessionMode, Skill, WorkEntity } from './types.js';
+import type {
+  EntityKind,
+  EntityStateEvent,
+  Foreshadow,
+  MemoryBlock,
+  SessionMode,
+  Skill,
+  WorkEntity,
+} from './types.js';
 
 export type KnowledgePermission = 'none' | 'read' | 'write';
 
@@ -133,19 +161,20 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
   });
 
   const getEntityTool = tool({
-    description: '读取一张设定卡的完整详情（摘要、别名、硬约束/当前状态/关系/关键经历）。可用 entityId，或按名称/别名精确查找；写某角色或地点出场前先读它，避免设定漂移。',
+    description: '读取一张设定卡的完整详情（摘要、别名、硬约束/当前状态/关系/关键经历与状态时间线）。可用 entityId，或按名称/别名精确查找；写某角色或地点出场前先读它，避免设定漂移。传 asOfChapter 时只推导截至该章生效的状态事件（包含该章）。',
     inputSchema: z.object({
       entityId: z.string().optional().describe('设定 id（索引里的 entity_…）；不确定时可改用 name'),
       name: z.string().optional().describe('设定名称或别名（精确匹配，大小写不敏感）'),
+      asOfChapter: z.number().int().min(1).max(9999).optional().describe('可选：只看截至第 N 章（含）已生效的状态事件'),
     }),
-    execute: async ({ entityId, name }) => {
+    execute: async ({ entityId, name, asOfChapter }) => {
       const workId = await currentWorkId();
       if (workId === null) return workRefusal();
       let targetId = (entityId ?? '').trim();
       if (targetId !== '') {
         const entity = await repo.getEntity(workId, targetId);
         if (entity === null) return rejection(`找不到设定 ${targetId}；请先用 list_entities 查看可用 id`);
-        return formatEntityDetail(entity);
+        return formatEntityDetail(entity, asOfChapter);
       }
       const wanted = (name ?? '').trim().toLowerCase();
       if (wanted === '') return rejection('get_entity 需要提供 entityId 或 name');
@@ -160,7 +189,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
       if (matches.length > 1) {
         return rejection(`「${(name ?? '').trim()}」匹配到多张设定卡，请改用 entityId：${matches.map((item) => item.id).join('、')}`);
       }
-      return formatEntityDetail(matches[0]!);
+      return formatEntityDetail(matches[0]!, asOfChapter);
     },
   });
 
@@ -185,6 +214,11 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
       if (cleanId !== '') {
         existing = await repo.getEntity(workId, cleanId);
         if (existing === null) return rejection(`找不到要更新的设定 ${cleanId}；请先用 list_entities 查看`);
+        if (existing.locked === true) {
+          return rejection(
+            `设定卡「${existing.name}」（id: ${existing.id}）已被作者锁定，不能用 save_entity 修改名称/别名/摘要/详情。如确需改动，请作者明确要求后用 set_entity_lock 解锁；人物状态变化请用 record_entity_state 追加时间线事件。`,
+          );
+        }
         if (kind === undefined && name === undefined && aliases === undefined && summary === undefined && details === undefined) {
           return rejection('更新设定需要至少提供 kind / name / aliases / summary / details 中的一项');
         }
@@ -217,12 +251,292 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
         id: existing?.id ?? newId('entity'),
         workId,
         ...checked.value,
+        ...(existing?.stateEvents === undefined ? {} : { stateEvents: existing.stateEvents }),
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };
       await repo.putEntity(entity);
+      await appendWorkEvent(repo, {
+        workId,
+        type: 'entity_saved',
+        summary: `${existing === null ? '新建' : '更新'}设定卡 [${ENTITY_KIND_LABELS[entity.kind]}] ${entity.name}`,
+        data: { entityId: entity.id, kind: entity.kind, name: entity.name },
+      });
       const verb = existing === null ? '已新建设定卡' : '已更新设定卡';
       return `${verb} [${ENTITY_KIND_LABELS[entity.kind]}] ${entity.name}（id: ${entity.id}）。摘要：${entity.summary === '' ? '（暂无）' : entity.summary}；详情 ${entityCharCount(entity.details)} 字${entity.aliases.length > 0 ? `；别名：${entity.aliases.join('、')}` : ''}。`;
+    },
+  });
+
+  const recordEntityStateTool = tool({
+    description: `给一张已有设定卡追加一条状态事件（不覆盖旧事件、不改正文）。状态从 chapter 章起生效：mode=addition 追加一条事实（此前状态继续有效）；mode=replacement 替换此前全部生效状态（纠正被覆盖/写错的状态）。content 写清具体变化（最多 ${ENTITY_STATE_EVENT_CONTENT_MAX_CHARS} 字）；scene 可选场景/桥段标签（最多 ${ENTITY_STATE_EVENT_SCENE_MAX_CHARS} 字）。只在正文已写到或作者明确要求记录时调用；还没有这张卡先用 save_entity 创建。`,
+    inputSchema: z.object({
+      entityId: z.string().optional().describe('已有设定 id；不确定时可用 name'),
+      name: z.string().optional().describe('设定名称或别名（精确匹配）'),
+      chapter: z.number().int().min(1).max(9999).describe('状态从第几章起生效（含该章）'),
+      mode: z.enum(['addition', 'replacement']).describe('addition 追加事实；replacement 替换此前全部状态'),
+      content: z.string().max(2_000).describe(`状态事实（最多 ${ENTITY_STATE_EVENT_CONTENT_MAX_CHARS} 字）`),
+      scene: z.string().max(200).optional().describe(`可选场景/桥段标签（最多 ${ENTITY_STATE_EVENT_SCENE_MAX_CHARS} 字）`),
+    }),
+    execute: async ({ entityId, name, chapter, mode, content, scene }) => {
+      const refusal = planRefusal(binding);
+      if (refusal !== null) return refusal;
+      const workId = await currentWorkId();
+      if (workId === null) return workRefusal();
+      let target: WorkEntity | null = null;
+      const cleanId = (entityId ?? '').trim();
+      if (cleanId !== '') {
+        target = await repo.getEntity(workId, cleanId);
+        if (target === null) return rejection(`找不到设定 ${cleanId}；请先用 list_entities 查看可用 id`);
+      } else {
+        const wanted = (name ?? '').trim().toLowerCase();
+        if (wanted === '') return rejection('record_entity_state 需要提供 entityId 或 name');
+        const all = await repo.listEntities(workId);
+        const matches = all.filter(
+          (entity) =>
+            entity.name.toLowerCase() === wanted || entity.aliases.some((alias) => alias.toLowerCase() === wanted),
+        );
+        if (matches.length === 0) {
+          return rejection(`找不到名称或别名为「${(name ?? '').trim()}」的设定；请先用 list_entities 或 save_entity`);
+        }
+        if (matches.length > 1) {
+          return rejection(
+            `「${(name ?? '').trim()}」匹配到多张设定卡，请改用 entityId：${matches.map((item) => item.id).join('、')}`,
+          );
+        }
+        target = matches[0]!;
+      }
+      const checked = validateEntityStateEvent({ chapter, mode, content, scene });
+      if (!checked.ok) return rejection(checked.message);
+      const existingEvents = target.stateEvents ?? [];
+      if (existingEvents.length >= ENTITY_STATE_EVENTS_MAX_COUNT) {
+        return rejection(
+          `设定卡 ${target.name} 的状态事件已达上限 ${ENTITY_STATE_EVENTS_MAX_COUNT} 条；可另建一张新卡或把早期状态整理进详情`,
+        );
+      }
+      const now = Date.now();
+      const event: EntityStateEvent = {
+        id: newId('state'),
+        ...checked.value,
+        createdAt: now,
+      };
+      const updated: WorkEntity = {
+        ...target,
+        stateEvents: [...existingEvents, event],
+        updatedAt: now,
+      };
+      await repo.putEntity(updated);
+      await appendWorkEvent(repo, {
+        workId,
+        type: 'entity_state_recorded',
+        summary: `记录状态事件 ${target.name} · 第 ${event.chapter} 章 [${ENTITY_STATE_MODE_LABELS[event.mode]}] ${event.content}`,
+        data: {
+          entityId: target.id,
+          stateEventId: event.id,
+          chapter: event.chapter,
+          mode: event.mode,
+        },
+      });
+      const view = entityStateAsOf(updated);
+      return `已记录状态事件（${target.name} · 第 ${event.chapter} 章 · ${ENTITY_STATE_MODE_LABELS[event.mode]}）：${event.content}。最新推导状态：${view.activeFacts.join('；') || '（无生效事实）'}。`;
+    },
+  });
+
+  const setEntityLockTool = tool({
+    description: `锁定或解锁一张设定卡（只有作者明确要求锁定/解锁时才调用，不要自行决定）。locked=true 后 save_entity 不能修改该卡的名称/别名/摘要/详情（硬拒绝）；record_entity_state 的状态事件仍可追加，时间线独立于静态设定。locked=false 解锁。用 entityId 或 name（精确名称/别名，必须唯一匹配）指定。`,
+    inputSchema: z.object({
+      entityId: z.string().optional().describe('设定 id；不确定时可用 name'),
+      name: z.string().optional().describe('设定名称或别名（精确匹配）'),
+      locked: z.boolean().describe('true 锁定；false 解锁'),
+    }),
+    execute: async ({ entityId, name, locked }) => {
+      const refusal = planRefusal(binding);
+      if (refusal !== null) return refusal;
+      const workId = await currentWorkId();
+      if (workId === null) return workRefusal();
+      let target: WorkEntity | null = null;
+      const cleanId = (entityId ?? '').trim();
+      if (cleanId !== '') {
+        target = await repo.getEntity(workId, cleanId);
+        if (target === null) return rejection(`找不到设定 ${cleanId}；请先用 list_entities 查看可用 id`);
+      } else {
+        const wanted = (name ?? '').trim().toLowerCase();
+        if (wanted === '') return rejection('set_entity_lock 需要提供 entityId 或 name');
+        const all = await repo.listEntities(workId);
+        const matches = all.filter(
+          (entity) =>
+            entity.name.toLowerCase() === wanted || entity.aliases.some((alias) => alias.toLowerCase() === wanted),
+        );
+        if (matches.length === 0) {
+          return rejection(`找不到名称或别名为「${(name ?? '').trim()}」的设定；请先用 list_entities 查看`);
+        }
+        if (matches.length > 1) {
+          return rejection(
+            `「${(name ?? '').trim()}」匹配到多张设定卡，请改用 entityId：${matches.map((item) => item.id).join('、')}`,
+          );
+        }
+        target = matches[0]!;
+      }
+      const currentlyLocked = target.locked === true;
+      if (currentlyLocked === locked) {
+        return `设定卡「${target.name}」（id: ${target.id}）已经是${locked ? '锁定' : '未锁定'}状态，无需变更。`;
+      }
+      await setEntityLock(repo, workId, target, locked);
+      return `已${locked ? '锁定' : '解锁'}设定卡 [${ENTITY_KIND_LABELS[target.kind]}] ${target.name}（id: ${target.id}）。${locked ? '之后 save_entity 对该卡的修改会被拒绝；人物/地点状态变化请用 record_entity_state 记录时间线事件。' : '现在可用 save_entity 修改。'}`;
+    },
+  });
+
+  const listStoryMemoryTool = tool({
+    description: `列出当前绑定作品的长期记忆块（分区：人物/物品/时间线/伏笔/未决冲突，每条带来源章）。可按 section、subject（对象名/属性名包含匹配）、asOfChapter（只看来源章 ≤ 该章）过滤。写章前需要回忆前文事实、物品数量、人物状态、时间线或未决冲突时调用；每轮上下文的 <story_memory> 只是最近摘要。`,
+    inputSchema: z.object({
+      section: z
+        .enum(['character', 'item', 'timeline', 'foreshadow', 'conflict'])
+        .optional()
+        .describe('可选：只看某个记忆分区'),
+      subject: z.string().max(120).optional().describe('可选：对象名或属性名包含的文字'),
+      asOfChapter: z.number().int().min(1).max(9999).optional().describe('可选：只看来源章 ≤ 该章（含）的记忆'),
+    }),
+    execute: async ({ section, subject, asOfChapter }) => {
+      const workId = await currentWorkId();
+      if (workId === null) return workRefusal();
+      const all = await repo.listMemoryBlocks(workId);
+      const wanted = (subject ?? '').trim().toLowerCase();
+      const filtered = all.filter((block) => {
+        if (section !== undefined && block.section !== section) return false;
+        if (asOfChapter !== undefined && block.sourceChapter > asOfChapter) return false;
+        if (wanted === '') return true;
+        return (
+          block.subject.toLowerCase().includes(wanted) ||
+          (block.key ?? '').toLowerCase().includes(wanted) ||
+          block.content.toLowerCase().includes(wanted)
+        );
+      });
+      if (filtered.length === 0) {
+        return all.length === 0
+          ? '当前作品还没有长期记忆块。写完一章或确认事实变化后，用 record_story_memory 或在 write_chapter 的 memoryUpdates 中记录（带来源章）。'
+          : `没有符合条件的长期记忆块（当前共 ${all.length} 条）；可放宽分区/对象/章节过滤。`;
+      }
+      const lines = filtered.map(formatMemoryBlockLine);
+      const visible = lines.slice(0, 80);
+      if (lines.length > visible.length) {
+        visible.push(`（还有 ${lines.length - visible.length} 条未列出，可用分区/对象/asOfChapter 缩小范围）`);
+      }
+      return `当前作品的长期记忆块（${filtered.length} 条）：\n${visible.join('\n')}`;
+    },
+  });
+
+  const recordStoryMemoryTool = tool({
+    description: `记录一条带来源章的长期记忆块（不改正文、不覆盖旧块）。section：character=人物状态/关系/能力，item=物品/数量/归属，timeline=时间/地点/季节进度，foreshadow=伏笔线索状态，conflict=未决冲突；subject 是对象名（如「林青」「筑基丹」）；key 可选属性名（如「当前状态」「数量」）；content 写清事实（最多 ${MEMORY_CONTENT_MAX_CHARS} 字）；sourceChapter 是事实来源章（1–9999）。只在正文已写到或作者明确要求记录时调用；写章时优先随 write_chapter 的 memoryUpdates 一起提交。每部作品最多 ${MEMORY_BLOCKS_MAX_PER_WORK} 条。`,
+    inputSchema: z.object({
+      section: z.enum(['character', 'item', 'timeline', 'foreshadow', 'conflict']).describe('记忆分区'),
+      subject: z.string().max(120).describe(`对象名（最多 ${MEMORY_SUBJECT_MAX_CHARS} 字）`),
+      key: z.string().max(80).optional().describe(`可选属性名（最多 ${MEMORY_KEY_MAX_CHARS} 字）`),
+      content: z.string().max(1_000).describe(`记忆内容（最多 ${MEMORY_CONTENT_MAX_CHARS} 字）`),
+      sourceChapter: z.number().int().min(1).max(9999).describe('来源章（该事实在哪一章出现/生效）'),
+    }),
+    execute: async ({ section, subject, key, content, sourceChapter }) => {
+      const refusal = planRefusal(binding);
+      if (refusal !== null) return refusal;
+      const workId = await currentWorkId();
+      if (workId === null) return workRefusal();
+      const checked = validateMemoryBlockRecord({ section, subject, key, content, sourceChapter });
+      if (!checked.ok) return rejection(checked.message);
+      const all = await repo.listMemoryBlocks(workId);
+      const duplicate = all.find(
+        (block) =>
+          block.section === checked.value.section &&
+          block.subject === checked.value.subject &&
+          (block.key ?? '') === (checked.value.key ?? '') &&
+          block.sourceChapter === checked.value.sourceChapter &&
+          block.content === checked.value.content,
+      );
+      if (duplicate !== undefined) {
+        return `这条长期记忆已存在（id: ${duplicate.id}）：${formatMemoryBlockLine(duplicate).slice(2)}`;
+      }
+      if (all.length >= MEMORY_BLOCKS_MAX_PER_WORK) {
+        return rejection(
+          `长期记忆块已达上限 ${MEMORY_BLOCKS_MAX_PER_WORK} 条；请合并重复条目或改用作品文档/设定卡（当前没有删除工具，可用 list_story_memory 检查）`,
+        );
+      }
+      const now = Date.now();
+      const block: MemoryBlock = {
+        id: newId('memory'),
+        workId,
+        ...checked.value,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await repo.putMemoryBlock(block);
+      await appendWorkEvent(repo, {
+        workId,
+        type: 'memory_recorded',
+        summary: `记录长期记忆 [${MEMORY_SECTION_LABELS[block.section]}] ${block.subject}${block.key === undefined ? '' : ` · ${block.key}`}：${block.content}（来源第 ${block.sourceChapter} 章）`,
+        data: {
+          memoryId: block.id,
+          section: block.section,
+          subject: block.subject,
+          sourceChapter: block.sourceChapter,
+        },
+      });
+      return `已记录长期记忆（[${MEMORY_SECTION_LABELS[block.section]}] ${block.subject}${block.key === undefined ? '' : ` · ${block.key}`}，来源第 ${block.sourceChapter} 章）：${block.content}（id: ${block.id}）。`;
+    },
+  });
+
+  const checkChapterPlanTool = tool({
+    description: `写前校验章纲（只读，不改章纲/正文/长期记忆）。按长期记忆块与伏笔看板机械检查：(1) 物品数量类记忆（key 含「数量/库存/剩余」等，content 含数字）与章纲里“数字+量词+物品”或“物品：数字”是否冲突；(2) 关联伏笔是否找不到、还没登记埋设章、埋设章晚于当前章、已回收仍被当未回收、或久未回收。outline 可传尚未保存的章纲草稿（最多 4000 字）；不传则读取已保存的本章契约 outlines/NNN-*.md。只覆盖可机械判定的规则，不检查语义连贯、人物动机、时间线与文风。`,
+    inputSchema: z.object({
+      chapterNo: z.number().int().min(1).max(9999).optional().describe('准备写的章号；不传取下一章'),
+      outline: z.string().max(4_000).optional().describe('可选：未保存的章纲/契约草稿文字；不传读取已保存契约'),
+    }),
+    execute: async ({ chapterNo, outline }) => {
+      const workId = await currentWorkId();
+      if (workId === null) return workRefusal();
+      const docs = await repo.listDocuments(workId);
+      const no = chapterNo ?? nextChapterNo(docs);
+      if (!Number.isInteger(no) || no < 1 || no > 9999) return rejection('章号需为 1–9999 的整数');
+      const draft = (outline ?? '').replace(/\r\n/g, '\n').trim();
+      if (Array.from(draft).length > 4_000) return rejection('outline 章纲草稿最多 4000 字');
+      const hit = findChapterContract(docs, no);
+      let planText: string;
+      let refs: string[];
+      let source: string;
+      if (draft !== '') {
+        planText = draft;
+        refs = [];
+        source = '传入的章纲草稿';
+      } else if (hit !== null) {
+        planText = renderChapterContractForPrompt(hit.contract);
+        refs = hit.contract.foreshadows ?? [];
+        source = hit.doc.path;
+      } else {
+        return `第 ${no} 章还没有可校验的章纲契约（outlines/${String(no).padStart(3, '0')}-*.md），也没有传入 outline 草稿。先用 save_chapter_outline 保存章纲或传入未保存的 outline，再运行写前校验。`;
+      }
+      const [memoryBlocks, foreshadows] = await Promise.all([
+        repo.listMemoryBlocks(workId),
+        repo.listForeshadows(workId),
+      ]);
+      const result = checkChapterPlan({
+        chapterNo: no,
+        planText,
+        memoryBlocks,
+        foreshadows,
+        foreshadowRefs: refs,
+      });
+      const lines = [
+        `写前校验 · 第 ${no} 章（依据：${source}；只读，不改章纲/正文/记忆）`,
+        `已检查：长期记忆 ${result.checkedMemoryBlocks} 条（截至第 ${no - 1} 章；忽略未来记忆 ${result.ignoredFutureMemoryBlocks} 条），关联伏笔 ${result.checkedForeshadows} 项。`,
+      ];
+      if (result.conflicts.length > 0) {
+        lines.push(`发现 ${result.conflicts.length} 条需在写前确认的冲突/风险：`);
+        for (const conflict of result.conflicts) {
+          lines.push(`- [${CHAPTER_PLAN_CONFLICT_LABELS[conflict.code]}] ${conflict.message}`);
+        }
+      } else {
+        lines.push('未发现可机械判定的冲突或风险。');
+      }
+      lines.push(
+        '边界：只检查物品数量（记忆 key 含数量/库存等且章纲写出数字+量词或“物品：数字”）与关联伏笔状态；不判断语义连贯、人物动机、时间线与文风。冲突清单仅供改章纲/记忆前确认，不自动修改任何内容。',
+      );
+      return lines.join('\n');
     },
   });
 
@@ -308,6 +622,12 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
         updatedAt: now,
       };
       await repo.putForeshadow(item);
+      await appendWorkEvent(repo, {
+        workId,
+        type: 'foreshadow_saved',
+        summary: `${existing === null ? '记录' : '更新'}伏笔 ${item.id}${item.plantedChapter === null ? '' : `（埋设第 ${item.plantedChapter} 章）`}：${item.content}`,
+        data: { foreshadowId: item.id, plantedChapter: item.plantedChapter },
+      });
       const verb = existing === null ? '已记录伏笔' : '已更新伏笔';
       const chapterText = item.plantedChapter === null ? '' : `，埋设第 ${item.plantedChapter} 章`;
       return `${verb}（id: ${item.id}${chapterText}）：${item.content}`;
@@ -347,6 +667,12 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
         updatedAt: Date.now(),
       };
       await repo.putForeshadow(item);
+      await appendWorkEvent(repo, {
+        workId,
+        type: 'foreshadow_resolved',
+        summary: `回收伏笔 ${item.id}${item.resolvedChapter === null ? '' : `（第 ${item.resolvedChapter} 章）`}：${item.content}`,
+        data: { foreshadowId: item.id, resolvedChapter: item.resolvedChapter },
+      });
       const chapterText = item.resolvedChapter === null ? '' : `（回收第 ${item.resolvedChapter} 章）`;
       return `已回收伏笔 ${item.id}${chapterText}：${item.content} → ${item.resolution}`;
     },
@@ -429,9 +755,21 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
 
   return {
     ...(access.entities !== 'none'
-      ? { list_entities: listEntitiesTool, get_entity: getEntityTool }
+      ? {
+          list_entities: listEntitiesTool,
+          get_entity: getEntityTool,
+          list_story_memory: listStoryMemoryTool,
+          check_chapter_plan: checkChapterPlanTool,
+        }
       : {}),
-    ...(access.entities === 'write' ? { save_entity: saveEntityTool } : {}),
+    ...(access.entities === 'write'
+      ? {
+          save_entity: saveEntityTool,
+          record_entity_state: recordEntityStateTool,
+          set_entity_lock: setEntityLockTool,
+          record_story_memory: recordStoryMemoryTool,
+        }
+      : {}),
     ...(access.foreshadows !== 'none' ? { list_foreshadows: listForeshadowsTool } : {}),
     ...(access.foreshadows === 'write' ? { save_foreshadow: saveForeshadowTool } : {}),
     ...(access.resolveForeshadows ? { resolve_foreshadow: resolveForeshadowTool } : {}),

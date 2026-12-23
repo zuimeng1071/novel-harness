@@ -1,9 +1,14 @@
 import type {
   AttachmentRef,
+  ChapterSnapshot,
+  ContextManifest,
+  ContextPins,
   Foreshadow,
   GoalState,
+  MemoryBlock,
   ModelSettings,
   PlanReview,
+  ReviewAnnotation,
   Session,
   SessionMode,
   Skill,
@@ -12,6 +17,7 @@ import type {
   StoredMessage,
   TodoItem,
   Work,
+  WorkEvent,
   WorkEntity,
 } from './types.js';
 import type { ModelCatalog } from './model-catalog.js';
@@ -31,6 +37,8 @@ export interface UpdateSessionPatch {
   contextSummary?: string;
   contextCutoffMessageId?: string;
   contextCompactedAt?: number;
+  contextPins?: ContextPins | null;
+  contextManifest?: ContextManifest | null;
   goal?: GoalState | null;
   planMode?: boolean;
   planReview?: PlanReview | null;
@@ -123,6 +131,27 @@ export interface HarnessRepository {
   getForeshadow(workId: string, foreshadowId: string): Promise<Foreshadow | null>;
   putForeshadow(foreshadow: Foreshadow): Promise<void>;
   deleteForeshadow(workId: string, foreshadowId: string): Promise<void>;
+
+  /** 作品级分区长期记忆块：以 workId 隔离；按分区、来源章、创建时间排序。 */
+  listMemoryBlocks(workId: string): Promise<MemoryBlock[]>;
+  getMemoryBlock(workId: string, blockId: string): Promise<MemoryBlock | null>;
+  putMemoryBlock(block: MemoryBlock): Promise<void>;
+  deleteMemoryBlock(workId: string, blockId: string): Promise<void>;
+
+  /** 正文快照：按作品隔离，返回按创建时间倒序（最新在前）；可按 path 过滤。 */
+  listChapterSnapshots(workId: string, path?: string): Promise<ChapterSnapshot[]>;
+  getChapterSnapshot(workId: string, snapshotId: string): Promise<ChapterSnapshot | null>;
+  putChapterSnapshot(snapshot: ChapterSnapshot): Promise<void>;
+  deleteChapterSnapshot(workId: string, snapshotId: string): Promise<void>;
+
+  /** 作品关键事件日志：只追加；按 createdAt、id 升序返回。 */
+  appendWorkEvent(event: WorkEvent): Promise<void>;
+  listWorkEvents(workId: string): Promise<WorkEvent[]>;
+
+  /** 作品级审稿批注：按 workId 隔离；按创建时间、id 升序返回，可按 path 过滤。 */
+  listReviewAnnotations(workId: string, path?: string): Promise<ReviewAnnotation[]>;
+  getReviewAnnotation(workId: string, annotationId: string): Promise<ReviewAnnotation | null>;
+  putReviewAnnotation(annotation: ReviewAnnotation): Promise<void>;
 
   /** 全局 Skills（不随作品删除）：name 即 /命令 与 load_skill(name)，按模式多选适用。 */
   listSkills(): Promise<Skill[]>;

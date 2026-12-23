@@ -40,7 +40,7 @@ export function TaskStatusBar({
   const todoSummary = todoCounts(todos);
 
   return (
-    <div className="task-status">
+    <div className="task-status" role="region" aria-label="任务与目标状态">
       {planMode && (
         <div className="task-chip task-chip--plan">
           <IconList size={14} />
@@ -55,7 +55,7 @@ export function TaskStatusBar({
       {goal !== null && (
         <div className={`task-chip task-chip--goal${goal.phase === 'active' && goalArmed ? ' task-chip--live' : ''}`}>
           <IconTarget size={14} />
-          <span className="task-chip__label">
+          <span className="task-chip__label" role="status" aria-live="polite">
             目标 · {GOAL_PHASE_LABELS[goal.phase]}
             {goal.phase === 'active' && !goalArmed ? '（待继续）' : ''}
           </span>

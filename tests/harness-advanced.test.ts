@@ -283,7 +283,7 @@ describe('context compaction', () => {
       createdAt: 4,
     });
 
-    let seenPrompt = '';
+    const seenPrompts: string[] = [];
     const result = await compactSessionContext({
       repo,
       session,
@@ -292,13 +292,14 @@ describe('context compaction', () => {
       contextWindowTokens: 32_000,
       thresholdPercent: 50,
       summarize: async ({ prompt }) => {
-        seenPrompt = prompt ?? '';
+        seenPrompts.push(prompt ?? '');
         return '自动摘要：保留了旧决定。';
       },
     });
     expect(result.compacted).toBe(true);
-    expect(seenPrompt).toContain('旧一');
-    expect(seenPrompt).toContain('旧回答一');
+    expect(seenPrompts.length).toBeGreaterThan(1);
+    expect(seenPrompts.join('\n')).toContain('旧一');
+    expect(seenPrompts.join('\n')).toContain('旧回答一');
     const fresh = (await repo.getSession(session.id))!;
     expect(fresh.contextCutoffMessageId).toBe('a1');
     const visible = messagesAfterCutoff(await repo.listMessages(session.id), fresh);
@@ -357,7 +358,7 @@ describe('context compaction', () => {
     });
 
     expect(result.error).toBeNull();
-    expect(summarizeCalls).toBe(1);
+    expect(summarizeCalls).toBeGreaterThan(1);
     const fresh = (await repo.getSession(session.id))!;
     expect(fresh.contextSummary).toContain('拿到残页');
     expect(requestBody).not.toBeNull();

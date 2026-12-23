@@ -88,6 +88,7 @@ export function InfoTip({ label, children, className = '' }: InfoTipProps) {
         aria-label={`查看说明：${label}`}
         aria-expanded={open}
         aria-controls={open ? id : undefined}
+        aria-describedby={open ? id : undefined}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();

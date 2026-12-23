@@ -23,6 +23,13 @@ export const DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT = 60;
 /** 中文写作场景的粗估系数（约 0.6 token/汉字），用于占用与阈值估算，不用于计费。 */
 export const TOKENS_PER_CHAR_ESTIMATE = 0.6;
 
+/** 发送历史时为 system、工具 schema、动态工作区上下文与输出预留的 token 粗估。 */
+export const SEND_RESERVED_TOKENS = 6_000;
+/** 预留最多占阈值比例，避免小窗口被固定预留吃掉全部历史预算。 */
+export const SEND_RESERVED_MAX_RATIO = 0.25;
+/** 任何窗口下至少为最近历史保留的 token 粗估。 */
+export const SEND_HISTORY_MIN_TOKENS = 1_000;
+
 /** 规范化上下文窗口 tokens：非有限/非正数回退 fallback，并夹在 8K–2M 之间取整。 */
 export function normalizeContextWindowTokens(
   value: unknown,
@@ -90,4 +97,19 @@ export function autoCompactThresholdTokens(windowTokens: number, thresholdPercen
   const window = normalizeContextWindowTokens(windowTokens);
   const percent = normalizeAutoCompactThresholdPercent(thresholdPercent);
   return Math.max(1, Math.floor((window * percent) / 100));
+}
+
+/**
+ * 发送历史可用的 token 预算：窗口 × 阈值百分比，再预留 system/工具/动态上下文/输出。
+ * 小窗口时预留最多占阈值 25%；大窗口时预留封顶 SEND_RESERVED_TOKENS，历史随窗口增长。
+ */
+export function sendHistoryTokensBudget(windowTokens: number, thresholdPercent: number): number {
+  const thresholdTokens = autoCompactThresholdTokens(windowTokens, thresholdPercent);
+  const reserve = Math.min(SEND_RESERVED_TOKENS, Math.floor(thresholdTokens * SEND_RESERVED_MAX_RATIO));
+  return Math.max(SEND_HISTORY_MIN_TOKENS, thresholdTokens - reserve);
+}
+
+/** 发送历史可用的字符预算（与 token 粗估系数互换，供分页读取与 trimMessagesForModel 使用）。 */
+export function sendHistoryCharBudget(windowTokens: number, thresholdPercent: number): number {
+  return estimatedCharsForTokens(sendHistoryTokensBudget(windowTokens, thresholdPercent));
 }

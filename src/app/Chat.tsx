@@ -24,11 +24,16 @@ import { UsageBar } from './UsageBar.js';
 import { TaskStatusBar, type GoalAction } from './TaskStatusBar.js';
 import { PlanReviewPanel } from './PlanReviewPanel.js';
 import { CHAT_LOAD_OLDER_TOP_PX, resolveScrollFollow } from './chat-scroll.js';
+import { browserDraftStorage, loadSessionDraft, saveSessionDraft, type SessionDraft } from './draft-storage.js';
+import { isCompactTouchComposer, shouldSubmitOnEnter } from './composer-keys.js';
+import { authorFriendlyError, isUnboundWorkError } from './message-errors.js';
 import {
   IconAlert,
   IconArrowUp,
+  IconBook,
   IconClose,
   IconFileText,
+  IconList,
   IconPaperclip,
   IconPlug,
   IconRefresh,
@@ -107,10 +112,19 @@ export function Chat({
   olderLoadError = null,
   onLoadOlder,
 }: ChatProps) {
-  const [draft, setDraft] = useState('');
-  const [pending, setPending] = useState<AttachmentInput[]>([]);
+  const initialDraftRef = useRef<SessionDraft | null>(null);
+  if (initialDraftRef.current === null) {
+    initialDraftRef.current = loadSessionDraft(browserDraftStorage(), sessionId);
+  }
+  const [draft, setDraft] = useState(initialDraftRef.current.draft);
+  const [pending, setPending] = useState<AttachmentInput[]>(initialDraftRef.current.pending);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [touchComposerLayout, setTouchComposerLayout] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    return isCompactTouchComposer(window.innerWidth, coarse);
+  });
   const [dismissedPlanAt, setDismissedPlanAt] = useState<number | null>(null);
   const [slashSkills, setSlashSkills] = useState<Skill[]>([]);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -156,7 +170,9 @@ export function Chat({
   }, []);
 
   useEffect(() => {
-    setPending([]);
+    const restored = loadSessionDraft(browserDraftStorage(), sessionId);
+    setDraft(restored.draft);
+    setPending(restored.pending);
     setAttachError(null);
     setDismissedPlanAt(null);
     setSlashDismissedFor(null);
@@ -170,7 +186,27 @@ export function Chat({
     setHasNewWhileAway(false);
     setLocalOlderError(null);
     scrollToBottom();
+    requestAnimationFrame(resizeTextarea);
   }, [sessionId, scrollToBottom]);
+
+  useEffect(() => {
+    saveSessionDraft(browserDraftStorage(), sessionId, draft, pending);
+  }, [sessionId, draft, pending]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const media = typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
+    const update = (): void => {
+      setTouchComposerLayout(isCompactTouchComposer(window.innerWidth, media?.matches === true));
+    };
+    update();
+    window.addEventListener('resize', update);
+    media?.addEventListener?.('change', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      media?.removeEventListener?.('change', update);
+    };
+  }, []);
 
   const slashActive = !running && !sending && draft.startsWith('/') && !/\s/.test(draft) && draft !== slashDismissedFor;
 
@@ -361,7 +397,19 @@ export function Chat({
         return;
       }
     }
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (
+      shouldSubmitOnEnter(
+        {
+          key: event.key,
+          shiftKey: event.shiftKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          altKey: event.altKey,
+          isComposing: event.nativeEvent.isComposing,
+        },
+        { isTouchLayout: touchComposerLayout },
+      )
+    ) {
       event.preventDefault();
       void submit();
     }
@@ -422,6 +470,8 @@ export function Chat({
   const canSend = (draft.trim() !== '' || pending.length > 0) && !sending;
   const slashItems = slashActive ? filterSlashItems(draft, slashSkills, mode) : [];
   const activeSlashIndex = slashItems.length === 0 ? 0 : Math.min(slashIndex, slashItems.length - 1);
+  const friendlyError = error === null ? null : authorFriendlyError(error);
+  const showBindingCta = isUnboundWorkError(error);
 
   return (
     <div className="chat">
@@ -482,15 +532,21 @@ export function Chat({
               onOpenWorkspace={onOpenWorkspace}
             />
           )}
-          {error !== null && (
+          {friendlyError !== null && (
             <div className="chat__error" role="alert">
               <div className="chat__error-main">
                 <IconAlert size={17} />
                 <div className="chat__error-copy">
                   <strong>这次没有写成</strong>
-                  <span>{error}</span>
+                  <span>{friendlyError}</span>
                 </div>
               </div>
+              {showBindingCta && onOpenWorkspace !== undefined && (
+                <button type="button" className="chat__retry chat__bind-cta" onClick={onOpenWorkspace}>
+                  <IconBook size={14} />
+                  去绑定作品
+                </button>
+              )}
               {canRetry && onRetry !== undefined && (
                 <button type="button" className="chat__retry" onClick={onRetry} disabled={running}>
                   <IconRefresh size={14} />
@@ -522,6 +578,16 @@ export function Chat({
             onFeedback={(text) => onSend(text)}
             onDismiss={() => setDismissedPlanAt(planReview.submittedAt)}
           />
+        )}
+        {planReview !== null && !pendingPlanReview && (
+          <button
+            type="button"
+            className="plan-review-reopen"
+            onClick={() => setDismissedPlanAt(null)}
+          >
+            <IconList size={14} />
+            待审阅计划 · 重新打开
+          </button>
         )}
         <TaskStatusBar
           goal={goal}
@@ -603,7 +669,7 @@ export function Chat({
                       </span>
                       <span className="slash-item__body">
                         <span className="slash-item__title">
-                          {item.kind === 'skill' ? (
+                          {item.kind === 'skill' || item.label !== item.token ? (
                             <>
                               <strong>{item.label}</strong>
                               <code>{item.token}</code>
@@ -647,6 +713,7 @@ export function Chat({
             value={draft}
             rows={1}
             placeholder={COMPOSER_PLACEHOLDER}
+            enterKeyHint={touchComposerLayout ? 'enter' : 'send'}
             aria-label="输入消息"
             aria-autocomplete="list"
             aria-haspopup="listbox"

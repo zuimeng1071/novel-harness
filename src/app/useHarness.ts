@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { runAgentTurn } from '../core/agent.js';
 import { compactSessionContext } from '../core/compaction.js';
 import { newId } from '../core/ids.js';
+import { appendWorkEvent } from '../core/events.js';
+import { confirmGoalClear } from './goal-confirm.js';
+import { shouldRestorePlanAfterApproval } from './plan-approval.js';
 import { applyGoalCommand, goalCanAutoContinue, goalRoundPrompt, parseGoalCommand } from '../core/goal.js';
 import { parsePlanCommand } from '../core/plan.js';
 import {
@@ -731,7 +734,12 @@ export function useHarness() {
     async (
       text: string,
       retryLastUser: boolean,
-      options: { pendingAttachments?: readonly AttachmentInput[]; userMetadata?: HarnessMessageMetadata } = {},
+      options: {
+        pendingAttachments?: readonly AttachmentInput[];
+        userMetadata?: HarnessMessageMetadata;
+        /** 本轮真正结束后的失败通知（API 错误/异常）；用于计划批准首轮失败时还原计划状态。 */
+        onTurnFinished?: (failed: boolean) => void;
+      } = {},
     ): Promise<boolean> => {
       const repo = repoRef.current;
       const current = currentSession;
@@ -832,11 +840,13 @@ export function useHarness() {
           setError(result.error);
           setCanRetry(true);
         }
+        options.onTurnFinished?.(result.error !== null);
         return true;
       } catch (caught) {
         if (runToken === runTokenRef.current) {
           setError(messageOf(caught));
           setCanRetry(false);
+          options.onTurnFinished?.(true);
           try {
             await mergeLatestForSession(repo, session.id, { dropOptimistic: true, runToken });
           } catch {
@@ -880,6 +890,9 @@ export function useHarness() {
       if (goalCommand !== null) {
         const stored = await repo.getSession(current.id);
         const currentGoal = stored?.goal ?? null;
+        if (goalCommand.kind === 'clear' && currentGoal !== null && !confirmGoalClear(currentGoal)) {
+          return false;
+        }
         const result = applyGoalCommand(currentGoal, goalCommand, {
           now: Date.now(),
           armed: currentGoal !== null && armedGoalIdsRef.current.has(currentGoal.id),
@@ -985,9 +998,40 @@ export function useHarness() {
     const updated: Session = { ...fresh, planMode: false, planReview: null };
     setSessions(await repo.listSessions());
     setCurrentSession(updated);
-    return executeTurn('计划已批准。请按刚才提交的计划开始执行；先核对当前作品状态，再逐步落实，结束后汇报结果与剩余事项。', false, {
-      userMetadata: { planApproval: true },
-    });
+    let started = false;
+    let thrown: unknown = null;
+    let turnFailed = false;
+    let turnObserved = false;
+    try {
+      started = await executeTurn('计划已批准。请按刚才提交的计划开始执行；先核对当前作品状态，再逐步落实，结束后汇报结果与剩余事项。', false, {
+        userMetadata: { planApproval: true },
+        onTurnFinished: (failed) => {
+          turnObserved = true;
+          turnFailed = failed;
+        },
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    if (shouldRestorePlanAfterApproval({ started, observed: turnObserved, failed: turnFailed })) {
+      await repo.updateSession(current.id, { planMode: fresh.planMode === true, planReview: fresh.planReview });
+      const restored = await repo.getSession(current.id);
+      setSessions(await repo.listSessions());
+      setCurrentSession(restored);
+      // 首轮失败已还原待审阅计划：清掉普通重试按钮，避免在计划模式未解除时重放批准指令；让作者重新批准。
+      setCanRetry(false);
+      if (thrown !== null) throw thrown;
+      return false;
+    }
+    if (fresh.workspaceId !== null) {
+      await appendWorkEvent(repo, {
+        workId: fresh.workspaceId,
+        type: 'plan_approved',
+        summary: `作者批准计划并开始执行（${fresh.planReview.plan.length} 字）`,
+        data: { sessionId: current.id, planChars: fresh.planReview.plan.length },
+      });
+    }
+    return true;
   }, [currentSession, executeTurn, modelConfigured, running, settings]);
 
   const exitPlanMode = useCallback((): void => {
@@ -1029,6 +1073,14 @@ export function useHarness() {
   const handleDocumentsChanged = useCallback((next: StoredDocument[]): void => {
     setDocuments(next);
   }, []);
+  const refreshCurrentSession = useCallback(async (): Promise<void> => {
+    const repo = repoRef.current;
+    const id = currentSession?.id;
+    if (repo === null || id === undefined) return;
+    const fresh = await repo.getSession(id);
+    setSessions(await repo.listSessions());
+    setCurrentSession((previous) => (previous?.id === id ? fresh : previous));
+  }, [currentSession?.id]);
   const usageSummary = useMemo(
     () =>
       summarizeSessionUsage(messages, {
@@ -1037,12 +1089,16 @@ export function useHarness() {
           ? {}
           : { contextCutoffMessageId: currentSession.contextCutoffMessageId }),
         ...(currentSession?.contextSummary === undefined ? {} : { contextSummary: currentSession.contextSummary }),
+        ...(currentSession?.contextCompactedAt === undefined
+          ? {}
+          : { contextCompactedAt: currentSession.contextCompactedAt }),
       }),
     [
       messages,
       activeContextWindowTokens,
       currentSession?.contextCutoffMessageId,
       currentSession?.contextSummary,
+      currentSession?.contextCompactedAt,
     ],
   );
 
@@ -1099,5 +1155,6 @@ export function useHarness() {
     stop,
     saveSettings,
     handleDocumentsChanged,
+    refreshCurrentSession,
   };
 }

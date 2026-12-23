@@ -51,7 +51,7 @@ export function PlanReviewPanel({ review, running, onApprove, onFeedback, onDism
           </span>
           <h3>计划待审阅</h3>
         </div>
-        <button type="button" className="icon-button icon-button--light" aria-label="收起计划审阅" onClick={onDismiss}>
+            <button type="button" className="icon-button icon-button--light" aria-label="收起计划审阅面板" onClick={onDismiss}>
           <IconClose size={16} />
         </button>
       </header>

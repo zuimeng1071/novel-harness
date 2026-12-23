@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { HarnessRepository } from '../core/repository.js';
 import { newId } from '../core/ids.js';
@@ -14,6 +14,8 @@ import {
 import { SESSION_MODES, SESSION_MODE_LABELS, type SessionMode } from '../core/session-mode.js';
 import type { Skill, SkillResource } from '../core/types.js';
 import { BACK_PRIORITY_MENU, useBackLayer } from './back-navigation.js';
+import { confirmDiscardDraft, isSkillEditorDirty } from './dirty-state.js';
+import { useModalFocus } from './modal-focus.js';
 import { IconClose, IconFileText } from './icons.js';
 import { InfoTip } from './InfoTip.js';
 import { renderMarkdown } from './markdown.js';
@@ -129,25 +131,25 @@ export interface SkillEditorModalProps {
 
 /** 新建/编辑 Skill 的弹窗：字段校验、Markdown 工具条与预览、只读附属资源预览。 */
 export function SkillEditorModal({ repo, existingSkills, skill, onClose, onSaved }: SkillEditorModalProps) {
+  const baselineRef = useRef<EditorState | null>(null);
+  if (baselineRef.current === null) {
+    baselineRef.current = skill === null ? newEditor() : editorOf(skill);
+  }
   const [editor, setEditor] = useState<EditorState>(() => (skill === null ? newEditor() : editorOf(skill)));
   const [problem, setProblem] = useState<EditorProblem | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const editingExisting = editor.id !== null;
-
-  useBackLayer(true, onClose, BACK_PRIORITY_MENU);
-
-  useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent): void => {
-      if (event.key === 'Escape' && !saving) {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, saving]);
+  const dirty = isSkillEditorDirty(editor, baselineRef.current);
+  const requestClose = (): void => {
+    if (saving) return;
+    if (!confirmDiscardDraft('Skill 编辑', dirty)) return;
+    onClose();
+  };
+  useBackLayer(true, requestClose, BACK_PRIORITY_MENU);
+  useModalFocus({ open: true, dialogRef, onClose: requestClose });
 
   function patch(patchValue: Partial<EditorState>): void {
     setEditor((previous) => ({ ...previous, ...patchValue }));
@@ -227,10 +229,12 @@ export function SkillEditorModal({ repo, existingSkills, skill, onClose, onSaved
       className="modal-backdrop skill-modal-backdrop"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal skill-modal skill-modal--editor"
         role="dialog"
         aria-modal="true"
@@ -245,7 +249,7 @@ export function SkillEditorModal({ repo, existingSkills, skill, onClose, onSaved
             type="button"
             className="icon-button icon-button--light"
             aria-label="关闭弹窗"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={saving}
           >
             <IconClose size={17} />
