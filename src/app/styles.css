@@ -7942,6 +7942,38 @@ body:has(.workspace-export__menu) .workspace {
     display: inline-flex;
     align-items: center;
   }
+
+  /* 视觉尺寸小的开关与提示按钮保持原样，只用透明伪元素把触控命中区扩到 44px。 */
+  .info-tip__trigger,
+  .style-toggle {
+    min-width: 0 !important;
+    min-height: 0 !important;
+  }
+
+  .info-tip__trigger {
+    position: relative;
+  }
+
+  .info-tip__trigger::after,
+  .style-toggle::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+
+  /* 手机端把胶囊状的文字按钮改成更方一点的圆角；真正的开关（.style-toggle / .switch）仍保持胶囊形。 */
+  .filter-chip,
+  .mini-toggle,
+  .doc-category-tab,
+  .chat__jump-button,
+  .chat__older-button,
+  .config-reminder {
+    border-radius: 9px;
+  }
 }
 
 /* ── 作者审阅面板：批注 / 快照 diff 回滚 / 事件日志 / 设定卡锁定 ── */
