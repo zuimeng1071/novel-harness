@@ -44,6 +44,7 @@ import { resolvePlatformFetch } from '../platform/fetch.js';
 import { EnumSelect } from './Select.js';
 import { SettingsParameters } from './SettingsParameters.js';
 import { SkillsSettings } from './SkillsSettings.js';
+import { AboutSettings } from './AboutSettings.js';
 import { confirmDiscardDraft, isSettingsDirty } from './dirty-state.js';
 import { useModalFocus } from './modal-focus.js';
 import { nextTabIndexForKey } from './tabs.js';
@@ -57,6 +58,7 @@ import {
   IconEye,
   IconEyeOff,
   IconFileText,
+  IconHelp,
   IconPlus,
   IconPlug,
   IconRefresh,
@@ -75,14 +77,22 @@ interface SettingsDialogProps {
 
 type TestState = { status: 'idle' | 'running' | 'success' | 'error'; message: string };
 type ModelField = 'name' | 'baseUrl' | 'apiKey' | 'headersJson';
-type SettingsTab = 'models' | 'parameters' | 'skills';
+type SettingsTab = 'models' | 'parameters' | 'skills' | 'about';
 
 const IDLE_TEST: TestState = { status: 'idle', message: '' };
 const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'models', label: '模型与连接' },
   { id: 'parameters', label: '参数' },
   { id: 'skills', label: 'Skills' },
+  { id: 'about', label: '关于软件' },
 ];
+
+function settingsTabIcon(id: SettingsTab) {
+  if (id === 'models') return <IconPlug size={15} />;
+  if (id === 'parameters') return <IconSliders size={15} />;
+  if (id === 'skills') return <IconFileText size={15} />;
+  return <IconHelp size={15} />;
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -1022,7 +1032,7 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
                 setSaveError(null);
               }}
             >
-              {tab.id === 'models' ? <IconPlug size={15} /> : tab.id === 'parameters' ? <IconSliders size={15} /> : <IconFileText size={15} />}
+              {settingsTabIcon(tab.id)}
               {tab.label}
             </button>
           ))}
@@ -1099,7 +1109,7 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
                 onChange={setDraftPreferences}
               />
           </div>
-        ) : (
+        ) : activeTab === 'skills' ? (
           <div
             className="settings-style-scroll"
             id="settings-panel-skills"
@@ -1107,6 +1117,15 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
             aria-labelledby="settings-tab-skills"
           >
               <SkillsSettings repo={repo} onModalChange={handleSkillModalChange} />
+          </div>
+        ) : (
+          <div
+            className="settings-about-scroll"
+            id="settings-panel-about"
+            role="tabpanel"
+            aria-labelledby="settings-tab-about"
+          >
+            <AboutSettings />
           </div>
         )}
 
@@ -1117,10 +1136,18 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
           </div>
         )}
         <div className="modal__footer settings-dialog__footer">
+          {activeTab === 'about' ? (
+            <button type="button" className="button button--primary" onClick={requestClose}>
+              关闭
+            </button>
+          ) : (
+            <>
             <button type="button" className="button button--ghost" onClick={requestClose}>取消</button>
-          <button type="button" className="button button--primary" disabled={saving} onClick={() => void handleSave()}>
-            {saving ? '保存中…' : '保存并使用'}
-          </button>
+              <button type="button" className="button button--primary" disabled={saving} onClick={() => void handleSave()}>
+                {saving ? '保存中…' : '保存并使用'}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>
