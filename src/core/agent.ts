@@ -55,6 +55,7 @@ import { createHarnessModel, parseCustomHeaders } from './model-http.js';
 import { repairNamespacedToolCall } from './tool-name-repair.js';
 import { wrapToolExecutionErrors } from './tool-errors.js';
 import { normalizeGenerationPreferences, type GenerationPreferences } from './preferences.js';
+import type { PromptOverrides } from './prompt-settings.js';
 import { buildTurnTelemetry, type UsageStepLike } from './usage.js';
 import { projectDialogueHistory } from './history-replay.js';
 import {
@@ -86,6 +87,8 @@ export interface RunAgentTurnInput {
   retryLastUser?: boolean;
   /** 对话与上下文参数；缺省字段取默认值。 */
   preferences?: Partial<GenerationPreferences>;
+  /** 作者自定义的系统提示词段落；缺省全部使用默认文案。 */
+  promptOverrides?: PromptOverrides;
   /** 测试可替换上下文压缩器；默认调用当前模型。 */
   summarize?: (input: CompactionInput) => Promise<string>;
   /** 线上注入的 user 消息元数据（附件引用、长期目标续行轮次等）。 */
@@ -437,6 +440,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   const system = buildSystemPrompt(session.mode, session.contextSummary, {
     planMode: session.planMode === true,
     webToolsEnabled,
+    ...(input.promptOverrides === undefined ? {} : { promptOverrides: input.promptOverrides }),
   });
   // 旧轮次的工具调用/结果是体积最大且已落库的部分：发送前投影为纯对话文本（user 原文 + assistant 正文），
   // 再按窗口预算裁剪；否则一条数千字的工具步骤消息就会把整轮历史挤出预算。
@@ -484,6 +488,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       latestChapter: latestChapterFromDocuments(docs),
       skills,
       webToolsEnabled,
+      ...(input.promptOverrides === undefined ? {} : { promptOverrides: input.promptOverrides }),
     });
     const turnContext = builtContext.text;
     const historyChars = historyUi.reduce(

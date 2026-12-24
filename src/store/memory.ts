@@ -24,6 +24,7 @@ import {
   normalizeGenerationPreferences,
   type GenerationPreferences,
 } from '../core/preferences.js';
+import { normalizePromptOverrides, type PromptOverrides } from '../core/prompt-settings.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { normalizeWorkDescription, normalizeWorkRecord, normalizeWorkTags } from '../core/work-info.js';
 import {
@@ -93,6 +94,7 @@ export function createMemoryRepository(seed?: {
   settings?: Partial<ModelSettings>;
   catalog?: ModelCatalog;
   preferences?: Partial<GenerationPreferences>;
+  promptOverrides?: PromptOverrides;
   webSearch?: Partial<WebSearchSettings>;
   plugins?: Record<string, unknown>;
 }): HarnessRepository & { reset(): void } {
@@ -115,6 +117,7 @@ export function createMemoryRepository(seed?: {
     ...DEFAULT_GENERATION_PREFERENCES,
     ...seed?.preferences,
   });
+  let promptOverrides: PromptOverrides = normalizePromptOverrides(seed?.promptOverrides);
   const seedPlugins = (): Map<string, unknown> => {
     const map = new Map<string, unknown>();
     for (const [pluginId, value] of Object.entries(seed?.plugins ?? {})) {
@@ -494,6 +497,12 @@ export function createMemoryRepository(seed?: {
     async saveGenerationPreferences(next) {
       preferences = normalizeGenerationPreferences(next);
     },
+    async getPromptOverrides() {
+      return { ...promptOverrides };
+    },
+    async savePromptOverrides(next) {
+      promptOverrides = normalizePromptOverrides(next);
+    },
     async getPluginSettings(pluginId) {
       if (!pluginSettings.has(pluginId)) return null;
       return structuredClone(pluginSettings.get(pluginId));
@@ -520,6 +529,7 @@ export function createMemoryRepository(seed?: {
         ...DEFAULT_GENERATION_PREFERENCES,
         ...seed?.preferences,
       });
+      promptOverrides = normalizePromptOverrides(seed?.promptOverrides);
       pluginSettings = seedPlugins();
     },
   };

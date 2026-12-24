@@ -44,11 +44,19 @@ import { resolvePlatformFetch } from '../platform/fetch.js';
 import { EnumSelect } from './Select.js';
 import { SettingsParameters } from './SettingsParameters.js';
 import { SkillsSettings } from './SkillsSettings.js';
+import { SystemPromptsSettings } from './SystemPromptsSettings.js';
 import { AboutSettings } from './AboutSettings.js';
 import {
   discardDraftRequest,
+  isPromptOverridesDirty,
   isSettingsDirty,
 } from './dirty-state.js';
+import {
+  findPromptValidationIssue,
+  normalizePromptOverrides,
+  type PromptOverrides,
+  type PromptPartKey,
+} from '../core/prompt-settings.js';
 import { appDialogs } from './dialog-service.js';
 import { useModalFocus } from './modal-focus.js';
 import { nextTabIndexForKey } from './tabs.js';
@@ -73,6 +81,7 @@ import {
   IconPlug,
   IconRefresh,
   IconSliders,
+  IconSpark,
   IconTrash,
   IconPuzzle,
 } from './icons.js';
@@ -81,12 +90,15 @@ interface SettingsDialogProps {
   open: boolean;
   catalog: ModelCatalog;
   preferences: GenerationPreferences;
+  /** 已保存的全局系统提示词覆盖项。 */
+  promptOverrides?: PromptOverrides;
   repo: HarnessRepository | null;
   onClose: () => void;
   onSave: (
     catalog: ModelCatalog,
     preferences: GenerationPreferences,
     pluginSettings?: PluginSettingsMap,
+    promptOverrides?: PromptOverrides,
   ) => Promise<void> | void;
   /** 当前已保存的插件配置映射；缺省时按各插件默认配置处理。 */
   pluginSettings?: PluginSettingsMap;
@@ -96,12 +108,14 @@ interface SettingsDialogProps {
 
 type TestState = { status: 'idle' | 'running' | 'success' | 'error'; message: string };
 type ModelField = 'name' | 'baseUrl' | 'apiKey' | 'headersJson';
-type SettingsTab = 'models' | 'parameters' | 'plugins' | 'skills' | 'about';
+type SettingsTab = 'models' | 'parameters' | 'prompts' | 'plugins' | 'skills' | 'about';
 
 const IDLE_TEST: TestState = { status: 'idle', message: '' };
+const NO_PROMPT_OVERRIDES: PromptOverrides = {};
 const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'models', label: '模型与连接' },
   { id: 'parameters', label: '参数' },
+  { id: 'prompts', label: '系统提示词' },
   { id: 'plugins', label: '插件' },
   { id: 'skills', label: 'Skills' },
   { id: 'about', label: '关于软件' },
@@ -110,6 +124,7 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
 function settingsTabIcon(id: SettingsTab) {
   if (id === 'models') return <IconPlug size={15} />;
   if (id === 'parameters') return <IconSliders size={15} />;
+  if (id === 'prompts') return <IconSpark size={15} />;
   if (id === 'plugins') return <IconPuzzle size={15} />;
   if (id === 'skills') return <IconFileText size={15} />;
   return <IconInfo size={15} />;
@@ -708,6 +723,7 @@ export function SettingsDialog({
   open,
   catalog,
   preferences,
+  promptOverrides = NO_PROMPT_OVERRIDES,
   repo,
   onClose,
   onSave,
@@ -716,6 +732,9 @@ export function SettingsDialog({
 }: SettingsDialogProps) {
   const [draft, setDraft] = useState<ModelCatalog>(catalog);
   const [draftPreferences, setDraftPreferences] = useState<GenerationPreferences>(preferences);
+  const baselinePromptOverrides = normalizePromptOverrides(promptOverrides);
+  const [draftPromptOverrides, setDraftPromptOverrides] = useState<PromptOverrides>(() => ({ ...baselinePromptOverrides }));
+  const [selectedPromptKey, setSelectedPromptKey] = useState<PromptPartKey>('base');
   const [draftPlugins, setDraftPlugins] = useState<PluginSettingsMap>(() =>
     normalizePluginSettings(pluginSettings),
   );
@@ -749,7 +768,7 @@ export function SettingsDialog({
     preferences,
     draftPlugins,
     baselinePlugins,
-  );
+  ) || isPromptOverridesDirty(draftPromptOverrides, baselinePromptOverrides);
   const requestClose = (): void => {
     if (saving || closingRef.current) return;
     if (!dirty) {
@@ -777,6 +796,8 @@ export function SettingsDialog({
     const fresh = cloneModelCatalog(catalog);
     setDraft(fresh);
     setDraftPreferences({ ...normalizeGenerationPreferences(preferences) });
+    setDraftPromptOverrides({ ...normalizePromptOverrides(promptOverrides) });
+    setSelectedPromptKey('base');
     setDraftPlugins(normalizePluginSettings(pluginSettings));
     setActiveTab('models');
     setSelectedId(catalog.activeConnectionId ?? fresh.connections[0]?.id ?? null);
@@ -792,7 +813,7 @@ export function SettingsDialog({
     skillModalOpenRef.current = false;
     closingRef.current = false;
     configVersionRef.current += 1;
-  }, [open, catalog, preferences, pluginSettings]);
+  }, [open, catalog, preferences, promptOverrides, pluginSettings]);
 
   if (!open) return null;
 
@@ -1071,10 +1092,23 @@ export function SettingsDialog({
       setSaveError(pluginPreparation.error);
       return;
     }
+    const promptIssue = findPromptValidationIssue(draftPromptOverrides);
+    if (promptIssue !== null) {
+      setActiveTab('prompts');
+      setSelectedPromptKey(promptIssue.key);
+      setSaveError(promptIssue.message);
+      return;
+    }
     const normalizedPreferences = normalizeGenerationPreferences(draftPreferences);
+    const normalizedPromptOverrides = normalizePromptOverrides(draftPromptOverrides);
     setSaving(true);
     try {
-      await onSave(normalized, normalizedPreferences, pluginPreparation.settings ?? undefined);
+      await onSave(
+        normalized,
+        normalizedPreferences,
+        pluginPreparation.settings ?? undefined,
+        normalizedPromptOverrides,
+      );
       onClose();
     } catch (error) {
       setSaveError(messageOf(error));
@@ -1208,6 +1242,13 @@ export function SettingsDialog({
                 onChange={setDraftPreferences}
               />
           </div>
+        ) : activeTab === 'prompts' ? (
+          <SystemPromptsSettings
+            value={draftPromptOverrides}
+            selectedKey={selectedPromptKey}
+            onSelectKey={setSelectedPromptKey}
+            onChange={setDraftPromptOverrides}
+          />
         ) : activeTab === 'plugins' ? (
           <div
             className="settings-plugins-scroll"

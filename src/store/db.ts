@@ -26,6 +26,7 @@ import { attachmentRefOf } from '../core/attachments.js';
 import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
 import { readLegacyContextWindowTokens } from '../core/context-config.js';
 import { normalizeGenerationPreferences } from '../core/preferences.js';
+import { normalizePromptOverrides } from '../core/prompt-settings.js';
 import { normalizeStoredSkill } from '../core/skills.js';
 import { MEMORY_SECTIONS } from '../core/memory-blocks.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
@@ -636,6 +637,13 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
     },
     async saveGenerationPreferences(preferences) {
       await db.put('settings', { key: 'preferences', value: normalizeGenerationPreferences(preferences) });
+    },
+    async getPromptOverrides() {
+      const row = await db.get('settings', 'promptOverrides');
+      return normalizePromptOverrides(row?.value);
+    },
+    async savePromptOverrides(overrides) {
+      await db.put('settings', { key: 'promptOverrides', value: normalizePromptOverrides(overrides) });
     },
     async getPluginSettings(pluginId) {
       const row = await db.get('settings', pluginSettingsKey(pluginId));

@@ -48,6 +48,7 @@ import {
   normalizeGenerationPreferences,
   type GenerationPreferences,
 } from '../core/preferences.js';
+import { normalizePromptOverrides, type PromptOverrides } from '../core/prompt-settings.js';
 import type {
   AttachmentRef,
   ChatMessage,
@@ -150,6 +151,7 @@ export function useHarness() {
   const webSearchRef = useRef<WebSearchSettings>(normalizeWebSearchSettings(undefined));
   webSearchRef.current = normalizeWebSearchSettings(pluginSettings[WEB_SEARCH_PLUGIN_ID]);
   const [preferences, setPreferences] = useState<GenerationPreferences>(DEFAULT_GENERATION_PREFERENCES);
+  const [promptOverrides, setPromptOverrides] = useState<PromptOverrides>({});
   const [running, setRunning] = useState(false);
   const [liveMessage, setLiveMessage] = useState<ChatMessage | null>(null);
   const [runStatus, setRunStatus] = useState<string | null>(null);
@@ -411,12 +413,13 @@ export function useHarness() {
         repoRef.current = repo;
       await seedBuiltinSkills(repo);
         if (disposed) return;
-        const [list, storedSettings, storedWorks, storedCatalog, storedPreferences, storedPlugins] = await Promise.all([
+        const [list, storedSettings, storedWorks, storedCatalog, storedPreferences, storedPromptOverrides, storedPlugins] = await Promise.all([
           repo.listSessions(),
           repo.getSettings(),
           repo.listWorks(),
           repo.getModelCatalog(),
           repo.getGenerationPreferences(),
+          repo.getPromptOverrides(),
           loadPluginSettings(repo),
         ]);
         if (disposed) return;
@@ -433,6 +436,7 @@ export function useHarness() {
         setCatalog(normalizedCatalog);
         setSettings(resolveActiveModel(normalizedCatalog)?.settings ?? null);
         setPreferences(normalizeGenerationPreferences(storedPreferences));
+        setPromptOverrides(normalizePromptOverrides(storedPromptOverrides));
         const normalizedPlugins = normalizePluginSettings(storedPlugins);
         webSearchRef.current = normalizeWebSearchSettings(normalizedPlugins[WEB_SEARCH_PLUGIN_ID]);
         setPluginSettings(normalizedPlugins);
@@ -784,6 +788,7 @@ export function useHarness() {
           webSearch: () => webSearchRef.current,
           contextWindowTokens: activeContextWindowTokens,
           preferences,
+          promptOverrides,
           fetchImpl: resolvePlatformFetch(),
           signal: controller.signal,
           userMetadata: { goalRound: roundNo, goalRoundMax: updatedGoal.maxGoalRounds },
@@ -882,7 +887,7 @@ export function useHarness() {
         }
       }
     },
-    [activeContextWindowTokens, appendCommandNotice, mergeLatestForSession, modelConfigured, preferences, settings, syncGoalArming],
+    [activeContextWindowTokens, appendCommandNotice, mergeLatestForSession, modelConfigured, preferences, promptOverrides, settings, syncGoalArming],
   );
 
   const executeTurn = useCallback(
@@ -979,6 +984,7 @@ export function useHarness() {
           webSearch: () => webSearchRef.current,
           contextWindowTokens: activeContextWindowTokens,
           preferences,
+          promptOverrides,
           ...(metadata === undefined ? {} : { userMetadata: metadata }),
           fetchImpl: resolvePlatformFetch(),
           signal: controller.signal,
@@ -1036,7 +1042,7 @@ export function useHarness() {
         }
       }
     },
-    [activeContextWindowTokens, appendCommandNotice, materializeDraftSession, mergeLatestForSession, modelConfigured, persistAttachments, preferences, running, settings, syncGoalArming],
+    [activeContextWindowTokens, appendCommandNotice, materializeDraftSession, mergeLatestForSession, modelConfigured, persistAttachments, preferences, promptOverrides, running, settings, syncGoalArming],
   );
 
   const sendMessage = useCallback(
@@ -1261,15 +1267,18 @@ export function useHarness() {
       next: ModelCatalog,
       nextPreferences: GenerationPreferences,
       nextPluginSettings?: PluginSettingsMap,
+      nextPromptOverrides?: PromptOverrides,
     ): Promise<void> => {
     const repo = repoRef.current;
     if (repo === null) return;
     const normalized = normalizeModelCatalog(next);
     const normalizedPreferences = normalizeGenerationPreferences(nextPreferences);
+    const normalizedPromptOverrides = normalizePromptOverrides(nextPromptOverrides ?? promptOverrides);
     const normalizedPlugins =
       nextPluginSettings === undefined ? undefined : normalizePluginSettings(nextPluginSettings);
     await repo.saveModelCatalog(normalized);
     await repo.saveGenerationPreferences(normalizedPreferences);
+    await repo.savePromptOverrides(normalizedPromptOverrides);
     if (normalizedPlugins !== undefined) {
       await Promise.all(
         PLUGIN_DEFINITIONS.map((plugin) =>
@@ -1281,8 +1290,9 @@ export function useHarness() {
     setCatalog(normalized);
     setSettings(resolveActiveModel(normalized)?.settings ?? null);
     setPreferences(normalizedPreferences);
+    setPromptOverrides(normalizedPromptOverrides);
     if (normalizedPlugins !== undefined) setPluginSettings(normalizedPlugins);
-  }, []);
+  }, [promptOverrides]);
 
   const handleDocumentsChanged = useCallback((next: StoredDocument[]): void => {
     setDocuments(next);
@@ -1334,6 +1344,7 @@ export function useHarness() {
     settings,
     pluginSettings,
     preferences,
+    promptOverrides,
     usageSummary,
     needsModelConfig: !modelConfigured,
     activeConnectionName:

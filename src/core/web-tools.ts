@@ -37,9 +37,9 @@ export const WEB_TOOLS_PROMPT_GUIDANCE = [
   '- 回答引用了外部资料时，请尽量用 Markdown 来源链接（如 [标题](URL)）标注出处；联网失败、无结果或内容被截断时如实说明，不要编造结果或来源。',
 ].join('\n');
 
-/** 仅在 enabled 为 true 时返回联网提示词；false 返回空串（不出现任何工具名）。 */
-export function webToolsPromptGuidance(enabled: boolean): string {
-  return enabled ? WEB_TOOLS_PROMPT_GUIDANCE : '';
+/** 仅在 enabled 为 true 时返回联网提示词；false 返回空串（不出现任何工具名）；可传作者自定义文案。 */
+export function webToolsPromptGuidance(enabled: boolean, override?: string): string {
+  return enabled ? (override ?? WEB_TOOLS_PROMPT_GUIDANCE) : '';
 }
 
 export type WebToolKind = 'search' | 'fetch';

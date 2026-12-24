@@ -22,6 +22,7 @@ import type {
 } from './types.js';
 import type { ModelCatalog } from './model-catalog.js';
 import type { GenerationPreferences } from './preferences.js';
+import type { PromptOverrides } from './prompt-settings.js';
 import type { WorkCreateInput, WorkInfoInput } from './work-info.js';
 
 export interface CreateSessionInput {
@@ -170,6 +171,9 @@ export interface HarnessRepository {
   saveModelCatalog(catalog: ModelCatalog): Promise<void>;
   getGenerationPreferences(): Promise<GenerationPreferences>;
   saveGenerationPreferences(preferences: GenerationPreferences): Promise<void>;
+  /** 作者自定义的系统提示词覆盖项；未设置的段使用默认文案。 */
+  getPromptOverrides(): Promise<PromptOverrides>;
+  savePromptOverrides(overrides: PromptOverrides): Promise<void>;
   /** 读取某个插件的本机配置；未配置返回 null，由插件注册表归一化默认值。 */
   getPluginSettings(pluginId: string): Promise<unknown>;
   /** 保存某个插件的已归一化配置；不同插件按 id 隔离。 */

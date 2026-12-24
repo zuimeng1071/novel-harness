@@ -3,6 +3,12 @@ import {
   type GenerationPreferences,
 } from '../core/preferences.js';
 import type { ModelCatalog } from '../core/model-catalog.js';
+import {
+  effectivePromptText,
+  normalizePromptText,
+  PROMPT_PARTS,
+  type PromptOverrides,
+} from '../core/prompt-settings.js';
 import type { ConfirmDialogOptions } from './dialog-service.js';
 import { comparablePluginSettings, type PluginSettingsMap } from './plugins/registry.js';
 
@@ -49,6 +55,13 @@ export function isSettingsDirty(
     fingerprint(draftCatalog, draftPreferences, draftPlugins) !==
     fingerprint(baselineCatalog, baselinePreferences, baselinePlugins)
   );
+}
+
+/** 按八段生效文案比较草稿与已保存值，忽略空白差异。 */
+export function isPromptOverridesDirty(draft: PromptOverrides, baseline: PromptOverrides): boolean {
+  const fingerprint = (overrides: PromptOverrides): string =>
+    JSON.stringify(PROMPT_PARTS.map((part) => normalizePromptText(effectivePromptText(part.key, overrides))));
+  return fingerprint(draft) !== fingerprint(baseline);
 }
 
 export interface SkillDraftComparable {
