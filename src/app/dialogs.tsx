@@ -5,6 +5,7 @@ import {
   useState,
   useSyncExternalStore,
   type FormEvent,
+  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { appDialogs, type DialogController, type DialogView } from './dialog-service.js';
@@ -19,6 +20,123 @@ export interface DialogCardProps {
   onCancel: () => void;
 }
 
+interface DialogHeadingProps {
+  request: DialogView;
+  danger: boolean;
+  titleId: string;
+}
+
+function DialogHeading({ request, danger, titleId }: DialogHeadingProps) {
+  return (
+    <div className="modal__header dialog-modal__header">
+      {danger && (
+        <span className="dialog-modal__mark" aria-hidden="true">
+          <IconAlert size={17} />
+        </span>
+      )}
+      <h2 id={titleId} className="dialog-modal__title">
+        {request.title}
+      </h2>
+    </div>
+  );
+}
+
+interface DialogBodyProps {
+  request: DialogView;
+  inputValue: string;
+  error: string | null;
+  inputRef: RefObject<HTMLInputElement | null>;
+  messageId: string;
+  errorId: string;
+  onInputChange: (value: string) => void;
+}
+
+function DialogBody({
+  request,
+  inputValue,
+  error,
+  inputRef,
+  messageId,
+  errorId,
+  onInputChange,
+}: DialogBodyProps) {
+  const isPrompt = request.kind === 'prompt';
+  return (
+    <div className="modal__body dialog-modal__body">
+      {request.message !== undefined && (
+        <p id={messageId} className="dialog-modal__message">
+          {request.message}
+        </p>
+      )}
+      {request.kind === 'confirm' && request.details !== undefined && request.details.length > 0 && (
+        <ul className="dialog-modal__details">
+          {request.details.map((detail) => (
+            <li key={detail}>{detail}</li>
+          ))}
+        </ul>
+      )}
+      {isPrompt && (
+        <label className="field dialog-modal__field">
+          {request.label !== undefined && <span className="field__label">{request.label}</span>}
+          <input
+            ref={inputRef}
+            name="dialogInput"
+            type="text"
+            value={inputValue}
+            placeholder={request.placeholder}
+            maxLength={request.maxLength}
+            autoComplete="off"
+            spellCheck={false}
+            aria-invalid={error !== null}
+            aria-describedby={error === null ? undefined : errorId}
+            data-modal-autofocus=""
+            onChange={(event) => onInputChange(event.target.value)}
+          />
+        </label>
+      )}
+      {error !== null && (
+        <p id={errorId} className="dialog-modal__error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+interface DialogFooterProps {
+  request: DialogView;
+  danger: boolean;
+  cancelIsDefault: boolean;
+  confirmIsDefault: boolean;
+  onCancel: () => void;
+}
+
+function DialogFooter({ request, danger, cancelIsDefault, confirmIsDefault, onCancel }: DialogFooterProps) {
+  const confirmLabel = request.confirmLabel ?? (request.kind === 'alert' ? '知道了' : '确定');
+  const cancelLabel = request.kind === 'alert' ? '取消' : (request.cancelLabel ?? '取消');
+  return (
+    <div className="modal__footer dialog-modal__footer">
+      {request.kind !== 'alert' && (
+        <button
+          type="button"
+          className="button button--ghost"
+          onClick={onCancel}
+          {...(cancelIsDefault ? { 'data-modal-autofocus': '' } : {})}
+        >
+          {cancelLabel}
+        </button>
+      )}
+      <button
+        type="submit"
+        className={`button ${danger ? 'button--danger' : 'button--primary'}`}
+        {...(confirmIsDefault ? { 'data-modal-autofocus': '' } : {})}
+      >
+        {confirmLabel}
+      </button>
+    </div>
+  );
+}
+
 /** 纯展示的弹窗卡片（不创建 portal）：确认 / 输入 / 提示三种形态共用同一外壳。 */
 export function DialogCard({ request, onAccept, onCancel }: DialogCardProps) {
   const [inputValue, setInputValue] = useState(request.kind === 'prompt' ? (request.initialValue ?? '') : '');
@@ -29,10 +147,8 @@ export function DialogCard({ request, onAccept, onCancel }: DialogCardProps) {
   const messageId = useId();
   const errorId = useId();
   const formId = useId();
-  const danger = request.kind !== 'prompt' && request.tone === 'danger';
   const isPrompt = request.kind === 'prompt';
-  const confirmLabel = request.confirmLabel ?? (request.kind === 'alert' ? '知道了' : '确定');
-  const cancelLabel = request.kind === 'alert' ? '取消' : (request.cancelLabel ?? '取消');
+  const danger = request.kind !== 'prompt' && request.tone === 'danger';
   // 危险操作默认落在「取消」，避免回车或误触直接执行破坏性动作。
   const cancelIsDefault = request.kind === 'confirm' && danger;
   const confirmIsDefault = !isPrompt && !cancelIsDefault;
@@ -77,77 +193,27 @@ export function DialogCard({ request, onAccept, onCancel }: DialogCardProps) {
         aria-labelledby={titleId}
         aria-describedby={request.message === undefined ? undefined : messageId}
       >
-        <div className="modal__header dialog-modal__header">
-          {danger && (
-            <span className="dialog-modal__mark" aria-hidden="true">
-              <IconAlert size={17} />
-            </span>
-          )}
-          <h2 id={titleId} className="dialog-modal__title">
-            {request.title}
-          </h2>
-        </div>
+        <DialogHeading request={request} danger={danger} titleId={titleId} />
         <form id={formId} className="dialog-modal__form" onSubmit={submit} noValidate>
-          <div className="modal__body dialog-modal__body">
-            {request.message !== undefined && (
-              <p id={messageId} className="dialog-modal__message">
-                {request.message}
-              </p>
-            )}
-            {request.kind === 'confirm' && request.details !== undefined && request.details.length > 0 && (
-              <ul className="dialog-modal__details">
-                {request.details.map((detail) => (
-                  <li key={detail}>{detail}</li>
-                ))}
-              </ul>
-            )}
-            {isPrompt && (
-              <label className="field dialog-modal__field">
-                {request.label !== undefined && <span className="field__label">{request.label}</span>}
-                <input
-                  ref={inputRef}
-                  name="dialogInput"
-                  type="text"
-                  value={inputValue}
-                  placeholder={request.placeholder}
-                  maxLength={request.maxLength}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={error !== null}
-                  aria-describedby={error === null ? undefined : errorId}
-                  {...(isPrompt ? { 'data-modal-autofocus': '' } : {})}
-                  onChange={(event) => {
-                    setInputValue(event.target.value);
-                    setError(null);
-                  }}
-                />
-              </label>
-            )}
-            {error !== null && (
-              <p id={errorId} className="dialog-modal__error" role="alert">
-                {error}
-              </p>
-            )}
-          </div>
-          <div className="modal__footer dialog-modal__footer">
-            {request.kind !== 'alert' && (
-              <button
-                type="button"
-                className="button button--ghost"
-                onClick={onCancel}
-                {...(cancelIsDefault ? { 'data-modal-autofocus': '' } : {})}
-              >
-                {cancelLabel}
-              </button>
-            )}
-            <button
-              type="submit"
-              className={`button ${danger ? 'button--danger' : 'button--primary'}`}
-              {...(confirmIsDefault ? { 'data-modal-autofocus': '' } : {})}
-            >
-              {confirmLabel}
-            </button>
-          </div>
+          <DialogBody
+            request={request}
+            inputValue={inputValue}
+            error={error}
+            inputRef={inputRef}
+            messageId={messageId}
+            errorId={errorId}
+            onInputChange={(value) => {
+              setInputValue(value);
+              setError(null);
+            }}
+          />
+          <DialogFooter
+            request={request}
+            danger={danger}
+            cancelIsDefault={cancelIsDefault}
+            confirmIsDefault={confirmIsDefault}
+            onCancel={onCancel}
+          />
         </form>
       </div>
     </div>

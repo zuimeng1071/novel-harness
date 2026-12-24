@@ -5,6 +5,7 @@ import { newId } from '../core/ids.js';
 import { appendWorkEvent } from '../core/events.js';
 import { goalClearConfirmRequest } from './goal-confirm.js';
 import { appDialogs } from './dialog-service.js';
+import { renameSessionPromptRequest } from './input-dialog-requests.js';
 import { shouldRestorePlanAfterApproval } from './plan-approval.js';
 import { applyGoalCommand, goalCanAutoContinue, goalRoundPrompt, parseGoalCommand } from '../core/goal.js';
 import { parsePlanCommand } from '../core/plan.js';
@@ -81,8 +82,6 @@ import type { WorkCreateInput } from '../core/work-info.js';
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
-
-const SESSION_TITLE_MAX_CHARS = 120;
 
 function scheduleFrame(callback: () => void): number {
   return typeof requestAnimationFrame === 'function'
@@ -274,14 +273,6 @@ export function useHarness() {
     setMessages([]);
     setDocuments([]);
   }, [clearLiveMessage]);
-
-  /** 让当前草稿立即落库（供会话级状态的直接写入方在写仓库前调用）；已持久时为空操作。 */
-  const ensureCurrentSessionPersisted = useCallback(async (): Promise<void> => {
-    const repo = repoRef.current;
-    const current = currentSessionRef.current;
-    if (repo === null || current === null) return;
-    await materializeDraftSession(repo, current);
-  }, [materializeDraftSession]);
 
   const appendCommandNotice = useCallback(async (sessionId: string, text: string): Promise<void> => {
     const repo = repoRef.current;
@@ -495,21 +486,7 @@ export function useHarness() {
     async (session: Session): Promise<void> => {
       const repo = repoRef.current;
       if (repo === null) return;
-      const next = await appDialogs.prompt({
-        title: '重命名会话',
-        label: '会话标题',
-        initialValue: session.title,
-        confirmLabel: '保存',
-        maxLength: SESSION_TITLE_MAX_CHARS,
-        validate: (value) => {
-          const title = value.trim();
-          if (title === '') return '会话标题不能为空';
-          if (Array.from(title).length > SESSION_TITLE_MAX_CHARS) {
-            return `会话标题不能超过 ${SESSION_TITLE_MAX_CHARS} 个字`;
-          }
-          return null;
-        },
-      });
+      const next = await appDialogs.prompt(renameSessionPromptRequest(session.title));
       if (next === null) return;
       const title = next.trim();
       if (title === '' || title === session.title) return;
@@ -1294,9 +1271,11 @@ export function useHarness() {
     await repo.saveModelCatalog(normalized);
     await repo.saveGenerationPreferences(normalizedPreferences);
     if (normalizedPlugins !== undefined) {
-      for (const plugin of PLUGIN_DEFINITIONS) {
-        await repo.savePluginSettings(plugin.id, normalizedPlugins[plugin.id]);
-      }
+      await Promise.all(
+        PLUGIN_DEFINITIONS.map((plugin) =>
+          repo.savePluginSettings(plugin.id, normalizedPlugins[plugin.id]),
+        ),
+      );
       webSearchRef.current = normalizeWebSearchSettings(normalizedPlugins[WEB_SEARCH_PLUGIN_ID]);
     }
     setCatalog(normalized);
@@ -1394,6 +1373,5 @@ export function useHarness() {
     saveSettings,
     handleDocumentsChanged,
     refreshCurrentSession,
-    ensureCurrentSessionPersisted,
   };
 }

@@ -35,6 +35,11 @@ import { WEB_SEARCH_PLUGIN_ID } from '../core/web-search-settings.js';
 
 export const DATABASE_NAME = 'novel-harness';
 const DATABASE_VERSION = 11;
+const PLUGIN_SETTINGS_KEY_PREFIX = 'plugin:';
+
+function pluginSettingsKey(pluginId: string): string {
+  return `${PLUGIN_SETTINGS_KEY_PREFIX}${pluginId}`;
+}
 
 interface SettingsRow {
   key: string;
@@ -633,7 +638,7 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       await db.put('settings', { key: 'preferences', value: normalizeGenerationPreferences(preferences) });
     },
     async getPluginSettings(pluginId) {
-      const row = await db.get('settings', `plugin:${pluginId}`);
+      const row = await db.get('settings', pluginSettingsKey(pluginId));
       if (row !== undefined) return row.value;
       // 兼容 0.1.2 之前把联网搜索存在独立 webSearch 键里的数据；新保存只写插件键。
       if (pluginId === WEB_SEARCH_PLUGIN_ID) {
@@ -643,7 +648,7 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       return null;
     },
     async savePluginSettings(pluginId, settings) {
-      await db.put('settings', { key: `plugin:${pluginId}`, value: settings });
+      await db.put('settings', { key: pluginSettingsKey(pluginId), value: settings });
     },
   };
 }

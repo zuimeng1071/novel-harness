@@ -2,14 +2,12 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { DialogCard } from '../src/app/dialogs.js';
+import { createDialogController, type DialogView } from '../src/app/dialog-service.js';
 import {
-  createDialogController,
-  type DialogView,
-} from '../src/app/dialog-service.js';
-
-function viewOf(request: DialogView): DialogView {
-  return request;
-}
+  newDocumentPromptRequest,
+  renameSessionPromptRequest,
+  SESSION_TITLE_MAX_CHARS,
+} from '../src/app/input-dialog-requests.js';
 
 describe('dialog controller', () => {
   it('resolves confirm with the author decision and exposes the current request', async () => {
@@ -78,10 +76,38 @@ describe('dialog controller', () => {
   });
 });
 
+describe('input dialog request builders', () => {
+  it('prefills the rename prompt and validates trimmed non-empty bounded titles', () => {
+    const request = renameSessionPromptRequest('旧标题');
+    expect(request).toMatchObject({
+      title: '重命名会话',
+      label: '会话标题',
+      initialValue: '旧标题',
+      confirmLabel: '保存',
+      maxLength: SESSION_TITLE_MAX_CHARS,
+    });
+    expect(request.validate?.('')).toBe('会话标题不能为空');
+    expect(request.validate?.('   ')).toBe('会话标题不能为空');
+    expect(request.validate?.('新标题')).toBeNull();
+    expect(request.validate?.('长'.repeat(SESSION_TITLE_MAX_CHARS))).toBeNull();
+    expect(request.validate?.('长'.repeat(SESSION_TITLE_MAX_CHARS + 1))).toContain('不能超过');
+  });
+
+  it('builds the new document prompt with inline workspace path validation', () => {
+    const request = newDocumentPromptRequest();
+    expect(request.title).toBe('新建文档');
+    expect(request.label).toBe('文档路径');
+    expect(request.confirmLabel).toBe('创建');
+    expect(request.validate?.('bible/requirements.md')).toBeNull();
+    expect(request.validate?.('../escape.md')).not.toBeNull();
+    expect(request.validate?.('')).not.toBeNull();
+  });
+});
+
 function renderCard(request: DialogView): string {
   return renderToStaticMarkup(
     createElement(DialogCard, {
-      request: viewOf(request),
+      request,
       onAccept: () => undefined,
       onCancel: () => undefined,
     }),

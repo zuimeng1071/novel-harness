@@ -74,14 +74,12 @@ export function definePlugin<TConfig>(definition: PluginDefinition<TConfig>): Re
 function webSearchComparable(config: WebSearchSettings): unknown {
   const apiKey = typeof config.apiKey === 'string' ? config.apiKey.trim() : '';
   const rawBaseUrl = typeof config.baseUrl === 'string' ? config.baseUrl.trim() : '';
-  let baseUrl = DEFAULT_WEB_SEARCH_BASE_URL;
-  if (rawBaseUrl !== '') {
-    try {
-      baseUrl = normalizeWebSearchBaseUrl(rawBaseUrl);
-    } catch {
-      baseUrl = `invalid:${rawBaseUrl}`;
-    }
-  }
+  const baseUrl =
+    rawBaseUrl === ''
+      ? DEFAULT_WEB_SEARCH_BASE_URL
+      : validateWebSearchBaseUrl(rawBaseUrl) !== null
+        ? `invalid:${rawBaseUrl}`
+        : normalizeWebSearchBaseUrl(rawBaseUrl);
   return {
     apiKey,
     baseUrl,
@@ -116,11 +114,10 @@ export function normalizePluginSettings(raw: PluginSettingsMap | undefined): Plu
 
 /** 从仓库读取全部已注册插件配置并归一化。 */
 export async function loadPluginSettings(repo: HarnessRepository): Promise<PluginSettingsMap> {
-  const raw: PluginSettingsMap = {};
-  for (const plugin of PLUGIN_DEFINITIONS) {
-    raw[plugin.id] = await repo.getPluginSettings(plugin.id);
-  }
-  return normalizePluginSettings(raw);
+  const entries = await Promise.all(
+    PLUGIN_DEFINITIONS.map(async (plugin) => [plugin.id, await repo.getPluginSettings(plugin.id)] as const),
+  );
+  return normalizePluginSettings(Object.fromEntries(entries));
 }
 
 export interface PluginSavePreparation {

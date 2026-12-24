@@ -45,15 +45,11 @@ interface PluginDetailProps {
   onBack: () => void;
 }
 
+/** 单个插件的配置子页：返回只切视图；字段写回设置草稿，开关留在列表页，不直接落库。 */
 export function PluginDetail({ plugin, values, onChange, onBack }: PluginDetailProps) {
   const value = valueOf(values, plugin);
-  const active = plugin.isEnabled(value);
   const Icon = plugin.Icon;
   const ConfigPanel = plugin.ConfigPanel;
-
-  function setEnabled(enabled: boolean): void {
-    onChange({ ...values, [plugin.id]: plugin.setEnabled(value, enabled) });
-  }
 
   return (
     <div className="plugins-detail">
@@ -69,7 +65,6 @@ export function PluginDetail({ plugin, values, onChange, onBack }: PluginDetailP
           <h3>{plugin.name}</h3>
           <p>{plugin.summary}</p>
         </div>
-        <PluginSwitch plugin={plugin} checked={active} onChange={setEnabled} />
       </header>
       <div className="plugin-detail__panel">
         <ConfigPanel value={value} onChange={(next) => onChange({ ...values, [plugin.id]: next })} />
@@ -94,7 +89,7 @@ export function PluginsSettings({ values, onChange }: PluginsSettingsProps) {
     );
   }
 
-  function togglePlugin(plugin: RegisteredPlugin, enabled: boolean): void {
+  function togglePluginAndRevealConfig(plugin: RegisteredPlugin, enabled: boolean): void {
     const current = valueOf(values, plugin);
     const next = plugin.setEnabled(current, enabled);
     onChange({ ...values, [plugin.id]: next });
@@ -140,7 +135,7 @@ export function PluginsSettings({ values, onChange }: PluginsSettingsProps) {
                 <PluginSwitch
                   plugin={plugin}
                   checked={active}
-                  onChange={(enabled) => togglePlugin(plugin, enabled)}
+                  onChange={(enabled) => togglePluginAndRevealConfig(plugin, enabled)}
                 />
               </div>
             );

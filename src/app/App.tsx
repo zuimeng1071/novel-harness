@@ -168,7 +168,6 @@ export function App() {
                 repo={h.repo}
                 session={session}
                 onSessionUpdated={h.refreshCurrentSession}
-                onEnsureSession={h.ensureCurrentSessionPersisted}
                 onClose={() => h.setWorkspaceOpen(false)}
                 onChanged={h.handleDocumentsChanged}
               />

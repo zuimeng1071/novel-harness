@@ -50,6 +50,7 @@ import { DOCUMENT_PAGE_SIZE, LIST_PAGE_SIZE, paginate } from './pagination.js';
 import { renderMarkdown } from './markdown.js';
 import { discardDraftRequest } from './dirty-state.js';
 import { appDialogs } from './dialog-service.js';
+import { newDocumentPromptRequest } from './input-dialog-requests.js';
 import { useModalFocus } from './modal-focus.js';
 import { nextTabIndexForKey } from './tabs.js';
 import { toggledSetMember, withoutSetMember } from './collection-utils.js';
@@ -62,8 +63,6 @@ interface WorkspacePanelProps {
   repo: HarnessRepository;
   session: Session | null;
   onSessionUpdated?: () => Promise<void> | void;
-  /** 当前会话可能是尚未落库的草稿；写会话级字段（固定引用）前先让它落库。 */
-  onEnsureSession?: () => Promise<void> | void;
   onClose: () => void;
   onChanged: (documents: StoredDocument[]) => void;
 }
@@ -165,7 +164,6 @@ export function WorkspacePanel({
   repo,
     session,
     onSessionUpdated,
-    onEnsureSession,
   onClose,
   onChanged,
 }: WorkspacePanelProps) {
@@ -546,21 +544,7 @@ export function WorkspacePanel({
     if (workspaceId === null) return;
     if (dirty && !(await appDialogs.confirm(discardDraftRequest('文档')))) return;
     try {
-      const raw = await appDialogs.prompt({
-        title: '新建文档',
-        message: '输入工作区内的相对路径，例如 bible/requirements.md（写作要求）、bible/style.md（文风样例）。',
-        label: '文档路径',
-        placeholder: 'bible/requirements.md',
-        confirmLabel: '创建',
-        validate: (value) => {
-          try {
-            normalizeDocumentPath(value);
-            return null;
-          } catch (error) {
-            return error instanceof Error ? error.message : String(error);
-          }
-        },
-      });
+      const raw = await appDialogs.prompt(newDocumentPromptRequest());
       if (raw === null) return;
       const path = normalizeDocumentPath(raw);
       const existing = await repo.getDocument(workspaceId, path);
@@ -685,7 +669,6 @@ export function WorkspacePanel({
     setPinSaving(true);
     setPinError(null);
     try {
-      await onEnsureSession?.();
       await repo.updateSession(session.id, { contextPins: normalized });
       await onSessionUpdated?.();
     } catch (error) {

@@ -3392,6 +3392,23 @@ select:focus-visible,
   cursor: not-allowed;
 }
 
+@media (pointer: coarse), (max-width: 720px) {
+  .work-option {
+    min-height: 44px;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .work-option__select {
+    min-height: 44px;
+  }
+
+  .work-option__delete {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 .work-option--active {
   border-color: rgba(var(--accent-rgb), 0.2);
   background: var(--accent-soft);
