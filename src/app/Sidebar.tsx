@@ -10,8 +10,18 @@ import {
 } from './session-list.js';
 import { toggledSetMember, withoutSetMember } from './collection-utils.js';
 import { useSessionContentSearch } from './use-session-search.js';
-import { IconChevronDown, IconClose, IconEdit, IconPlus, IconSearch, IconSettings } from './icons.js';
+import {
+  IconChevronDown,
+  IconClose,
+  IconEdit,
+  IconMoon,
+  IconPlus,
+  IconSearch,
+  IconSettings,
+  IconSun,
+} from './icons.js';
 import { BACK_PRIORITY_SIDEBAR, useBackLayer } from './back-navigation.js';
+import type { ThemeMode } from './theme.js';
 
 interface SidebarProps {
   sessions: Session[];
@@ -21,6 +31,8 @@ interface SidebarProps {
   settings: ModelSettings | null;
   configured?: boolean;
   connectionName?: string | null;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
   open: boolean;
   onClose: () => void;
   onNew: () => void;
@@ -38,6 +50,8 @@ export function Sidebar({
   settings,
   configured = true,
   connectionName = null,
+  theme,
+  onToggleTheme,
   open,
   onClose,
   onNew,
@@ -162,6 +176,15 @@ export function Sidebar({
             <div className="sidebar__name">Novel Harness</div>
             <div className="sidebar__sub">小说写作 harness</div>
           </div>
+          <button
+            type="button"
+            className="sidebar__theme-toggle"
+            aria-label={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
+            title={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
+            onClick={onToggleTheme}
+          >
+            {theme === 'dark' ? <IconSun size={17} /> : <IconMoon size={17} />}
+          </button>
         </div>
         <button type="button" className="sidebar__new" onClick={startNewSession}>
           <span className="sidebar__plus"><IconPlus size={15} /></span>

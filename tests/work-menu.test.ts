@@ -47,6 +47,7 @@ function renderMenu(overrides: Partial<Parameters<typeof WorkMenuPanel>[0]> = {}
       onPageChange: noop,
       onChoose: noop,
       onCreateClick: noop,
+      onRequestDelete: noop,
       onOpen: noop,
       ...overrides,
     }),
@@ -129,6 +130,7 @@ describe('work menu static render', () => {
         bindingLocked: false,
         onBind: noop,
         onCreate: noop,
+        onDelete: noop,
         onOpen: noop,
       }),
     );

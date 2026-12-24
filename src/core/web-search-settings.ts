@@ -2,12 +2,15 @@
 export interface WebSearchSettings {
   apiKey: string;
   baseUrl: string;
+  /** 插件开关；空 Key 时归一化必为 false（缺 Key 不可能真正启用）。 */
+  enabled: boolean;
 }
 
 /** 配置快照或读取函数；工具执行时通过它读取当前配置，以感知会话中途清空 Key。 */
 export type WebSearchSettingsSource = WebSearchSettings | (() => WebSearchSettings);
 
 export const DEFAULT_WEB_SEARCH_BASE_URL = 'https://api.deepseek.com';
+export const WEB_SEARCH_PLUGIN_ID = 'web-search';
 
 /** 粘贴完整工具地址时裁回基础网关地址；保留自定义路径前缀。 */
 const TOOL_SUFFIX_PATTERN = /\/v1\/tools(?:\/(?:search|fetch))?$/i;
@@ -63,7 +66,10 @@ export function normalizeWebSearchBaseUrl(input: string): string {
   return `${parsed.origin}${path}`;
 }
 
-/** 容错读取已落盘配置：Key 去空白，地址非法时回落默认值，不因坏数据阻断启动。 */
+/**
+ * 容错读取已落盘配置：Key 去空白，地址非法时回落默认值，不因坏数据阻断启动。
+ * `enabled` 缺失（旧版数据）时按 Key 是否非空推断；空 Key 永远归为未启用。
+ */
 export function normalizeWebSearchSettings(raw: unknown): WebSearchSettings {
   const record = (typeof raw === 'object' && raw !== null ? raw : {}) as Partial<WebSearchSettings>;
   const apiKey = typeof record.apiKey === 'string' ? record.apiKey.trim() : '';
@@ -75,10 +81,17 @@ export function normalizeWebSearchSettings(raw: unknown): WebSearchSettings {
       baseUrl = DEFAULT_WEB_SEARCH_BASE_URL;
     }
   }
-  return { apiKey, baseUrl };
+  const requestedEnabled = typeof record.enabled === 'boolean' ? record.enabled : apiKey !== '';
+  return { apiKey, baseUrl, enabled: requestedEnabled && apiKey !== '' };
 }
 
-/** 联网搜索是否启用只取决于 Key 是否非空；Base URL 总有默认值。 */
-export function isWebSearchEnabled(settings: Pick<WebSearchSettings, 'apiKey'> | null | undefined): boolean {
-  return typeof settings?.apiKey === 'string' && settings.apiKey.trim() !== '';
+/** 联网搜索实际启用要求插件开关打开且 Key 非空；Base URL 总有默认值。 */
+export function isWebSearchEnabled(
+  settings: Pick<WebSearchSettings, 'apiKey' | 'enabled'> | null | undefined,
+): boolean {
+  return (
+    settings?.enabled === true &&
+    typeof settings.apiKey === 'string' &&
+    settings.apiKey.trim() !== ''
+  );
 }

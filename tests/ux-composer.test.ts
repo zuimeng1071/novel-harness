@@ -11,7 +11,7 @@ import {
   saveSessionDraft,
   type DraftStorage,
 } from '../src/app/draft-storage.js';
-import { confirmGoalClear, goalClearConfirmMessage } from '../src/app/goal-confirm.js';
+import { goalClearConfirmMessage, goalClearConfirmRequest } from '../src/app/goal-confirm.js';
 import { authorFriendlyError, isUnboundWorkError } from '../src/app/message-errors.js';
 import { shouldRestorePlanAfterApproval } from '../src/app/plan-approval.js';
 import { MessageView } from '../src/app/MessageView.js';
@@ -140,21 +140,18 @@ describe('unbound-work errors, goal clear confirmation and goal slash entry', ()
     expect(authorFriendlyError('模型接口返回 500')).toBe('模型接口返回 500');
   });
 
-  it('asks before clearing a goal and truncates long objectives in the prompt', () => {
+  it('builds a dangerous clear-goal confirmation and truncates long objectives', () => {
     expect(goalClearConfirmMessage({ objective: '写完第一卷' })).toContain('「写完第一卷」');
     expect(goalClearConfirmMessage({ objective: '写完第一卷' })).toContain('确定清除长期目标');
     const longMessage = goalClearConfirmMessage({ objective: '长'.repeat(120) });
     expect(longMessage).toContain('…');
     expect(Array.from(longMessage).length).toBeLessThan(140);
-    const messages: string[] = [];
-    expect(
-      confirmGoalClear({ objective: '写完第一卷' }, (message) => {
-        messages.push(message);
-        return false;
-      }),
-    ).toBe(false);
-    expect(messages).toHaveLength(1);
-    expect(confirmGoalClear({ objective: '写完第一卷' }, () => true)).toBe(true);
+    const request = goalClearConfirmRequest({ objective: '写完第一卷' });
+    expect(request.title).toBe('清除长期目标？');
+    expect(request.tone).toBe('danger');
+    expect(request.confirmLabel).toBe('清除目标');
+    expect(request.cancelLabel).toBe('保留目标');
+    expect(request.message).toContain('「写完第一卷」');
   });
 
   it('adds a start-goal item to the slash palette without disturbing existing command order', () => {

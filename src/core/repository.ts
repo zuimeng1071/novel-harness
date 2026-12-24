@@ -22,10 +22,11 @@ import type {
 } from './types.js';
 import type { ModelCatalog } from './model-catalog.js';
 import type { GenerationPreferences } from './preferences.js';
-import type { WebSearchSettings } from './web-search-settings.js';
 import type { WorkCreateInput, WorkInfoInput } from './work-info.js';
 
 export interface CreateSessionInput {
+  /** 可选显式 id：内存草稿首次落库时沿用同一个 id，避免界面无谓重挂载。 */
+  id?: string;
   mode: SessionMode | null;
   title?: string;
   /** 为空/不传表示未绑定作品。 */
@@ -169,7 +170,8 @@ export interface HarnessRepository {
   saveModelCatalog(catalog: ModelCatalog): Promise<void>;
   getGenerationPreferences(): Promise<GenerationPreferences>;
   saveGenerationPreferences(preferences: GenerationPreferences): Promise<void>;
-  /** 联网搜索独立配置；未配置时返回空 Key + 官方默认 Base URL。 */
-  getWebSearchSettings(): Promise<WebSearchSettings>;
-  saveWebSearchSettings(settings: WebSearchSettings): Promise<void>;
+  /** 读取某个插件的本机配置；未配置返回 null，由插件注册表归一化默认值。 */
+  getPluginSettings(pluginId: string): Promise<unknown>;
+  /** 保存某个插件的已归一化配置；不同插件按 id 隔离。 */
+  savePluginSettings(pluginId: string, settings: unknown): Promise<void>;
 }

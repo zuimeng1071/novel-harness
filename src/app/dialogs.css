@@ -1,0 +1,134 @@
+/* ── 应用级确认 / 输入 / 提示弹窗 ─────────────────────────── */
+
+.modal-backdrop.dialog-backdrop {
+  /* 高于设置、菜单与引导浮层；由弹窗自身接管焦点与返回键。 */
+  z-index: 320;
+}
+
+.dialog-modal {
+  width: min(430px, 100%);
+  max-height: min(640px, 100%);
+  border-radius: 15px;
+}
+
+.dialog-modal .dialog-modal__header {
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  padding: 18px 20px 8px;
+  border-bottom: 0;
+}
+
+.dialog-modal .dialog-modal__title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.dialog-modal__mark {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.dialog-modal__form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.dialog-modal .dialog-modal__body {
+  gap: 10px;
+  padding: 2px 20px 14px;
+}
+
+.dialog-modal__message {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.dialog-modal__details {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 9px 12px 9px 27px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper-deep);
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.dialog-modal__details li::marker {
+  color: var(--accent);
+}
+
+.dialog-modal__field {
+  margin-top: 2px;
+}
+
+.dialog-modal__field input {
+  background: var(--panel-strong);
+}
+
+.dialog-modal__error {
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid rgba(var(--danger-rgb), 0.28);
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.dialog-modal .dialog-modal__footer {
+  justify-content: flex-end;
+  padding: 12px 20px;
+}
+
+.dialog-modal__footer .button {
+  min-width: 76px;
+}
+
+.button--danger {
+  background: var(--danger-solid-bg);
+  color: var(--danger-solid-text);
+}
+
+.button--danger:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.button--danger:disabled {
+  opacity: 0.42;
+}
+
+@media (max-width: 520px) {
+  .dialog-backdrop {
+    align-items: end;
+    padding: 16px 12px calc(16px + var(--safe-bottom));
+  }
+
+  .dialog-modal {
+    width: 100%;
+    border-radius: 17px;
+  }
+
+  .dialog-modal__footer .button {
+    flex: 1 1 0;
+  }
+}

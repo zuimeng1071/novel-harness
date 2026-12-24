@@ -150,7 +150,7 @@ export function normalizeOriQuestion(recentUserText?: string): string {
 /** 把 HTTP 状态码映射成可读、可行动的中文说明；绝不包含响应正文、Authorization 或 Key。 */
 export function describeWebToolHttpError(status: number, kind: WebToolKind): string {
   const label = labelOf(kind);
-  const settingsHint = '请在「设置 → 联网搜索」检查 DeepSeek API Key 与 Base URL';
+  const settingsHint = '请在「设置 → 插件 → 联网搜索」检查插件开关、DeepSeek API Key 与 Base URL';
   switch (status) {
     case 400:
       return kind === 'search'
@@ -192,16 +192,16 @@ function isRetryableWebStatus(status: number): boolean {
 function webConfigFailure(settings: WebSearchSettings, kind: WebToolKind): string | null {
   const label = labelOf(kind);
   if (!isWebSearchEnabled(settings)) {
-    return `${label}不可用：未配置 DeepSeek API Key（联网搜索未启用）。请到「设置 → 联网搜索」填写并保存 Key 后再试，或先用已有资料继续。`;
+    return `${label}不可用：联网搜索插件未启用或未配置 DeepSeek API Key。请到「设置 → 插件 → 联网搜索」开启插件、填写并保存 Key 后再试，或先用已有资料继续。`;
   }
   if (typeof settings.baseUrl !== 'string') {
-    return `${label}配置无效：Base URL 必须是 http:// 或 https:// 开头的完整地址。请到「设置 → 联网搜索」修正 Base URL 后再试。`;
+    return `${label}配置无效：Base URL 必须是 http:// 或 https:// 开头的完整地址。请到「设置 → 插件 → 联网搜索」修正 Base URL 后再试。`;
   }
   try {
     normalizeWebSearchBaseUrl(settings.baseUrl);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    return `${label}配置无效：${reason}。请到「设置 → 联网搜索」修正 Base URL 后再试。`;
+    return `${label}配置无效：${reason}。请到「设置 → 插件 → 联网搜索」修正 Base URL 后再试。`;
   }
   return null;
 }
@@ -277,7 +277,7 @@ async function performAttempt(call: WebApiCall): Promise<AttemptResult> {
     return {
       kind: 'failure',
       retryable: false,
-      message: `${labelOf(call.kind)}失败：无法连接到所配置的 DeepSeek 网关，请检查网络与「设置 → 联网搜索」中的 Base URL（浏览器直连还可能被 CORS 拦截，可改用桌面端），或先用已有资料继续。`,
+      message: `${labelOf(call.kind)}失败：无法连接到所配置的 DeepSeek 网关，请检查网络与「设置 → 插件 → 联网搜索」中的 Base URL（浏览器直连还可能被 CORS 拦截，可改用桌面端），或先用已有资料继续。`,
     };
   } finally {
     clearTimeout(timer);

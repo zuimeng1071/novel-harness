@@ -25,6 +25,12 @@ function cssColor(variable: string): string {
   return match![1]!;
 }
 
+function colorFromDeclaration(block: string): string | undefined {
+  const match = /color:\s*(#[0-9a-fA-F]{3,6}|var\(--([a-z-]+)\))/.exec(block);
+  if (match === null) return undefined;
+  return match[1]!.startsWith('#') ? match[1]! : cssColor(match[2]!);
+}
+
 describe('tab keyboard navigation', () => {
   it('supports arrows with wrapping, Home/End and ignores unrelated keys', () => {
     expect(nextTabIndexForKey('ArrowRight', 0, 4)).toBe(1);
@@ -62,11 +68,12 @@ describe('secondary text contrast and touch targets', () => {
       expect(contrast(muted, surface)).toBeGreaterThanOrEqual(4.5);
     }
     const placeholderRule = /\.composer textarea::placeholder\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
-    const placeholder = /color:\s*(#[0-9a-fA-F]{3,6})/.exec(placeholderRule)?.[1];
+    const placeholder = colorFromDeclaration(placeholderRule);
     expect(placeholder).toBeDefined();
     expect(contrast(placeholder!, paper)).toBeGreaterThanOrEqual(4.5);
     expect(placeholderRule).toContain('opacity: 1');
-    const hintColor = /\.composer__hint\s*\{[^}]*color:\s*(#[0-9a-fA-F]{3,6})/s.exec(css)?.[1];
+    const hintRule = /\.composer__hint\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    const hintColor = colorFromDeclaration(hintRule);
     expect(hintColor).toBeDefined();
     expect(contrast(hintColor!, paper)).toBeGreaterThanOrEqual(4.5);
   });

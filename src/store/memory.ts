@@ -26,7 +26,11 @@ import {
 } from '../core/preferences.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { normalizeWorkDescription, normalizeWorkRecord, normalizeWorkTags } from '../core/work-info.js';
-import { normalizeWebSearchSettings, type WebSearchSettings } from '../core/web-search-settings.js';
+import {
+  normalizeWebSearchSettings,
+  WEB_SEARCH_PLUGIN_ID,
+  type WebSearchSettings,
+} from '../core/web-search-settings.js';
 import { newId } from '../core/ids.js';
 import {
   normalizeMessagePageLimit,
@@ -90,6 +94,7 @@ export function createMemoryRepository(seed?: {
   catalog?: ModelCatalog;
   preferences?: Partial<GenerationPreferences>;
   webSearch?: Partial<WebSearchSettings>;
+  plugins?: Record<string, unknown>;
 }): HarnessRepository & { reset(): void } {
   const sessions = new Map<string, Session>();
   const works = new Map<string, Work>();
@@ -110,7 +115,17 @@ export function createMemoryRepository(seed?: {
     ...DEFAULT_GENERATION_PREFERENCES,
     ...seed?.preferences,
   });
-  let webSearch: WebSearchSettings = normalizeWebSearchSettings(seed?.webSearch);
+  const seedPlugins = (): Map<string, unknown> => {
+    const map = new Map<string, unknown>();
+    for (const [pluginId, value] of Object.entries(seed?.plugins ?? {})) {
+      map.set(pluginId, structuredClone(value));
+    }
+    if (!map.has(WEB_SEARCH_PLUGIN_ID) && seed?.webSearch !== undefined) {
+      map.set(WEB_SEARCH_PLUGIN_ID, normalizeWebSearchSettings(seed.webSearch));
+    }
+    return map;
+  };
+  let pluginSettings = seedPlugins();
 
   const docKey = (workspaceId: string, path: string): string => `${workspaceId}\u0000${path}`;
   const touch = (id: string, at: number): void => {
@@ -129,7 +144,7 @@ export function createMemoryRepository(seed?: {
       return session === undefined ? null : cloneSession(session);
     },
     async createSession(input: CreateSessionInput) {
-      const id = newId('session');
+      const id = input.id ?? newId('session');
       const now = Date.now();
       const session: Session = {
         id,
@@ -479,11 +494,12 @@ export function createMemoryRepository(seed?: {
     async saveGenerationPreferences(next) {
       preferences = normalizeGenerationPreferences(next);
     },
-    async getWebSearchSettings() {
-      return { ...webSearch };
+    async getPluginSettings(pluginId) {
+      if (!pluginSettings.has(pluginId)) return null;
+      return structuredClone(pluginSettings.get(pluginId));
     },
-    async saveWebSearchSettings(next) {
-      webSearch = normalizeWebSearchSettings(next);
+    async savePluginSettings(pluginId, settings) {
+      pluginSettings.set(pluginId, structuredClone(settings));
     },
     reset() {
       sessions.clear();
@@ -504,7 +520,7 @@ export function createMemoryRepository(seed?: {
         ...DEFAULT_GENERATION_PREFERENCES,
         ...seed?.preferences,
       });
-      webSearch = normalizeWebSearchSettings(seed?.webSearch);
+      pluginSettings = seedPlugins();
     },
   };
 }

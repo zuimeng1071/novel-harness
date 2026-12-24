@@ -48,7 +48,8 @@ import { InfoTip } from './InfoTip.js';
 import { Pager } from './Pager.js';
 import { DOCUMENT_PAGE_SIZE, LIST_PAGE_SIZE, paginate } from './pagination.js';
 import { renderMarkdown } from './markdown.js';
-import { confirmDiscardDraft } from './dirty-state.js';
+import { discardDraftRequest } from './dirty-state.js';
+import { appDialogs } from './dialog-service.js';
 import { useModalFocus } from './modal-focus.js';
 import { nextTabIndexForKey } from './tabs.js';
 import { toggledSetMember, withoutSetMember } from './collection-utils.js';
@@ -61,6 +62,8 @@ interface WorkspacePanelProps {
   repo: HarnessRepository;
   session: Session | null;
   onSessionUpdated?: () => Promise<void> | void;
+  /** 当前会话可能是尚未落库的草稿；写会话级字段（固定引用）前先让它落库。 */
+  onEnsureSession?: () => Promise<void> | void;
   onClose: () => void;
   onChanged: (documents: StoredDocument[]) => void;
 }
@@ -160,8 +163,9 @@ export function WorkspacePanel({
   workTitle,
   documents,
   repo,
-  session,
-  onSessionUpdated,
+    session,
+    onSessionUpdated,
+    onEnsureSession,
   onClose,
   onChanged,
 }: WorkspacePanelProps) {
@@ -218,11 +222,23 @@ export function WorkspacePanel({
   const [pinSaving, setPinSaving] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
+  const closingRef = useRef(false);
   const dirty = draft !== baseline;
   const requestClosePanel = (): void => {
-    if (saving) return;
-    if (!confirmDiscardDraft('文档', dirty)) return;
-    onClose();
+    if (saving || closingRef.current) return;
+    if (!dirty) {
+      onClose();
+      return;
+    }
+    closingRef.current = true;
+    void appDialogs
+      .confirm(discardDraftRequest('文档'))
+      .then((confirmed) => {
+        if (confirmed) onClose();
+      })
+      .finally(() => {
+        closingRef.current = false;
+      });
   };
   useBackLayer(open, requestClosePanel, BACK_PRIORITY_WORKSPACE);
   useModalFocus({ open, dialogRef: panelRef, onClose: requestClosePanel });
@@ -462,14 +478,15 @@ export function WorkspacePanel({
 
   async function handleRollbackSnapshot(snapshot: ChapterSnapshot): Promise<void> {
     if (workspaceId === null || reviewBusy !== null) return;
-    const confirmed =
-      typeof window === 'undefined' || typeof window.confirm !== 'function'
-        ? true
-        : window.confirm(
-            `把 ${snapshot.path} 回滚到快照 ${snapshot.id}？\n当前稿若与快照不同，会先自动保存一份「回滚前自动快照」；之后仍可再次回滚撤销。`,
-          );
+    const confirmed = await appDialogs.confirm({
+      title: '回滚到这份快照？',
+      message: `把 ${snapshot.path} 回滚到快照 ${snapshot.id}。`,
+      details: ['当前稿若与快照不同，会先自动保存一份「回滚前自动快照」；之后仍可再次回滚撤销。'],
+      confirmLabel: '回滚',
+      tone: 'danger',
+    });
     if (!confirmed) return;
-    if (!confirmDiscardDraft('文档', dirty)) return;
+    if (dirty && !(await appDialogs.confirm(discardDraftRequest('文档')))) return;
     setReviewBusy(`rollback:${snapshot.id}`);
     setReviewError(null);
     setReviewNotice(null);
@@ -527,10 +544,24 @@ export function WorkspacePanel({
 
   async function handleCreateDocument(): Promise<void> {
     if (workspaceId === null) return;
-    if (!confirmDiscardDraft('文档', dirty)) return;
-    const raw = window.prompt('新文档路径（工作区内相对路径，例如 bible/requirements.md 写作要求、bible/style.md 文风样例、bible/factions.md）');
-    if (raw === null) return;
+    if (dirty && !(await appDialogs.confirm(discardDraftRequest('文档')))) return;
     try {
+      const raw = await appDialogs.prompt({
+        title: '新建文档',
+        message: '输入工作区内的相对路径，例如 bible/requirements.md（写作要求）、bible/style.md（文风样例）。',
+        label: '文档路径',
+        placeholder: 'bible/requirements.md',
+        confirmLabel: '创建',
+        validate: (value) => {
+          try {
+            normalizeDocumentPath(value);
+            return null;
+          } catch (error) {
+            return error instanceof Error ? error.message : String(error);
+          }
+        },
+      });
+      if (raw === null) return;
       const path = normalizeDocumentPath(raw);
       const existing = await repo.getDocument(workspaceId, path);
       if (existing === null) {
@@ -550,19 +581,38 @@ export function WorkspacePanel({
       setDocPreview(false);
       await refresh(path);
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : String(error));
+      await appDialogs.alert({
+        title: '无法新建文档',
+        message: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
   async function handleDeleteDocument(): Promise<void> {
     if (selected === null || workspaceId === null) return;
-    if (!window.confirm(`删除《${selected.title}》（${selected.path}）？此操作不能撤销。`)) return;
+    const confirmed = await appDialogs.confirm({
+      title: `删除《${selected.title}》？`,
+      message: `${selected.path} 将从这部作品中永久删除。`,
+      details: ['此操作不能撤销。'],
+      confirmLabel: '删除文档',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     await repo.deleteDocument(workspaceId, selected.path);
     setSelectedPath(null);
     setDraft('');
     setBaseline('');
     setDocPreview(false);
     await refresh();
+  }
+
+  async function selectDocument(doc: StoredDocument): Promise<void> {
+    if (doc.path !== selected?.path && dirty) {
+      const confirmed = await appDialogs.confirm(discardDraftRequest('文档'));
+      if (!confirmed) return;
+    }
+    setSelectedPath(doc.path);
+    setNotice(null);
   }
 
   function exportFile(format: ExportFormat): void {
@@ -635,6 +685,7 @@ export function WorkspacePanel({
     setPinSaving(true);
     setPinError(null);
     try {
+      await onEnsureSession?.();
       await repo.updateSession(session.id, { contextPins: normalized });
       await onSessionUpdated?.();
     } catch (error) {
@@ -926,11 +977,7 @@ export function WorkspacePanel({
                                 type="button"
                                 key={doc.path}
                                 className={`doc-item${selected?.path === doc.path ? ' doc-item--active' : ''}`}
-                                onClick={() => {
-                                  if (doc.path !== selected?.path && !confirmDiscardDraft('文档', dirty)) return;
-                                  setSelectedPath(doc.path);
-                                  setNotice(null);
-                                }}
+                                onClick={() => void selectDocument(doc)}
                                 title={doc.path}
                               >
                                 <span className="doc-item__title">{doc.title}</span>

@@ -41,24 +41,25 @@ import {
   type ReasoningEffort,
 } from '../core/reasoning.js';
 import { resolvePlatformFetch } from '../platform/fetch.js';
-import {
-  normalizeWebSearchSettings,
-  type WebSearchSettings,
-} from '../core/web-search-settings.js';
 import { EnumSelect } from './Select.js';
 import { SettingsParameters } from './SettingsParameters.js';
 import { SkillsSettings } from './SkillsSettings.js';
 import { AboutSettings } from './AboutSettings.js';
 import {
-  confirmDiscardDraft,
+  discardDraftRequest,
   isSettingsDirty,
-  prepareWebSearchSettingsForSave,
 } from './dirty-state.js';
+import { appDialogs } from './dialog-service.js';
 import { useModalFocus } from './modal-focus.js';
 import { nextTabIndexForKey } from './tabs.js';
 import { InfoTip } from './InfoTip.js';
 import { BACK_PRIORITY_SETTINGS, useBackLayer } from './back-navigation.js';
-import { WebSearchSettingsPanel } from './WebSearchSettingsPanel.js';
+import { PluginsSettings } from './plugins/PluginsSettings.js';
+import {
+  normalizePluginSettings,
+  preparePluginSettingsForSave,
+  type PluginSettingsMap,
+} from './plugins/registry.js';
 import {
   IconAlert,
   IconCheck,
@@ -71,9 +72,9 @@ import {
   IconPlus,
   IconPlug,
   IconRefresh,
-  IconSearch,
   IconSliders,
   IconTrash,
+  IconPuzzle,
 } from './icons.js';
 
 interface SettingsDialogProps {
@@ -85,23 +86,23 @@ interface SettingsDialogProps {
   onSave: (
     catalog: ModelCatalog,
     preferences: GenerationPreferences,
-    webSearch?: WebSearchSettings,
+    pluginSettings?: PluginSettingsMap,
   ) => Promise<void> | void;
-  /** 当前已保存的联网搜索配置；缺省为空 Key + 官方 Base URL。 */
-  webSearch?: WebSearchSettings;
+  /** 当前已保存的插件配置映射；缺省时按各插件默认配置处理。 */
+  pluginSettings?: PluginSettingsMap;
   /** 「关于软件」里的使用引导入口；由 App 注入。 */
   onStartGuide?: () => void;
 }
 
 type TestState = { status: 'idle' | 'running' | 'success' | 'error'; message: string };
 type ModelField = 'name' | 'baseUrl' | 'apiKey' | 'headersJson';
-type SettingsTab = 'models' | 'parameters' | 'webSearch' | 'skills' | 'about';
+type SettingsTab = 'models' | 'parameters' | 'plugins' | 'skills' | 'about';
 
 const IDLE_TEST: TestState = { status: 'idle', message: '' };
 const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'models', label: '模型与连接' },
   { id: 'parameters', label: '参数' },
-  { id: 'webSearch', label: '联网搜索' },
+  { id: 'plugins', label: '插件' },
   { id: 'skills', label: 'Skills' },
   { id: 'about', label: '关于软件' },
 ];
@@ -109,7 +110,7 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
 function settingsTabIcon(id: SettingsTab) {
   if (id === 'models') return <IconPlug size={15} />;
   if (id === 'parameters') return <IconSliders size={15} />;
-  if (id === 'webSearch') return <IconSearch size={15} />;
+  if (id === 'plugins') return <IconPuzzle size={15} />;
   if (id === 'skills') return <IconFileText size={15} />;
   return <IconInfo size={15} />;
 }
@@ -150,8 +151,15 @@ function PresetPicker({ onChoose }: { onChoose: (presetId: string) => void }) {
   return (
     <div className="preset-picker">
       <div className="preset-picker__head">
-        <h3>新建连接</h3>
-        <p>选一个快捷厂商模板，或从自定义网关开始。模板只预填地址和示例模型名，不含密钥。</p>
+        <h3>
+          <span className="field__label-row">
+            新建连接
+            <InfoTip label="新建连接说明">
+              选一个快捷厂商模板，或从自定义网关开始。模板只预填地址和示例模型名，不含密钥；没有密钥也能先建连接，填好 Key 后可点「测试连接」验证。所有配置只保存在本机。
+            </InfoTip>
+          </span>
+        </h3>
+        <p>选一个快捷模板，或从自定义网关开始。</p>
       </div>
       <div className="preset-grid">
         {PROVIDER_PRESETS.map((preset) => (
@@ -169,7 +177,6 @@ function PresetPicker({ onChoose }: { onChoose: (presetId: string) => void }) {
           </button>
         ))}
       </div>
-      <p className="settings-note">没有密钥也能先建连接；填好 Key 后可点「测试连接」验证。所有配置只保存在本机。</p>
     </div>
   );
 }
@@ -239,7 +246,6 @@ interface BasicsProps {
   onChange: (field: ModelField, value: string) => void;
   onCacheControlChange: (enabled: boolean) => void;
   onTest: () => void;
-  onDelete: () => void;
   testing: boolean;
   testState: TestState;
 }
@@ -253,7 +259,6 @@ function ConnectionBasics({
   onChange,
   onCacheControlChange,
   onTest,
-  onDelete,
   testing,
   testState,
 }: BasicsProps) {
@@ -336,7 +341,7 @@ function ConnectionBasics({
               开启后，在这条连接的每次模型请求里，给 system、最后一个工具定义和最后一条带文本的消息加上 Anthropic 风格的 cache_control 断点；只应在确认网关和模型支持该字段时开启，否则可能直接报错。默认关闭。
             </InfoTip>
           </span>
-          <small>供支持 cache_control 的中转或 Claude / Gemini 兼容层显式写提示词缓存；不支持的网关开启后可能请求报错。</small>
+          <small>仅在网关支持 cache_control 时开启。</small>
         </span>
         <input
           type="checkbox"
@@ -385,12 +390,6 @@ function ConnectionBasics({
             <span>{testState.message}</span>
           </div>
         )}
-      </div>
-      <div className="settings-editor__danger">
-        <button type="button" className="text-button text-button--danger" onClick={onDelete}>
-          <IconTrash size={14} />
-          删除这条连接
-        </button>
       </div>
     </>
   );
@@ -542,7 +541,7 @@ function ModelsSection({
       <div className="model-section__head">
         <div>
           <h4 id="models-heading">这条连接下的模型</h4>
-          <p>点一个模型即可设为当前使用；不同连接的模型互不混淆。</p>
+          <p>点一个模型设为当前使用。</p>
         </div>
         <button
           type="button"
@@ -636,7 +635,7 @@ function ModelsSection({
                 用于底部上下文占用百分比与自动压缩触发，不会随请求发送给模型。
               </InfoTip>
             </span>
-            <span className="model-tuning__hint">单位 K tokens；可选预设 {CONTEXT_WINDOW_PRESET_OPTIONS.map((option) => option.label).join(' / ')}，或自定义。</span>
+            <span className="model-tuning__hint">单位 K tokens；可选预设或自定义。</span>
           </div>
           <ContextWindowTuning
             key={activeProfile.id}
@@ -712,21 +711,20 @@ export function SettingsDialog({
   repo,
   onClose,
   onSave,
-  webSearch,
+  pluginSettings,
   onStartGuide,
 }: SettingsDialogProps) {
   const [draft, setDraft] = useState<ModelCatalog>(catalog);
   const [draftPreferences, setDraftPreferences] = useState<GenerationPreferences>(preferences);
-  const [draftWebSearch, setDraftWebSearch] = useState<WebSearchSettings>(() =>
-    normalizeWebSearchSettings(webSearch),
+  const [draftPlugins, setDraftPlugins] = useState<PluginSettingsMap>(() =>
+    normalizePluginSettings(pluginSettings),
   );
-  const baselineWebSearch = normalizeWebSearchSettings(webSearch);
+  const baselinePlugins = normalizePluginSettings(pluginSettings);
   const [activeTab, setActiveTab] = useState<SettingsTab>('models');
   const [selectedId, setSelectedId] = useState<string | null>(
     catalog.activeConnectionId ?? catalog.connections[0]?.id ?? null,
   );
   const [showKey, setShowKey] = useState(false);
-  const [showWebSearchKey, setShowWebSearchKey] = useState(false);
   const [manualModel, setManualModel] = useState('');
   const [modelError, setModelError] = useState<string | null>(null);
   const [testState, setTestState] = useState<TestState>(IDLE_TEST);
@@ -739,6 +737,7 @@ export function SettingsDialog({
   const testTokenRef = useRef(0);
   const fetchTokenRef = useRef(0);
   const skillModalOpenRef = useRef(false);
+  const closingRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const handleSkillModalChange = useCallback((open: boolean): void => {
     skillModalOpenRef.current = open;
@@ -748,13 +747,24 @@ export function SettingsDialog({
     draftPreferences,
     catalog,
     preferences,
-    draftWebSearch,
-    baselineWebSearch,
+    draftPlugins,
+    baselinePlugins,
   );
   const requestClose = (): void => {
-    if (saving) return;
-    if (!confirmDiscardDraft('设置', dirty)) return;
-    onClose();
+    if (saving || closingRef.current) return;
+    if (!dirty) {
+      onClose();
+      return;
+    }
+    closingRef.current = true;
+    void appDialogs
+      .confirm(discardDraftRequest('设置'))
+      .then((confirmed) => {
+        if (confirmed) onClose();
+      })
+      .finally(() => {
+        closingRef.current = false;
+      });
   };
   useBackLayer(open, requestClose, BACK_PRIORITY_SETTINGS);
   useModalFocus({ open, dialogRef, onClose: requestClose });
@@ -767,11 +777,10 @@ export function SettingsDialog({
     const fresh = cloneModelCatalog(catalog);
     setDraft(fresh);
     setDraftPreferences({ ...normalizeGenerationPreferences(preferences) });
-    setDraftWebSearch(normalizeWebSearchSettings(webSearch));
+    setDraftPlugins(normalizePluginSettings(pluginSettings));
     setActiveTab('models');
     setSelectedId(catalog.activeConnectionId ?? fresh.connections[0]?.id ?? null);
     setShowKey(false);
-    setShowWebSearchKey(false);
     setManualModel('');
     setModelError(null);
     setTestState(IDLE_TEST);
@@ -781,8 +790,9 @@ export function SettingsDialog({
     setSaving(false);
     setSaveError(null);
     skillModalOpenRef.current = false;
+    closingRef.current = false;
     configVersionRef.current += 1;
-  }, [open, catalog, preferences, webSearch]);
+  }, [open, catalog, preferences, pluginSettings]);
 
   if (!open) return null;
 
@@ -946,10 +956,17 @@ export function SettingsDialog({
     configVersionRef.current += 1;
   }
 
-  function removeSelectedConnection(): void {
+  async function removeSelectedConnection(): Promise<void> {
     const connection = selectedConnection;
     if (connection === null) return;
-    if (!window.confirm(`删除连接「${connection.name}」及其 ${connection.models.length} 个模型？保存后生效。`)) return;
+    const confirmed = await appDialogs.confirm({
+      title: `删除连接「${connection.name}」？`,
+      message: `将删除这条连接及其 ${connection.models.length} 个模型。`,
+      details: ['点击「保存并使用」后生效；点「取消」会放弃本次删除。'],
+      confirmLabel: '删除连接',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     const remaining = draft.connections.filter((item) => item.id !== connection.id);
     const nextDraft = ensureActiveModelSelection({ ...draft, connections: remaining });
     setDraft(nextDraft);
@@ -1048,16 +1065,16 @@ export function SettingsDialog({
       setSaveError('至少需要一个模型作为当前使用模型。请在连接里添加模型（可点「获取模型列表」或手动添加）。');
       return;
     }
-    const webSearchPreparation = prepareWebSearchSettingsForSave(draftWebSearch);
-    if (webSearchPreparation.error !== null) {
-      setActiveTab('webSearch');
-      setSaveError(`联网搜索：${webSearchPreparation.error}`);
+    const pluginPreparation = preparePluginSettingsForSave(draftPlugins);
+    if (pluginPreparation.error !== null) {
+      setActiveTab('plugins');
+      setSaveError(pluginPreparation.error);
       return;
     }
     const normalizedPreferences = normalizeGenerationPreferences(draftPreferences);
     setSaving(true);
     try {
-      await onSave(normalized, normalizedPreferences, webSearchPreparation.settings);
+      await onSave(normalized, normalizedPreferences, pluginPreparation.settings ?? undefined);
       onClose();
     } catch (error) {
       setSaveError(messageOf(error));
@@ -1148,7 +1165,6 @@ export function SettingsDialog({
                   onChange={editField}
                   onCacheControlChange={setConnectionCacheControl}
                   onTest={() => void handleTest()}
-                  onDelete={removeSelectedConnection}
                   testing={testState.status === 'running'}
                   testState={testState}
                 />
@@ -1192,19 +1208,14 @@ export function SettingsDialog({
                 onChange={setDraftPreferences}
               />
           </div>
-        ) : activeTab === 'webSearch' ? (
+        ) : activeTab === 'plugins' ? (
           <div
-            className="settings-web-search-scroll"
-            id="settings-panel-webSearch"
+            className="settings-plugins-scroll"
+            id="settings-panel-plugins"
             role="tabpanel"
-            aria-labelledby="settings-tab-webSearch"
+            aria-labelledby="settings-tab-plugins"
           >
-            <WebSearchSettingsPanel
-              value={draftWebSearch}
-              showKey={showWebSearchKey}
-              onToggleShowKey={() => setShowWebSearchKey((previous) => !previous)}
-              onChange={setDraftWebSearch}
-            />
+            <PluginsSettings values={draftPlugins} onChange={setDraftPlugins} />
           </div>
         ) : activeTab === 'skills' ? (
           <div
@@ -1226,8 +1237,13 @@ export function SettingsDialog({
               onStartGuide={() => {
                 if (saving) return;
                 // 使用引导会关闭设置并可能切换会话；有未保存草稿时沿用与其他关闭入口一致的放弃确认。
-                if (!confirmDiscardDraft('设置', dirty)) return;
-                onStartGuide?.();
+                if (!dirty) {
+                  onStartGuide?.();
+                  return;
+                }
+                void appDialogs.confirm(discardDraftRequest('设置')).then((confirmed) => {
+                  if (confirmed) onStartGuide?.();
+                });
               }}
             />
           </div>
@@ -1246,6 +1262,17 @@ export function SettingsDialog({
             </button>
           ) : (
             <>
+            {activeTab === 'models' && selectedConnection !== null && (
+              <button
+                type="button"
+                className="button button--ghost settings-dialog__delete-connection"
+                disabled={saving}
+                onClick={() => void removeSelectedConnection()}
+              >
+                <IconTrash size={14} />
+                删除连接
+              </button>
+            )}
             <button type="button" className="button button--ghost" onClick={requestClose}>取消</button>
               <button type="button" className="button button--primary" disabled={saving} onClick={() => void handleSave()}>
                 {saving ? '保存中…' : '保存并使用'}

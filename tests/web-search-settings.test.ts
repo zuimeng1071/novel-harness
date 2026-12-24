@@ -7,9 +7,10 @@ import {
   normalizeWebSearchBaseUrl,
   normalizeWebSearchSettings,
   validateWebSearchBaseUrl,
+  WEB_SEARCH_PLUGIN_ID,
 } from '../src/core/web-search-settings.js';
-import { createMemoryRepository } from '../src/store/memory.js';
 import { createIdbRepository, openHarnessDatabase } from '../src/store/db.js';
+import { createMemoryRepository } from '../src/store/memory.js';
 
 function repoBackends(): Array<{ name: string; make: () => Promise<HarnessRepository> }> {
   let counter = 0;
@@ -27,22 +28,46 @@ function repoBackends(): Array<{ name: string; make: () => Promise<HarnessReposi
 }
 
 describe('web search settings normalization', () => {
-  it('defaults to an empty key and the official DeepSeek base URL', () => {
+  it('defaults to a disabled plugin with an empty key and the official DeepSeek base URL', () => {
     expect(normalizeWebSearchSettings(undefined)).toEqual({
       apiKey: '',
       baseUrl: DEFAULT_WEB_SEARCH_BASE_URL,
+      enabled: false,
     });
     expect(DEFAULT_WEB_SEARCH_BASE_URL).toBe('https://api.deepseek.com');
-    expect(isWebSearchEnabled({ apiKey: '' })).toBe(false);
-    expect(isWebSearchEnabled({ apiKey: '   ' })).toBe(false);
-    expect(isWebSearchEnabled({ apiKey: ' sk-test ' })).toBe(true);
+  });
+
+  it('enables only when the plugin switch is on and the key is non-empty', () => {
+    expect(isWebSearchEnabled(undefined)).toBe(false);
+    expect(isWebSearchEnabled({ apiKey: '', enabled: true })).toBe(false);
+    expect(isWebSearchEnabled({ apiKey: '   ', enabled: true })).toBe(false);
+    expect(isWebSearchEnabled({ apiKey: ' sk-test ', enabled: false })).toBe(false);
+    expect(isWebSearchEnabled({ apiKey: ' sk-test ', enabled: true })).toBe(true);
+  });
+
+  it('infers the switch from the key for legacy data and forces empty keys off', () => {
+    expect(normalizeWebSearchSettings({ apiKey: 'sk-legacy', baseUrl: '' })).toEqual({
+      apiKey: 'sk-legacy',
+      baseUrl: DEFAULT_WEB_SEARCH_BASE_URL,
+      enabled: true,
+    });
+    expect(normalizeWebSearchSettings({ apiKey: '', baseUrl: '' }).enabled).toBe(false);
+    expect(
+      normalizeWebSearchSettings({ apiKey: 'sk-test', baseUrl: '', enabled: false }).enabled,
+    ).toBe(false);
+    expect(
+      normalizeWebSearchSettings({ apiKey: '  sk-test  ', baseUrl: '', enabled: true }),
+    ).toEqual({
+      apiKey: 'sk-test',
+      baseUrl: DEFAULT_WEB_SEARCH_BASE_URL,
+      enabled: true,
+    });
+    expect(
+      normalizeWebSearchSettings({ apiKey: '   ', baseUrl: '', enabled: true }).enabled,
+    ).toBe(false);
   });
 
   it('trims the key and normalizes base URLs including pasted tool endpoints', () => {
-    expect(normalizeWebSearchSettings({ apiKey: '  sk-test  ', baseUrl: '' })).toEqual({
-      apiKey: 'sk-test',
-      baseUrl: DEFAULT_WEB_SEARCH_BASE_URL,
-    });
     const cases: Array<[string, string]> = [
       ['https://api.deepseek.com/', 'https://api.deepseek.com'],
       ['https://api.deepseek.com/v1/tools', 'https://api.deepseek.com'],
@@ -64,29 +89,92 @@ describe('web search settings normalization', () => {
     expect(validateWebSearchBaseUrl('not a url')).toContain('完整地址');
     expect(validateWebSearchBaseUrl('https://user:pass@example.com')).toContain('账号');
     expect(() => normalizeWebSearchBaseUrl('javascript:alert(1)')).toThrow();
-    expect(normalizeWebSearchSettings({ apiKey: 'sk-test', baseUrl: 'ftp://bad' }).baseUrl).toBe(
-      DEFAULT_WEB_SEARCH_BASE_URL,
-    );
+    expect(
+      normalizeWebSearchSettings({ apiKey: 'sk-test', baseUrl: 'ftp://bad', enabled: true }).baseUrl,
+    ).toBe(DEFAULT_WEB_SEARCH_BASE_URL);
   });
 });
 
-describe.each(repoBackends())('web search settings repository ($name)', ({ make }) => {
-  it('starts unconfigured and persists key and base URL independently', async () => {
+describe.each(repoBackends())('plugin settings repository ($name)', ({ make }) => {
+  it('starts unconfigured and persists the web search config under its plugin id', async () => {
     const repo = await make();
-    expect(await repo.getWebSearchSettings()).toEqual({ apiKey: '', baseUrl: DEFAULT_WEB_SEARCH_BASE_URL });
-    await repo.saveWebSearchSettings({ apiKey: '  sk-local-secret  ', baseUrl: 'https://api.deepseek.com/v1/tools/search' });
-    expect(await repo.getWebSearchSettings()).toEqual({ apiKey: 'sk-local-secret', baseUrl: 'https://api.deepseek.com' });
-    await repo.saveWebSearchSettings({ apiKey: '', baseUrl: '' });
-    expect(await repo.getWebSearchSettings()).toEqual({ apiKey: '', baseUrl: DEFAULT_WEB_SEARCH_BASE_URL });
+    expect(await repo.getPluginSettings(WEB_SEARCH_PLUGIN_ID)).toBeNull();
+    const saved = normalizeWebSearchSettings({
+      apiKey: '  sk-local-secret  ',
+      baseUrl: 'https://api.deepseek.com/v1/tools/search',
+      enabled: true,
+    });
+    await repo.savePluginSettings(WEB_SEARCH_PLUGIN_ID, saved);
+    expect(await repo.getPluginSettings(WEB_SEARCH_PLUGIN_ID)).toEqual({
+      apiKey: 'sk-local-secret',
+      baseUrl: 'https://api.deepseek.com',
+      enabled: true,
+    });
+    await repo.savePluginSettings(WEB_SEARCH_PLUGIN_ID, { ...saved, enabled: false });
+    expect(await repo.getPluginSettings(WEB_SEARCH_PLUGIN_ID)).toMatchObject({
+      apiKey: 'sk-local-secret',
+      enabled: false,
+    });
+    await repo.savePluginSettings(WEB_SEARCH_PLUGIN_ID, normalizeWebSearchSettings({ apiKey: '', baseUrl: '' }));
+    expect(await repo.getPluginSettings(WEB_SEARCH_PLUGIN_ID)).toEqual({
+      apiKey: '',
+      baseUrl: DEFAULT_WEB_SEARCH_BASE_URL,
+      enabled: false,
+    });
   });
 
-  it('does not disturb model settings or generation preferences', async () => {
+  it('isolates plugin configurations from each other and from model settings', async () => {
     const repo = await make();
     const beforeCatalog = await repo.getModelCatalog();
     const beforePreferences = await repo.getGenerationPreferences();
-    await repo.saveWebSearchSettings({ apiKey: 'sk-only-for-search', baseUrl: 'https://api.deepseek.com' });
+    await repo.savePluginSettings(WEB_SEARCH_PLUGIN_ID, {
+      apiKey: 'sk-only-for-search',
+      baseUrl: 'https://api.deepseek.com',
+      enabled: true,
+    });
+    await repo.savePluginSettings('vector-search', { index: 'local' });
+    expect(await repo.getPluginSettings('vector-search')).toEqual({ index: 'local' });
+    expect(await repo.getPluginSettings('unknown-plugin')).toBeNull();
     expect(await repo.getModelCatalog()).toEqual(beforeCatalog);
     expect(await repo.getGenerationPreferences()).toEqual(beforePreferences);
     expect((await repo.getSettings()).apiKey).toBe('');
+  });
+});
+
+describe('legacy web search storage compatibility', () => {
+  it('reads a legacy memory seed through the plugin API and infers enabled state', async () => {
+    const repo = createMemoryRepository({
+      webSearch: { apiKey: 'sk-legacy', baseUrl: 'https://gateway.example.com' },
+    });
+    expect(await repo.getPluginSettings(WEB_SEARCH_PLUGIN_ID)).toEqual({
+      apiKey: 'sk-legacy',
+      baseUrl: 'https://gateway.example.com',
+      enabled: true,
+    });
+  });
+
+  it('falls back to the old IndexedDB webSearch key until the plugin key is saved', async () => {
+    const db = await openHarnessDatabase('novel-harness-web-search-legacy');
+    await db.put('settings', {
+      key: 'webSearch',
+      value: { apiKey: 'sk-legacy', baseUrl: 'https://gateway.example.com' },
+    });
+    const repo = createIdbRepository(db);
+    expect(await repo.getPluginSettings(WEB_SEARCH_PLUGIN_ID)).toEqual({
+      apiKey: 'sk-legacy',
+      baseUrl: 'https://gateway.example.com',
+    });
+    expect(normalizeWebSearchSettings(await repo.getPluginSettings(WEB_SEARCH_PLUGIN_ID)).enabled).toBe(true);
+
+    await repo.savePluginSettings(WEB_SEARCH_PLUGIN_ID, {
+      apiKey: 'sk-new',
+      baseUrl: DEFAULT_WEB_SEARCH_BASE_URL,
+      enabled: false,
+    });
+    expect(await repo.getPluginSettings(WEB_SEARCH_PLUGIN_ID)).toEqual({
+      apiKey: 'sk-new',
+      baseUrl: DEFAULT_WEB_SEARCH_BASE_URL,
+      enabled: false,
+    });
   });
 });

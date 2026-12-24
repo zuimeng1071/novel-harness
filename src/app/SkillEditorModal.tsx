@@ -14,7 +14,8 @@ import {
 import { SESSION_MODES, SESSION_MODE_LABELS, type SessionMode } from '../core/session-mode.js';
 import type { Skill, SkillResource } from '../core/types.js';
 import { BACK_PRIORITY_MENU, useBackLayer } from './back-navigation.js';
-import { confirmDiscardDraft, isSkillEditorDirty } from './dirty-state.js';
+import { discardDraftRequest, isSkillEditorDirty } from './dirty-state.js';
+import { appDialogs } from './dialog-service.js';
 import { useModalFocus } from './modal-focus.js';
 import { IconClose, IconFileText } from './icons.js';
 import { InfoTip } from './InfoTip.js';
@@ -143,10 +144,22 @@ export function SkillEditorModal({ repo, existingSkills, skill, onClose, onSaved
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const editingExisting = editor.id !== null;
   const dirty = isSkillEditorDirty(editor, baselineRef.current);
+  const closingRef = useRef(false);
   const requestClose = (): void => {
-    if (saving) return;
-    if (!confirmDiscardDraft('Skill 编辑', dirty)) return;
-    onClose();
+    if (saving || closingRef.current) return;
+    if (!dirty) {
+      onClose();
+      return;
+    }
+    closingRef.current = true;
+    void appDialogs
+      .confirm(discardDraftRequest('Skill 编辑'))
+      .then((confirmed) => {
+        if (confirmed) onClose();
+      })
+      .finally(() => {
+        closingRef.current = false;
+      });
   };
   useBackLayer(true, requestClose, BACK_PRIORITY_MENU);
   useModalFocus({ open: true, dialogRef, onClose: requestClose });

@@ -3,6 +3,7 @@ import { MODE_OPTIONS } from '../core/modes.js';
 import { Chat } from './Chat.js';
 import { EnumSelect } from './Select.js';
 import { FirstRunGuide } from './FirstRunGuide.js';
+import { DialogHost } from './dialogs.js';
 import { SettingsDialog } from './SettingsDialog.js';
 import { Sidebar } from './Sidebar.js';
 import { Welcome } from './Welcome.js';
@@ -10,6 +11,7 @@ import { WorkspacePanel } from './WorkspacePanel.js';
 import { WorkspaceSwitcher } from './WorkspaceSwitcher.js';
 import { createGuideController, isBlankHomeSession, replayGuide } from './guide-state.js';
 import { useHarness } from './useHarness.js';
+import { themeController } from './theme.js';
 import { IconMenu } from './icons.js';
 import './guide.css';
 
@@ -18,6 +20,7 @@ export function App() {
   const session = h.currentSession;
   const [guide] = useState(() => createGuideController());
   const guideState = useSyncExternalStore(guide.subscribe, guide.getSnapshot, guide.getSnapshot);
+  const theme = useSyncExternalStore(themeController.subscribe, themeController.getSnapshot, themeController.getSnapshot);
   const guideStartPendingRef = useRef(false);
   const sessionUsable = h.ready && h.repo !== null && session !== null;
 
@@ -62,6 +65,8 @@ export function App() {
         settings={h.settings}
         configured={!h.needsModelConfig}
         connectionName={h.activeConnectionName}
+        theme={theme}
+        onToggleTheme={themeController.toggle}
         open={h.sidebarOpen}
         onClose={() => h.setSidebarOpen(false)}
         onNew={() => void h.newSession()}
@@ -113,6 +118,7 @@ export function App() {
                     bindingLocked={h.running}
                     onBind={h.bindWork}
                     onCreate={h.createWork}
+                    onDelete={h.deleteWork}
                     onOpen={() => h.setWorkspaceOpen(true)}
                   />
                 </div>
@@ -162,6 +168,7 @@ export function App() {
                 repo={h.repo}
                 session={session}
                 onSessionUpdated={h.refreshCurrentSession}
+                onEnsureSession={h.ensureCurrentSessionPersisted}
                 onClose={() => h.setWorkspaceOpen(false)}
                 onChanged={h.handleDocumentsChanged}
               />
@@ -178,7 +185,7 @@ export function App() {
         onClose={() => h.setSettingsOpen(false)}
         onSave={h.saveSettings}
         onStartGuide={handleStartGuide}
-        webSearch={h.webSearch}
+        pluginSettings={h.pluginSettings}
       />
       {guideState.phase === 'active' && (
         <FirstRunGuide
@@ -189,6 +196,7 @@ export function App() {
           onStepChange={guide.goToStep}
         />
       )}
+      <DialogHost />
     </div>
   );
 }

@@ -268,3 +268,36 @@ export function IconHelp(props: IconProps) {
     </Svg>
   );
 }
+
+export function IconSun(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6" />
+    </Svg>
+  );
+}
+
+export function IconMoon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M20.3 14.1A8.5 8.5 0 0 1 9.9 3.7a8.5 8.5 0 1 0 10.4 10.4Z" />
+    </Svg>
+  );
+}
+
+export function IconChevronLeft(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m14.5 6-6 6 6 6" />
+    </Svg>
+  );
+}
+
+export function IconPuzzle(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M9.5 4.5a1.8 1.8 0 0 1 3.6 0V6h2.4a1.5 1.5 0 0 1 1.5 1.5v2.3h1.5a1.8 1.8 0 0 1 0 3.6H17v2.9a1.5 1.5 0 0 1-1.5 1.5h-2.9v-1.3a1.8 1.8 0 0 0-3.6 0v1.3H6.6A1.5 1.5 0 0 1 5.1 16.3v-2.8h1.2a1.8 1.8 0 0 0 0-3.6H5.1V7.5A1.5 1.5 0 0 1 6.6 6h2.9V4.5Z" />
+    </Svg>
+  );
+}

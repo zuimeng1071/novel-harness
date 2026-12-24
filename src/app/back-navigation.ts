@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 /** Popover menus close before any screen-level overlay. */
+export const BACK_PRIORITY_DIALOG = 300;
 export const BACK_PRIORITY_MENU = 200;
 export const BACK_PRIORITY_SETTINGS = 100;
 export const BACK_PRIORITY_WORKSPACE = 80;

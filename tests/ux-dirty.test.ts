@@ -7,7 +7,7 @@ import {
   normalizeGenerationPreferences,
 } from '../src/core/preferences.js';
 import {
-  confirmDiscardDraft,
+  discardDraftRequest,
   isSettingsDirty,
   isSkillEditorDirty,
 } from '../src/app/dirty-state.js';
@@ -77,20 +77,19 @@ describe('skill dirty detection and discard confirmation', () => {
     expect(isSkillEditorDirty({ ...skill, description: '新的说明' }, skill)).toBe(true);
   });
 
-  it('asks only when dirty and respects the author decision', () => {
-    const calls: string[] = [];
-    const confirm = (message: string): boolean => {
-      calls.push(message);
-      return false;
-    };
-    expect(confirmDiscardDraft('设置', false, confirm)).toBe(true);
-    expect(calls).toEqual([]);
-    expect(confirmDiscardDraft('设置', true, confirm)).toBe(false);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain('「设置」');
-    expect(calls[0]).toContain('未保存');
-    expect(confirmDiscardDraft('文档', true, () => true)).toBe(true);
-    expect(confirmDiscardDraft('Skill 编辑', true)).toBe(true);
+});
+
+describe('discard draft confirmation requests', () => {
+  it('describes the unsaved scope and defaults to a dangerous confirmation', () => {
+    const settings = discardDraftRequest('设置');
+    expect(settings.title).toBe('放弃未保存的修改？');
+    expect(settings.message).toContain('「设置」');
+    expect(settings.message).toContain('未保存');
+    expect(settings.tone).toBe('danger');
+    expect(settings.confirmLabel).toBe('放弃修改');
+    expect(settings.cancelLabel).toBe('继续编辑');
+    expect(discardDraftRequest('文档').message).toContain('「文档」');
+    expect(discardDraftRequest('Skill 编辑').message).toContain('「Skill 编辑」');
   });
 });
 

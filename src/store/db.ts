@@ -25,20 +25,20 @@ import type {
 import { attachmentRefOf } from '../core/attachments.js';
 import { normalizeModelCatalog, type ModelCatalog } from '../core/model-catalog.js';
 import { readLegacyContextWindowTokens } from '../core/context-config.js';
-import { normalizeGenerationPreferences, type GenerationPreferences } from '../core/preferences.js';
+import { normalizeGenerationPreferences } from '../core/preferences.js';
 import { normalizeStoredSkill } from '../core/skills.js';
 import { MEMORY_SECTIONS } from '../core/memory-blocks.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { normalizeModelSettings } from './memory.js';
 import { normalizeWorkDescription, normalizeWorkRecord, normalizeWorkTags } from '../core/work-info.js';
-import { normalizeWebSearchSettings, type WebSearchSettings } from '../core/web-search-settings.js';
+import { WEB_SEARCH_PLUGIN_ID } from '../core/web-search-settings.js';
 
 export const DATABASE_NAME = 'novel-harness';
 const DATABASE_VERSION = 11;
 
 interface SettingsRow {
   key: string;
-  value: ModelSettings | GenerationPreferences | WebSearchSettings;
+  value: unknown;
 }
 
 interface ModelCatalogRow {
@@ -236,7 +236,7 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       return (await db.get('sessions', id)) ?? null;
     },
     async createSession(input: CreateSessionInput) {
-      const id = newId('session');
+      const id = input.id ?? newId('session');
       const now = Date.now();
       const session: Session = {
         id,
@@ -632,12 +632,18 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
     async saveGenerationPreferences(preferences) {
       await db.put('settings', { key: 'preferences', value: normalizeGenerationPreferences(preferences) });
     },
-    async getWebSearchSettings() {
-      const row = await db.get('settings', 'webSearch');
-      return normalizeWebSearchSettings(row?.value);
+    async getPluginSettings(pluginId) {
+      const row = await db.get('settings', `plugin:${pluginId}`);
+      if (row !== undefined) return row.value;
+      // 兼容 0.1.2 之前把联网搜索存在独立 webSearch 键里的数据；新保存只写插件键。
+      if (pluginId === WEB_SEARCH_PLUGIN_ID) {
+        const legacy = await db.get('settings', 'webSearch');
+        if (legacy !== undefined) return legacy.value;
+      }
+      return null;
     },
-    async saveWebSearchSettings(settings) {
-      await db.put('settings', { key: 'webSearch', value: normalizeWebSearchSettings(settings) });
+    async savePluginSettings(pluginId, settings) {
+      await db.put('settings', { key: `plugin:${pluginId}`, value: settings });
     },
   };
 }

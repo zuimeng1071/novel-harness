@@ -3,6 +3,7 @@ import packageJson from '../../package.json';
 import appIconUrl from '../../build/icon.png';
 import { copyText } from './clipboard.js';
 import { IconCheck, IconCopy } from './icons.js';
+import { InfoTip } from './InfoTip.js';
 
 export const GITEE_REPO_URL = 'https://gitee.com/zuimeng1071/novel-harness';
 export const GITHUB_REPO_URL = 'https://github.com/zuimeng1071/novel-harness';
@@ -51,7 +52,7 @@ export function AboutSettings({ onStartGuide }: AboutSettingsProps) {
         <img className="about-hero__icon" src={appIconUrl} alt="" width={64} height={64} />
         <h3>Novel Harness</h3>
         <p className="about-hero__version">版本 {APP_VERSION}</p>
-        <p className="about-hero__tagline">本地优先的 AI 小说写作工作台</p>
+        <p className="about-hero__tagline">AI 小说写作工作台</p>
       </header>
 
       <section className="about-panel">
@@ -110,23 +111,18 @@ export function AboutSettings({ onStartGuide }: AboutSettingsProps) {
       </section>
 
       <section className="about-panel">
-        <h4>关于软件</h4>
-        <p>
-          Novel Harness 把和模型的写作对话、作品文档、设定卡、伏笔与长期记忆放在同一个界面里，
-          支持脑洞、框架、短篇、长篇四种创作方式。
-        </p>
-        <p>
-          写出的章节、大纲与设定会保存为作品里的 Markdown 文档，随时可改；
-          导出支持 txt / md / json，以及按章节排版的 docx。
-        </p>
+        <h4 className="about-panel__title-row">
+          关于软件
+          <InfoTip label="关于软件说明">
+            Novel Harness 把和模型的写作对话、作品文档、设定卡、伏笔与长期记忆放在同一个界面里，支持脑洞、框架、短篇、长篇四种创作方式。写出的章节、大纲与设定会保存为作品里的 Markdown 文档，随时可改；导出支持 txt / md / json，以及按章节排版的 docx。
+          </InfoTip>
+        </h4>
+        <p>和模型一起写作、管理作品资料，都在这一个工作台里。</p>
       </section>
 
       <section className="about-panel" aria-label="使用引导">
         <h4>使用引导</h4>
-        <p>
-          第一次使用？跟着四步小提示认识创作模式、作品绑定、输入框和模型设置，随时可以跳过。
-          之后想再看一遍，也可以从这里重新开始。
-        </p>
+        <p>四步小提示认识主要入口，可随时跳过；之后也可以从这里重播。</p>
         <div className="about-guide__action">
           <button type="button" className="button button--primary" onClick={() => onStartGuide?.()}>
             开始使用引导
@@ -135,15 +131,18 @@ export function AboutSettings({ onStartGuide }: AboutSettingsProps) {
       </section>
 
       <section className="about-panel">
-        <h4>数据与隐私</h4>
+        <h4 className="about-panel__title-row">
+          数据与隐私
+          <InfoTip label="数据与隐私说明">
+            会话、作品、设定、Skills 与插件配置保存在本机，不会上传到项目自己的服务器。发起模型请求时，当前上下文会发送给你配置的模型服务商；启用联网搜索时，搜索词、最近一条用户问题和待抓取链接会发送给你配置的 DeepSeek 网关。清除站点数据、卸载应用或更换设备前，请先在作品面板里导出备份。
+          </InfoTip>
+        </h4>
         <p>
-          会话、作品、设定、Skills 与模型配置默认只保存在本机，不会上传到项目自己的服务器。
-          只有发起模型请求时，当前上下文才会发送给你配置的模型服务商。
+          会话、作品、设定、Skills 与插件配置保存在本机；写作与联网搜索由你配置的模型网关和搜索网关处理，相应内容只会发送给这些服务。
         </p>
-        <p className="about-panel__note">清除站点数据、卸载应用或更换设备前，请先在作品面板里导出备份。</p>
       </section>
 
-      <footer className="about-footer">Novel Harness · 本地优先 · 数据保存在本机</footer>
+      <footer className="about-footer">数据保存在本机 · AI 能力由你配置的服务提供</footer>
     </div>
   );
 }

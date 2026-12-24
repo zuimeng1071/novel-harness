@@ -14,6 +14,7 @@ const settings: ModelSettings = {
 const webSearch: WebSearchSettings = {
   apiKey: 'sk-web-search-secret',
   baseUrl: 'https://api.deepseek.com',
+  enabled: true,
 };
 
 function sse(events: unknown[]): Response {
@@ -292,7 +293,7 @@ describe('web tools in agent turns', () => {
       modelCalls += 1;
       if (modelCalls === 1) {
         // 模拟作者在模型请求过程中到设置里清空并保存了联网搜索 Key。
-        currentSearch = { apiKey: '', baseUrl: webSearch.baseUrl };
+        currentSearch = { apiKey: '', baseUrl: webSearch.baseUrl, enabled: true };
         return toolCallStream('web_search', { query: '清空 Key 后的搜索' });
       }
       return textStream('联网搜索已停用，我改用已有资料。');

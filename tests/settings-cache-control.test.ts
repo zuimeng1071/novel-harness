@@ -25,7 +25,8 @@ describe('connection cache_control setting', () => {
     const html = renderSettings(false);
     expect(html).toContain('主动写缓存（cache_control）');
     expect(html).toContain('aria-label="主动写缓存（cache_control）"');
-    expect(html).toContain('不支持的网关开启后可能请求报错');
+    expect(html).toContain('仅在网关支持 cache_control 时开启。');
+    expect(html).toContain('aria-label="查看说明：主动写缓存说明"');
     expect(html).not.toContain('checked=""');
   });
 

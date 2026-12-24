@@ -3,8 +3,10 @@ import type { Work } from '../core/types.js';
 import type { WorkCreateInput } from '../core/work-info.js';
 import { IconBook, IconChevronDown } from './icons.js';
 import { BACK_PRIORITY_MENU, useBackLayer } from './back-navigation.js';
+import { appDialogs } from './dialog-service.js';
 import { WorkMenuPanel } from './WorkMenuPanel.js';
 import { WorkCreateModal } from './WorkCreateModal.js';
+import { workDeleteConfirmRequest } from './work-delete.js';
 import {
   INITIAL_WORK_MENU_STATE,
   changeWorkMenuQuery,
@@ -21,6 +23,7 @@ export interface WorkspaceSwitcherProps {
   bindingLocked: boolean;
   onBind: (workId: string | null) => void | Promise<void>;
   onCreate: (input: WorkCreateInput) => void | Promise<void>;
+  onDelete: (work: Work) => void | Promise<void>;
   onOpen: () => void;
 }
 
@@ -32,6 +35,7 @@ export function WorkspaceSwitcher({
   bindingLocked,
   onBind,
   onCreate,
+  onDelete,
   onOpen,
 }: WorkspaceSwitcherProps) {
   const [open, setOpen] = useState(false);
@@ -53,6 +57,8 @@ export function WorkspaceSwitcher({
     const onPointer = (event: MouseEvent): void => {
       // 新建作品弹窗通过 portal 渲染在 root 之外，打开时不能因此关掉背后的下拉菜单。
       if (createOpen) return;
+      // 删除确认等应用级弹窗也渲染在 root 之外；点弹窗不应关掉背后的作品菜单。
+      if (event.target instanceof Element && event.target.closest('.dialog-backdrop') !== null) return;
       if (rootRef.current !== null && !rootRef.current.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent): void => {
@@ -85,6 +91,23 @@ export function WorkspaceSwitcher({
     await onCreate(input);
     setMenuState((previous) => resetWorkMenuPage(previous));
     closeAll();
+  }
+
+  async function remove(work: Work): Promise<void> {
+    if (busy || bindingLocked) return;
+    const confirmed = await appDialogs.confirm(workDeleteConfirmRequest(work));
+    if (!confirmed) return;
+    setBusy(true);
+    try {
+      await onDelete(work);
+    } catch (error) {
+      await appDialogs.alert({
+        title: '删除作品失败',
+        message: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setBusy(false);
+    }
   }
 
   function toggleMenu(): void {
@@ -129,6 +152,7 @@ export function WorkspaceSwitcher({
           onCreateClick={() => {
             if (!bindingLocked && !busy) setCreateOpen(true);
           }}
+          onRequestDelete={(work) => void remove(work)}
           onOpen={() => {
             closeAll();
             onOpen();

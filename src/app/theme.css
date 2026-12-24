@@ -1,0 +1,129 @@
+/*
+ * 暗色主题：只覆盖语义变量与少数仍带固定字面量的组件规则。
+ * 亮色主题的观感由 styles.css 中的 :root 保持原样。
+ */
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --paper: #16130f;
+  --paper-deep: #221e18;
+  --panel: #1e1a15;
+  --panel-strong: #252019;
+  --ink: #ece3d5;
+  --ink-soft: #c8bdac;
+  --muted: #9e9281;
+  --line: #393229;
+  --line-strong: #514739;
+  --accent: #df9475;
+  --accent-ink: #f0b69d;
+  --accent-soft: #3a2820;
+  --green: #92c3a8;
+  --green-soft: #22342b;
+  --danger: #f09a8a;
+  --danger-soft: #3a2520;
+  --warning: #ddb46a;
+  --warning-soft: #372c1b;
+  --sidebar: #120f0c;
+  --sidebar-text: #f2eadb;
+  --sidebar-muted: #a99f8e;
+  --sidebar-line: #312a22;
+  --sidebar-active: #2a241d;
+  --shadow-soft: 0 14px 40px rgba(0, 0, 0, 0.5);
+  --danger-solid-bg: #b95448;
+  --danger-solid-text: #fff8f4;
+  --primary-bg: #e9dfcf;
+  --primary-text: #241f19;
+  --primary-hover-bg: #d9a184;
+  --surface-rgb: 38, 34, 28;
+  --surface-bright-rgb: 45, 40, 33;
+  --surface-warm-rgb: 35, 31, 26;
+  --surface-softer-rgb: 27, 24, 20;
+  --surface-tint-rgb: 32, 28, 23;
+  --surface-muted-rgb: 31, 27, 22;
+  --accent-rgb: 223, 148, 117;
+  --accent-soft-rgb: 58, 40, 32;
+  --green-rgb: 146, 195, 168;
+  --green-soft-rgb: 34, 52, 43;
+  --danger-rgb: 240, 154, 138;
+  --danger-soft-rgb: 58, 37, 32;
+  --warning-rgb: 221, 180, 106;
+  --line-rgb: 72, 63, 52;
+  --on-green: #14261c;
+  --switch-track: rgba(255, 247, 234, 0.16);
+  --switch-knob: #f5eee2;
+  --user-bubble-from: #4a3528;
+  --user-bubble-to: #3c2b21;
+  --user-bubble-text: #f5eadc;
+  --kind-faction: #c9a8e0;
+  --kind-power: #9ec9e0;
+}
+
+:root[data-theme='dark'] .app-shell {
+  background:
+    radial-gradient(1100px 700px at 86% -6%, rgba(118, 76, 48, 0.24), transparent 62%),
+    radial-gradient(900px 600px at 30% 110%, rgba(55, 76, 62, 0.2), transparent 60%),
+    var(--paper);
+}
+
+:root[data-theme='dark'] .topbar {
+  border-bottom-color: var(--line);
+}
+
+:root[data-theme='dark'] .modal {
+  box-shadow: 0 26px 80px rgba(0, 0, 0, 0.58);
+}
+
+:root[data-theme='dark'] .modal-backdrop {
+  background: rgba(8, 6, 4, 0.62);
+}
+
+:root[data-theme='dark'] .markdown-body pre {
+  border: 1px solid var(--line);
+  background: #100e0c;
+}
+
+:root[data-theme='dark'] .markdown-body code:not(pre code) {
+  background: var(--paper-deep);
+}
+
+:root[data-theme='dark'] .sidebar {
+  border-right-color: #090705;
+  background:
+    radial-gradient(360px 280px at 10% 0%, rgba(170, 112, 70, 0.18), transparent 70%),
+    var(--sidebar);
+}
+
+:root[data-theme='dark'] .sidebar__new {
+  border-color: rgba(235, 213, 183, 0.2);
+  background: rgba(255, 247, 234, 0.05);
+}
+
+:root[data-theme='dark'] .session-item--active {
+  border-color: rgba(235, 213, 183, 0.2);
+  background: var(--sidebar-active);
+}
+
+:root[data-theme='dark'] .work-menu__open span {
+  background: rgba(36, 31, 25, 0.14);
+}
+
+:root[data-theme='dark'] .provider-badge {
+  color: #f6f1e8;
+}
+
+:root[data-theme='dark'] .workspace__export-feedback--success {
+  color: var(--green);
+}
+
+:root[data-theme='dark'] .guide-spotlight {
+  border-color: rgba(255, 249, 238, 0.72);
+  box-shadow:
+    0 0 0 3px rgba(var(--accent-rgb), 0.72),
+    0 0 0 6px rgba(255, 243, 222, 0.12),
+    0 0 0 9999px rgba(6, 5, 4, 0.6);
+}
+
+:root[data-theme='dark'] ::selection {
+  background: rgba(var(--accent-rgb), 0.38);
+  color: var(--ink);
+}

@@ -1,5 +1,5 @@
 import type { Work } from '../core/types.js';
-import { IconBook, IconCheck, IconClose, IconPlus, IconSearch } from './icons.js';
+import { IconBook, IconCheck, IconClose, IconPlus, IconSearch, IconTrash } from './icons.js';
 import { InfoTip } from './InfoTip.js';
 import { WORK_MENU_SEARCH_PLACEHOLDER, workMenuPage } from './work-menu.js';
 
@@ -10,6 +10,7 @@ export interface WorkMenuPanelProps {
   page: number;
   /** 生成中锁定切换、新建与解绑；搜索、翻页、打开作品文档仍然可用。 */
   bindingLocked: boolean;
+  /** 生成中同样禁用删除，避免正在写入的作品文档被删。 */
   busy: boolean;
   documentCount: number;
   onQueryChange: (query: string) => void;
@@ -17,6 +18,7 @@ export interface WorkMenuPanelProps {
   onPageChange: (page: number) => void;
   onChoose: (workId: string | null) => void;
   onCreateClick: () => void;
+  onRequestDelete: (work: Work) => void;
   onOpen: () => void;
 }
 
@@ -37,13 +39,14 @@ export function WorkMenuPanel({
   onPageChange,
   onChoose,
   onCreateClick,
+  onRequestDelete,
   onOpen,
 }: WorkMenuPanelProps) {
   const current = works.find((work) => work.id === currentWorkId) ?? null;
   const view = workMenuPage(works, { query, page });
   const lockedHint = bindingLocked ? (
     <p className="work-menu__hint work-menu__hint--locked" role="status">
-      正在生成：可以先打开作品文档查看和编辑；切换、新建或解绑作品要等本轮结束后再用。
+      正在生成：可查看或编辑作品文档；切换、新建、删除或解绑作品需等本轮结束。
     </p>
   ) : null;
 
@@ -102,32 +105,48 @@ export function WorkMenuPanel({
             const tags = Array.isArray(work.tags) ? work.tags : [];
             const description = typeof work.description === 'string' ? work.description : '';
             return (
-              <button
-                type="button"
-                role="option"
-                aria-selected={active}
+              <div
                 key={work.id}
                 className={`work-option${active ? ' work-option--active' : ''}`}
-                disabled={busy || bindingLocked}
-                title={work.title}
-                onClick={() => onChoose(work.id)}
               >
-                <span className="work-option__body">
-                  <span className="work-option__name">{work.title}</span>
-                  {tags.length > 0 && (
-                    <span className="work-option__meta">
-                      {tags.slice(0, 3).map((tag) => (
-                        <span className="work-option__tag" key={tag}>
-                          {tag}
-                        </span>
-                      ))}
-                      {tags.length > 3 && <span className="work-option__more">+{tags.length - 3}</span>}
-                    </span>
-                  )}
-                  {description !== '' && <span className="work-option__desc">{description}</span>}
-                </span>
-                {active && <IconCheck size={14} />}
-              </button>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className="work-option__select"
+                  disabled={busy || bindingLocked}
+                  title={work.title}
+                  onClick={() => onChoose(work.id)}
+                >
+                  <span className="work-option__body">
+                    <span className="work-option__name">{work.title}</span>
+                    {tags.length > 0 && (
+                      <span className="work-option__meta">
+                        {tags.slice(0, 3).map((tag) => (
+                          <span className="work-option__tag" key={tag}>
+                            {tag}
+                          </span>
+                        ))}
+                        {tags.length > 3 && <span className="work-option__more">+{tags.length - 3}</span>}
+                      </span>
+                    )}
+                    {description !== '' && <span className="work-option__desc">{description}</span>}
+                  </span>
+                  {active && <IconCheck size={14} />}
+                </button>
+                {!active && (
+                  <button
+                    type="button"
+                    className="work-option__delete"
+                    aria-label={`删除作品《${work.title}》`}
+                    title="删除作品"
+                    disabled={busy || bindingLocked}
+                    onClick={() => onRequestDelete(work)}
+                  >
+                    <IconTrash size={15} />
+                  </button>
+                )}
+              </div>
             );
           })
         )}

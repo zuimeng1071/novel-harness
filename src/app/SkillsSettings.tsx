@@ -17,6 +17,7 @@ import {
 import { BACK_PRIORITY_MENU, useBackLayer } from './back-navigation.js';
 import { IconEdit, IconFileText, IconPlus, IconTrash } from './icons.js';
 import { InfoTip } from './InfoTip.js';
+import { appDialogs } from './dialog-service.js';
 import { renderMarkdown } from './markdown.js';
 import { SkillEditorModal } from './SkillEditorModal.js';
 import { Pager } from './Pager.js';
@@ -233,7 +234,14 @@ export function SkillsSettings({ repo, onModalChange }: SkillsSettingsProps) {
 
   async function deleteSkill(skill: Skill): Promise<void> {
     if (repo === null || skill.builtin) return;
-    if (!window.confirm(`删除自定义 Skill「${skill.title}」（/${skill.name}）？此操作不能撤销。`)) return;
+    const confirmed = await appDialogs.confirm({
+      title: `删除自定义 Skill「${skill.title}」？`,
+      message: `将删除 /${skill.name} 及其附属文本资源。`,
+      details: ['此操作不能撤销。'],
+      confirmLabel: '删除 Skill',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
       await repo.deleteSkill(skill.id);
       setNotice(`已删除 Skill /${skill.name}。`);

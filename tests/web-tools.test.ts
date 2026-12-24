@@ -21,6 +21,7 @@ const SECRET = 'sk-web-search-secret-9f8e7d';
 const baseSettings: WebSearchSettings = {
   apiKey: SECRET,
   baseUrl: DEFAULT_WEB_SEARCH_BASE_URL,
+  enabled: true,
 };
 
 interface CapturedRequest {
@@ -209,7 +210,7 @@ describe('web tool registration', () => {
   it('returns no tools at all when the key is empty or whitespace', () => {
     for (const apiKey of ['', '   ', '\n\t']) {
       const tools = createWebTools({
-        settings: { apiKey, baseUrl: DEFAULT_WEB_SEARCH_BASE_URL },
+        settings: { apiKey, baseUrl: DEFAULT_WEB_SEARCH_BASE_URL, enabled: true },
       });
       expect(Object.keys(tools)).toEqual([]);
       expect('web_search' in tools).toBe(false);
@@ -240,6 +241,7 @@ describe('web_search request and result formatting', () => {
       settings: {
         apiKey: `  ${SECRET}  `,
         baseUrl: 'https://gateway.example.com/deepseek/v1/tools/search/',
+        enabled: true,
       },
       fetchImpl,
       recentUserText: '  第一行\n\t第二行   怎么查资料？ ',
@@ -607,10 +609,10 @@ describe('web_search error mapping, retries and cancellation', () => {
     const { fetchImpl, requests } = makeFetch([() => jsonResponse(200, { results: [] })]);
     let current: WebSearchSettings = { ...baseSettings };
     const tools = createWebTools({ settings: () => current, fetchImpl });
-    current = { apiKey: '   ', baseUrl: DEFAULT_WEB_SEARCH_BASE_URL };
+    current = { apiKey: '   ', baseUrl: DEFAULT_WEB_SEARCH_BASE_URL, enabled: true };
     const cleared = await runTool(tools, 'web_search', { query: 'x' });
     expect(cleared).toMatch(/未配置|未启用|API Key/);
-    current = { apiKey: SECRET, baseUrl: 'ftp://bad.example' };
+    current = { apiKey: SECRET, baseUrl: 'ftp://bad.example', enabled: true };
     const invalidBase = await runTool(tools, 'web_fetch', { url: 'https://example.com' });
     expect(invalidBase).toMatch(/配置无效|http/);
     expect(invalidBase).not.toContain(SECRET);
@@ -633,6 +635,7 @@ describe('web_fetch request, validation and formatting', () => {
       settings: {
         apiKey: SECRET,
         baseUrl: 'https://gateway.example.com/proxy/v1/tools/fetch',
+        enabled: true,
       },
       fetchImpl,
     });
@@ -903,7 +906,7 @@ describe('web tools agent integration', () => {
       userText: '请帮我查一下最近的天气新闻',
       settings: agentModelSettings,
       fetchImpl,
-      webSearch: { apiKey: SECRET, baseUrl: 'https://api.deepseek.com' },
+      webSearch: { apiKey: SECRET, baseUrl: 'https://api.deepseek.com', enabled: true },
     });
 
     expect(result.error).toBeNull();
@@ -1025,7 +1028,7 @@ describe('web tools agent integration', () => {
       userText: '请派子智能体查一下外部资料',
       settings: agentModelSettings,
       fetchImpl,
-      webSearch: { apiKey: SECRET, baseUrl: 'https://api.deepseek.com' },
+      webSearch: { apiKey: SECRET, baseUrl: 'https://api.deepseek.com', enabled: true },
     });
 
     expect(result.error).toBeNull();

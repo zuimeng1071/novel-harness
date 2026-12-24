@@ -3,7 +3,8 @@ import { runAgentTurn } from '../core/agent.js';
 import { compactSessionContext } from '../core/compaction.js';
 import { newId } from '../core/ids.js';
 import { appendWorkEvent } from '../core/events.js';
-import { confirmGoalClear } from './goal-confirm.js';
+import { goalClearConfirmRequest } from './goal-confirm.js';
+import { appDialogs } from './dialog-service.js';
 import { shouldRestorePlanAfterApproval } from './plan-approval.js';
 import { applyGoalCommand, goalCanAutoContinue, goalRoundPrompt, parseGoalCommand } from '../core/goal.js';
 import { parsePlanCommand } from '../core/plan.js';
@@ -32,7 +33,15 @@ import {
 import {
   MESSAGE_PAGE_DEFAULT_SIZE,
   type HarnessRepository,
+  type UpdateSessionPatch,
 } from '../core/repository.js';
+import {
+  applyDraftSessionPatch,
+  createDraftSession,
+  draftPersistPatch,
+  hasDraftPersistPatch,
+  NEW_SESSION_TITLE,
+} from './session-draft.js';
 import {
   DEFAULT_GENERATION_PREFERENCES,
   normalizeGenerationPreferences,
@@ -58,13 +67,22 @@ import { seedBuiltinSkills } from '../core/skills.js';
 import { normalizeContextWindowTokens } from '../core/context-config.js';
 import {
   normalizeWebSearchSettings,
+  WEB_SEARCH_PLUGIN_ID,
   type WebSearchSettings,
 } from '../core/web-search-settings.js';
+import {
+  loadPluginSettings,
+  normalizePluginSettings,
+  PLUGIN_DEFINITIONS,
+  type PluginSettingsMap,
+} from './plugins/registry.js';
 import type { WorkCreateInput } from '../core/work-info.js';
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+const SESSION_TITLE_MAX_CHARS = 120;
 
 function scheduleFrame(callback: () => void): number {
   return typeof requestAnimationFrame === 'function'
@@ -115,6 +133,9 @@ export function useHarness() {
   const messagesRef = useRef<StoredMessage[]>([]);
   const hasOlderRef = useRef(false);
   const loadingOlderRef = useRef(false);
+  /** 当前内存草稿（尚未落库）；落库或切换会话后置空。 */
+  const draftSessionRef = useRef<Session | null>(null);
+  const currentSessionRef = useRef<Session | null>(null);
 
   const [ready, setReady] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -124,9 +145,11 @@ export function useHarness() {
   const [documents, setDocuments] = useState<StoredDocument[]>([]);
   const [catalog, setCatalog] = useState<ModelCatalog>(EMPTY_MODEL_CATALOG);
   const [settings, setSettings] = useState<ModelSettings | null>(null);
-  const [webSearch, setWebSearch] = useState<WebSearchSettings>(normalizeWebSearchSettings(undefined));
-  const webSearchRef = useRef<WebSearchSettings>(webSearch);
-  webSearchRef.current = webSearch;
+  const [pluginSettings, setPluginSettings] = useState<PluginSettingsMap>(() =>
+    normalizePluginSettings(undefined),
+  );
+  const webSearchRef = useRef<WebSearchSettings>(normalizeWebSearchSettings(undefined));
+  webSearchRef.current = normalizeWebSearchSettings(pluginSettings[WEB_SEARCH_PLUGIN_ID]);
   const [preferences, setPreferences] = useState<GenerationPreferences>(DEFAULT_GENERATION_PREFERENCES);
   const [running, setRunning] = useState(false);
   const [liveMessage, setLiveMessage] = useState<ChatMessage | null>(null);
@@ -139,6 +162,7 @@ export function useHarness() {
   const [olderLoadError, setOlderLoadError] = useState<string | null>(null);
   messagesRef.current = messages;
   hasOlderRef.current = hasOlderMessages;
+  currentSessionRef.current = currentSession;
 
   const cancelPendingLiveFrame = useCallback((): void => {
     if (liveFrameRef.current !== null) {
@@ -193,9 +217,77 @@ export function useHarness() {
     [],
   );
 
+  const patchDraftSession = useCallback((sessionId: string, patch: UpdateSessionPatch): void => {
+    const draft = draftSessionRef.current;
+    if (draft === null || draft.id !== sessionId) return;
+    const next = applyDraftSessionPatch(draft, patch);
+    draftSessionRef.current = next;
+    if (currentSessionRef.current?.id === sessionId) currentSessionRef.current = next;
+    setCurrentSession((current) => (current !== null && current.id === sessionId ? next : current));
+  }, []);
+
+  const materializeDraftSession = useCallback(
+    async (repo: HarnessRepository, session: Session): Promise<Session> => {
+      const draft = draftSessionRef.current;
+      if (draft === null || draft.id !== session.id) return session;
+      const created = await repo.createSession({
+        id: draft.id,
+        mode: draft.mode,
+        workspaceId: draft.workspaceId,
+        ...(draft.title === NEW_SESSION_TITLE ? {} : { title: draft.title }),
+      });
+      const patch = draftPersistPatch(draft);
+      if (hasDraftPersistPatch(patch)) await repo.updateSession(created.id, patch);
+      const persisted = (await repo.getSession(created.id)) ?? created;
+      if (draftSessionRef.current?.id === draft.id) draftSessionRef.current = null;
+      if (currentSessionRef.current?.id === persisted.id) currentSessionRef.current = persisted;
+      setCurrentSession((current) => (current !== null && current.id === persisted.id ? persisted : current));
+      setSessions(await repo.listSessions());
+      return persisted;
+    },
+    [],
+  );
+
+  const activateNewDraft = useCallback((): void => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    runTokenRef.current += 1;
+    loadTokenRef.current += 1;
+    setRunning(false);
+    clearLiveMessage();
+    setRunStatus(null);
+    setError(null);
+    setCanRetry(false);
+    armedGoalIdsRef.current = new Set();
+    goalStartingRef.current = null;
+    loadingOlderRef.current = false;
+    hasOlderRef.current = false;
+    const draft = createDraftSession(newId('session'), Date.now());
+    draftSessionRef.current = draft;
+    currentSessionRef.current = draft;
+    activeSessionIdRef.current = draft.id;
+    setLoadingOlder(false);
+    setOlderLoadError(null);
+    setMessageCount(0);
+    setHasOlderMessages(false);
+    setCurrentSession(draft);
+    setMessages([]);
+    setDocuments([]);
+  }, [clearLiveMessage]);
+
+  /** 让当前草稿立即落库（供会话级状态的直接写入方在写仓库前调用）；已持久时为空操作。 */
+  const ensureCurrentSessionPersisted = useCallback(async (): Promise<void> => {
+    const repo = repoRef.current;
+    const current = currentSessionRef.current;
+    if (repo === null || current === null) return;
+    await materializeDraftSession(repo, current);
+  }, [materializeDraftSession]);
+
   const appendCommandNotice = useCallback(async (sessionId: string, text: string): Promise<void> => {
     const repo = repoRef.current;
     if (repo === null) return;
+    const draft = draftSessionRef.current;
+    if (draft !== null && draft.id === sessionId) await materializeDraftSession(repo, draft);
     const latestPage = await repo.listMessagePage(sessionId, { limit: 1 });
     const latestAt = latestPage.messages.at(-1)?.createdAt ?? 0;
     const notice: StoredMessage = {
@@ -208,7 +300,7 @@ export function useHarness() {
     };
     await repo.putMessage(notice);
     if (activeSessionIdRef.current === sessionId) await mergeLatestForSession(repo, sessionId);
-  }, [mergeLatestForSession]);
+  }, [materializeDraftSession, mergeLatestForSession]);
 
   const persistAttachments = useCallback(
     async (
@@ -273,6 +365,8 @@ export function useHarness() {
     ]);
     if (token !== loadTokenRef.current) return;
     activeSessionIdRef.current = id;
+    draftSessionRef.current = null;
+    currentSessionRef.current = session;
     loadingOlderRef.current = false;
     setLoadingOlder(false);
     setOlderLoadError(null);
@@ -326,13 +420,13 @@ export function useHarness() {
         repoRef.current = repo;
       await seedBuiltinSkills(repo);
         if (disposed) return;
-        const [list, storedSettings, storedWorks, storedCatalog, storedPreferences, storedWebSearch] = await Promise.all([
+        const [list, storedSettings, storedWorks, storedCatalog, storedPreferences, storedPlugins] = await Promise.all([
           repo.listSessions(),
           repo.getSettings(),
           repo.listWorks(),
           repo.getModelCatalog(),
           repo.getGenerationPreferences(),
-          repo.getWebSearchSettings(),
+          loadPluginSettings(repo),
         ]);
         if (disposed) return;
         const initialCatalog =
@@ -348,19 +442,18 @@ export function useHarness() {
         setCatalog(normalizedCatalog);
         setSettings(resolveActiveModel(normalizedCatalog)?.settings ?? null);
         setPreferences(normalizeGenerationPreferences(storedPreferences));
-        const normalizedWebSearch = normalizeWebSearchSettings(storedWebSearch);
-        webSearchRef.current = normalizedWebSearch;
-        setWebSearch(normalizedWebSearch);
+        const normalizedPlugins = normalizePluginSettings(storedPlugins);
+        webSearchRef.current = normalizeWebSearchSettings(normalizedPlugins[WEB_SEARCH_PLUGIN_ID]);
+        setPluginSettings(normalizedPlugins);
         setWorks(storedWorks);
-        let all = list;
-        if (all.length === 0) {
-          const fresh = await repo.createSession({ mode: null });
-          all = [fresh];
-        }
         if (disposed) return;
-        setSessions(all);
+        setSessions(list);
         setReady(true);
-        await loadSession(all[0]!.id);
+        if (list.length === 0) {
+          activateNewDraft();
+          return;
+        }
+        await loadSession(list[0]!.id);
       } catch (caught) {
         if (!disposed) setError(`本地存储打开失败：${messageOf(caught)}`);
       }
@@ -369,7 +462,7 @@ export function useHarness() {
       disposed = true;
       abortRef.current?.abort();
     };
-  }, [loadSession]);
+  }, [activateNewDraft, loadSession]);
 
   const refreshSessions = useCallback(async (): Promise<void> => {
     const repo = repoRef.current;
@@ -377,15 +470,14 @@ export function useHarness() {
     setSessions(await repo.listSessions());
   }, []);
 
-  const newSession = useCallback(async (): Promise<void> => {
+  const newSession = useCallback((): void => {
     const repo = repoRef.current;
     if (repo === null) return;
-    const created = await repo.createSession({ mode: null });
-    await refreshSessions();
-    await loadSession(created.id);
+    const current = currentSessionRef.current;
+    if (current === null || draftSessionRef.current?.id !== current.id) activateNewDraft();
     setSidebarOpen(false);
     setFocusSignal((value) => value + 1);
-  }, [loadSession, refreshSessions]);
+  }, [activateNewDraft]);
 
   const selectSession = useCallback(
     async (id: string): Promise<void> => {
@@ -403,10 +495,24 @@ export function useHarness() {
     async (session: Session): Promise<void> => {
       const repo = repoRef.current;
       if (repo === null) return;
-      const next = window.prompt('重命名会话', session.title);
+      const next = await appDialogs.prompt({
+        title: '重命名会话',
+        label: '会话标题',
+        initialValue: session.title,
+        confirmLabel: '保存',
+        maxLength: SESSION_TITLE_MAX_CHARS,
+        validate: (value) => {
+          const title = value.trim();
+          if (title === '') return '会话标题不能为空';
+          if (Array.from(title).length > SESSION_TITLE_MAX_CHARS) {
+            return `会话标题不能超过 ${SESSION_TITLE_MAX_CHARS} 个字`;
+          }
+          return null;
+        },
+      });
       if (next === null) return;
       const title = next.trim();
-      if (title === '') return;
+      if (title === '' || title === session.title) return;
       await repo.updateSession(session.id, { title });
       await refreshSessions();
       if (session.id === currentSession?.id) {
@@ -420,7 +526,14 @@ export function useHarness() {
     async (session: Session): Promise<void> => {
       const repo = repoRef.current;
       if (repo === null) return;
-      if (!window.confirm(`删除会话「${session.title}」及其聊天记录？作品文档不会被删除。此操作不能撤销。`)) return;
+      const confirmed = await appDialogs.confirm({
+        title: `删除会话「${session.title}」？`,
+        message: '这场对话的全部聊天记录会被永久删除，作品文档不会受影响。',
+        details: ['此操作不能撤销。'],
+        confirmLabel: '删除会话',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
       if (session.id === currentSession?.id) {
         abortRef.current?.abort();
       }
@@ -430,26 +543,31 @@ export function useHarness() {
         setSessions(remaining);
         return;
       }
-      let next = remaining[0];
-      if (next === undefined) {
-        next = await repo.createSession({ mode: null });
-        remaining.push(next);
+      if (remaining.length === 0) {
+        setSessions([]);
+        activateNewDraft();
+        setSidebarOpen(false);
+        return;
       }
       setSessions(remaining);
-      await loadSession(next.id);
+      await loadSession(remaining[0]!.id);
       setSidebarOpen(false);
     },
-    [currentSession?.id, loadSession],
+    [activateNewDraft, currentSession?.id, loadSession],
   );
 
   const updateMode = useCallback(async (mode: SessionMode | null): Promise<void> => {
     const repo = repoRef.current;
-    const session = currentSession;
+    const session = currentSessionRef.current;
     if (repo === null || session === null) return;
+    if (draftSessionRef.current?.id === session.id) {
+      patchDraftSession(session.id, { mode });
+      return;
+    }
     await repo.updateSession(session.id, { mode });
     setCurrentSession((previous) => (previous === null ? null : { ...previous, mode }));
     await refreshSessions();
-  }, [currentSession, refreshSessions]);
+  }, [patchDraftSession, refreshSessions]);
 
   const chooseMode = useCallback(
     async (mode: SessionMode): Promise<void> => {
@@ -462,21 +580,25 @@ export function useHarness() {
   const bindWork = useCallback(
     async (workId: string | null): Promise<void> => {
       const repo = repoRef.current;
-      const session = currentSession;
+      const session = currentSessionRef.current;
       if (repo === null || session === null || running) return;
-      await repo.updateSession(session.id, { workspaceId: workId });
-      setCurrentSession((previous) => (previous === null ? null : { ...previous, workspaceId: workId }));
+      if (draftSessionRef.current?.id === session.id) {
+        patchDraftSession(session.id, { workspaceId: workId });
+      } else {
+        await repo.updateSession(session.id, { workspaceId: workId });
+        setCurrentSession((previous) => (previous === null ? null : { ...previous, workspaceId: workId }));
+        await refreshSessions();
+      }
       setDocuments(workId === null ? [] : await repo.listDocuments(workId));
       if (workId === null) setWorkspaceOpen(false);
-      await refreshSessions();
     },
-    [currentSession, refreshSessions, running],
+    [patchDraftSession, refreshSessions, running],
   );
 
   const createWork = useCallback(
     async (input: WorkCreateInput): Promise<void> => {
       const repo = repoRef.current;
-      const session = currentSession;
+      const session = currentSessionRef.current;
       const cleanTitle = input.title.trim();
       if (repo === null || session === null || running || cleanTitle === '') return;
       const work = await repo.createWork({
@@ -484,13 +606,42 @@ export function useHarness() {
         description: input.description,
         tags: input.tags,
       });
-      await repo.updateSession(session.id, { workspaceId: work.id });
+      if (draftSessionRef.current?.id === session.id) {
+        patchDraftSession(session.id, { workspaceId: work.id });
+      } else {
+        await repo.updateSession(session.id, { workspaceId: work.id });
+        setCurrentSession((previous) => (previous === null ? null : { ...previous, workspaceId: work.id }));
+        await refreshSessions();
+      }
       setWorks(await repo.listWorks());
-      setCurrentSession((previous) => (previous === null ? null : { ...previous, workspaceId: work.id }));
       setDocuments([]);
-      await refreshSessions();
     },
-    [currentSession, refreshSessions, running],
+    [patchDraftSession, refreshSessions, running],
+  );
+
+  const deleteWork = useCallback(
+    async (work: Work): Promise<void> => {
+      const repo = repoRef.current;
+      if (repo === null || running) return;
+      await repo.deleteWork(work.id);
+      const [nextWorks, nextSessions] = await Promise.all([repo.listWorks(), repo.listSessions()]);
+      setWorks(nextWorks);
+      setSessions(nextSessions);
+      const current = currentSessionRef.current;
+      if (current === null || current.workspaceId !== work.id) return;
+      if (draftSessionRef.current?.id === current.id) {
+        patchDraftSession(current.id, { workspaceId: null });
+      } else {
+        const fresh = nextSessions.find((session) => session.id === current.id) ?? null;
+        if (fresh !== null) {
+          currentSessionRef.current = fresh;
+          setCurrentSession(fresh);
+        }
+      }
+      setDocuments([]);
+      setWorkspaceOpen(false);
+    },
+    [patchDraftSession, running],
   );
 
   /**
@@ -499,8 +650,12 @@ export function useHarness() {
    */
   const compactContext = useCallback(async (onAccepted?: () => void): Promise<boolean> => {
     const repo = repoRef.current;
-    const session = currentSession;
+    const session = currentSessionRef.current;
     if (repo === null || session === null || running) return false;
+    if (draftSessionRef.current?.id === session.id) {
+      setError('当前没有可压缩的对话上下文。');
+      return false;
+    }
     if (!modelConfigured || settings === null) {
       setError(null);
       setSettingsOpen(true);
@@ -750,7 +905,7 @@ export function useHarness() {
         }
       }
     },
-    [activeContextWindowTokens, appendCommandNotice, mergeLatestForSession, modelConfigured, preferences, settings, syncGoalArming, webSearch],
+    [activeContextWindowTokens, appendCommandNotice, mergeLatestForSession, modelConfigured, preferences, settings, syncGoalArming],
   );
 
   const executeTurn = useCallback(
@@ -767,31 +922,45 @@ export function useHarness() {
       } = {},
     ): Promise<boolean> => {
       const repo = repoRef.current;
-      const current = currentSession;
+      const current = currentSessionRef.current;
       if (repo === null || current === null || running) return false;
       const storedSession = await repo.getSession(current.id);
-      const session = storedSession ?? current;
+      let session = storedSession ?? current;
       if (!modelConfigured || settings === null) {
         setError(null);
         setSettingsOpen(true);
         return false;
       }
+      const isDraft = draftSessionRef.current?.id === session.id;
+      const pendingAttachments = retryLastUser ? [] : (options.pendingAttachments ?? []);
+      // 草稿只在消息与附件通过校验后落库；校验失败的提示留在当前界面，不制造空会话。
+      for (const input of pendingAttachments) {
+        const checked = validateAttachmentInput(input);
+        if (!checked.ok) {
+          const notice = `附件无法发送：${checked.message}`;
+          if (isDraft) setError(notice);
+          else await appendCommandNotice(session.id, notice);
+          return false;
+        }
+      }
+      let messageText = text.trim();
+      if (!retryLastUser && messageText === '' && pendingAttachments.length > 0) {
+        messageText = '请查看我上传的附件。';
+      }
+      if (!retryLastUser && messageText === '') {
+        if (isDraft) setError('消息不能为空。');
+        else await appendCommandNotice(session.id, '消息不能为空。');
+        return false;
+      }
+      session = await materializeDraftSession(repo, session);
       let attachmentRefs: AttachmentRef[] = [];
-      if (!retryLastUser && options.pendingAttachments !== undefined && options.pendingAttachments.length > 0) {
-        const persisted = await persistAttachments(repo, session.id, options.pendingAttachments);
+      if (pendingAttachments.length > 0) {
+        const persisted = await persistAttachments(repo, session.id, pendingAttachments);
         if (!persisted.ok) {
           await appendCommandNotice(session.id, `附件无法发送：${persisted.message}`);
           return false;
         }
         attachmentRefs = persisted.refs;
-      }
-      let messageText = text.trim();
-      if (!retryLastUser && messageText === '' && attachmentRefs.length > 0) {
-        messageText = '请查看我上传的附件。';
-      }
-      if (!retryLastUser && messageText === '') {
-        await appendCommandNotice(session.id, '消息不能为空。');
-        return false;
       }
       const metadata: HarnessMessageMetadata | undefined =
         options.userMetadata !== undefined || attachmentRefs.length > 0
@@ -890,7 +1059,7 @@ export function useHarness() {
         }
       }
     },
-    [activeContextWindowTokens, appendCommandNotice, currentSession, mergeLatestForSession, modelConfigured, persistAttachments, preferences, running, settings, syncGoalArming, webSearch],
+    [activeContextWindowTokens, appendCommandNotice, materializeDraftSession, mergeLatestForSession, modelConfigured, persistAttachments, preferences, running, settings, syncGoalArming],
   );
 
   const sendMessage = useCallback(
@@ -900,8 +1069,9 @@ export function useHarness() {
       onAccepted?: () => void,
     ): Promise<boolean> => {
       const repo = repoRef.current;
-      const current = currentSession;
+      const current = currentSessionRef.current;
       if (repo === null || current === null || running) return false;
+      const isDraft = draftSessionRef.current?.id === current.id;
       const trimmed = text.trim();
       const goalCommand = parseGoalCommand(trimmed);
       const planCommand = parsePlanCommand(trimmed);
@@ -920,8 +1090,12 @@ export function useHarness() {
       }
       if (goalCommand !== null) {
         const stored = await repo.getSession(current.id);
-        const currentGoal = stored?.goal ?? null;
-        if (goalCommand.kind === 'clear' && currentGoal !== null && !confirmGoalClear(currentGoal)) {
+        const currentGoal = stored?.goal ?? (isDraft ? current.goal ?? null : null);
+        if (
+          goalCommand.kind === 'clear' &&
+          currentGoal !== null &&
+          !(await appDialogs.confirm(goalClearConfirmRequest(currentGoal)))
+        ) {
           return false;
         }
         const result = applyGoalCommand(currentGoal, goalCommand, {
@@ -929,7 +1103,10 @@ export function useHarness() {
           armed: currentGoal !== null && armedGoalIdsRef.current.has(currentGoal.id),
           newGoalId: () => newId('goal'),
         });
-        if (result.changed) await repo.updateSession(current.id, { goal: result.goal });
+        if (result.changed) {
+          if (isDraft) patchDraftSession(current.id, { goal: result.goal });
+          else await repo.updateSession(current.id, { goal: result.goal });
+        }
         if (result.ok) {
           if (result.goal !== null) {
             if (result.arm) armedGoalIdsRef.current.add(result.goal.id);
@@ -938,20 +1115,21 @@ export function useHarness() {
             armedGoalIdsRef.current = new Set();
           }
         }
+        await appendCommandNotice(current.id, result.notice);
         const fresh = await repo.getSession(current.id);
         setSessions(await repo.listSessions());
         setCurrentSession(fresh);
-        await appendCommandNotice(current.id, result.notice);
         if (result.ok) onAccepted?.();
         return result.ok;
       }
       if (planCommand !== null) {
         if (planCommand.kind === 'deactivate') {
-          await repo.updateSession(current.id, { planMode: false, planReview: null });
+          if (isDraft) patchDraftSession(current.id, { planMode: false, planReview: null });
+          else await repo.updateSession(current.id, { planMode: false, planReview: null });
+          await appendCommandNotice(current.id, '已退出计划模式。');
           const fresh = await repo.getSession(current.id);
           setSessions(await repo.listSessions());
           setCurrentSession(fresh);
-          await appendCommandNotice(current.id, '已退出计划模式。');
           onAccepted?.();
           return true;
         }
@@ -961,16 +1139,17 @@ export function useHarness() {
           setSettingsOpen(true);
           return false;
         }
-        await repo.updateSession(current.id, { planMode: true, planReview: null });
-        const fresh = await repo.getSession(current.id);
-        setSessions(await repo.listSessions());
-        setCurrentSession(fresh);
+        if (isDraft) patchDraftSession(current.id, { planMode: true, planReview: null });
+        else await repo.updateSession(current.id, { planMode: true, planReview: null });
         if (planCommand.kind === 'activate') {
           if (attachments.length === 0) {
             await appendCommandNotice(
               current.id,
               '已进入计划模式：先探索并提交计划，批准前不会写入作品。输入任务或 /plan <任务> 开始，/plan off 退出。',
             );
+            const fresh = await repo.getSession(current.id);
+            setSessions(await repo.listSessions());
+            setCurrentSession(fresh);
             onAccepted?.();
             return true;
           }
@@ -1014,7 +1193,7 @@ export function useHarness() {
         onAccepted,
       });
     },
-    [appendCommandNotice, compactContext, currentSession, executeTurn, modelConfigured, running, settings],
+    [appendCommandNotice, compactContext, executeTurn, modelConfigured, patchDraftSession, running, settings],
   );
 
   const retryLast = useCallback(async (): Promise<void> => {
@@ -1104,23 +1283,26 @@ export function useHarness() {
     async (
       next: ModelCatalog,
       nextPreferences: GenerationPreferences,
-      nextWebSearch?: WebSearchSettings,
+      nextPluginSettings?: PluginSettingsMap,
     ): Promise<void> => {
     const repo = repoRef.current;
     if (repo === null) return;
     const normalized = normalizeModelCatalog(next);
     const normalizedPreferences = normalizeGenerationPreferences(nextPreferences);
-    const normalizedWebSearch = nextWebSearch === undefined ? undefined : normalizeWebSearchSettings(nextWebSearch);
+    const normalizedPlugins =
+      nextPluginSettings === undefined ? undefined : normalizePluginSettings(nextPluginSettings);
     await repo.saveModelCatalog(normalized);
     await repo.saveGenerationPreferences(normalizedPreferences);
-    if (normalizedWebSearch !== undefined) {
-      await repo.saveWebSearchSettings(normalizedWebSearch);
-      webSearchRef.current = normalizedWebSearch;
+    if (normalizedPlugins !== undefined) {
+      for (const plugin of PLUGIN_DEFINITIONS) {
+        await repo.savePluginSettings(plugin.id, normalizedPlugins[plugin.id]);
+      }
+      webSearchRef.current = normalizeWebSearchSettings(normalizedPlugins[WEB_SEARCH_PLUGIN_ID]);
     }
     setCatalog(normalized);
     setSettings(resolveActiveModel(normalized)?.settings ?? null);
     setPreferences(normalizedPreferences);
-    if (normalizedWebSearch !== undefined) setWebSearch(normalizedWebSearch);
+    if (normalizedPlugins !== undefined) setPluginSettings(normalizedPlugins);
   }, []);
 
   const handleDocumentsChanged = useCallback((next: StoredDocument[]): void => {
@@ -1130,6 +1312,7 @@ export function useHarness() {
     const repo = repoRef.current;
     const id = currentSession?.id;
     if (repo === null || id === undefined) return;
+    if (draftSessionRef.current?.id === id) return;
     const fresh = await repo.getSession(id);
     setSessions(await repo.listSessions());
     setCurrentSession((previous) => (previous?.id === id ? fresh : previous));
@@ -1170,7 +1353,7 @@ export function useHarness() {
     documents,
     catalog,
     settings,
-    webSearch,
+    pluginSettings,
     preferences,
     usageSummary,
     needsModelConfig: !modelConfigured,
@@ -1201,6 +1384,7 @@ export function useHarness() {
     updateMode,
     bindWork,
     createWork,
+    deleteWork,
     compactContext,
     sendMessage,
     approvePlan,
@@ -1210,5 +1394,6 @@ export function useHarness() {
     saveSettings,
     handleDocumentsChanged,
     refreshCurrentSession,
+    ensureCurrentSessionPersisted,
   };
 }
