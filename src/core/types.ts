@@ -120,6 +120,10 @@ export interface StoredAttachment extends AttachmentRef {
 export interface Work {
   id: string;
   title: string;
+  /** 作品简介（可选，≤500 字）；旧记录读取时补空串。 */
+  description: string;
+  /** 分类/自由标签（≤10 个，每个 ≤20 字，忽略大小写去重）；旧记录读取时补空数组。 */
+  tags: string[];
   createdAt: number;
   updatedAt: number;
 }
@@ -221,9 +225,15 @@ export type WorkEventType =
   | 'entity_saved'
   | 'entity_state_recorded'
   | 'entity_lock_changed'
+  | 'entity_deleted'
   | 'foreshadow_saved'
   | 'foreshadow_resolved'
+  | 'foreshadow_deleted'
   | 'memory_recorded'
+  | 'memory_updated'
+  | 'memory_deleted'
+  | 'document_edited'
+  | 'document_deleted'
   | 'context_compacted'
   | 'plan_submitted'
   | 'plan_approved'

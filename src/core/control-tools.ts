@@ -6,11 +6,13 @@ import { newId } from './ids.js';
 import { PLAN_EXIT_TOOL_DESCRIPTION, validatePlanMarkdown } from './plan.js';
 import type { HarnessRepository } from './repository.js';
 import { createSubagentTool } from './subagent.js';
+import { ToolRefusalError } from './tool-errors.js';
 import { appendWorkEvent } from './events.js';
 import { checkGoalCompletionEvidence } from './gates.js';
 import { TODO_CONTENT_MAX_CHARS, TODOS_MAX_ITEMS, todoCounts, validateTodos } from './todos.js';
 import type { GoalState, ModelSettings, TodoItem } from './types.js';
 import type { WorkspaceBinding } from './tools.js';
+import type { WebSearchSettingsSource } from './web-search-settings.js';
 
 export interface ControlToolOptions {
   repo: HarnessRepository;
@@ -22,6 +24,10 @@ export interface ControlToolOptions {
   retryAttempts?: number;
   /** 本轮是否由 goal 自动续行触发：只允许 complete/blocked，不允许创建/改/暂停/恢复目标。 */
   goalRound?: boolean;
+  /** 联网搜索配置：传给只读子智能体，仅 Key 非空时注册联网工具。 */
+  webSearch?: WebSearchSettingsSource;
+  /** 当前会话最近一条用户原文，用于联网搜索的 ori_question。 */
+  recentUserText?: string;
 }
 
 function goalSnapshot(goal: GoalState | null | undefined) {
@@ -50,7 +56,7 @@ export function createControlTools(options: ControlToolOptions) {
 
   async function currentSession() {
     const session = await repo.getSession(sessionId);
-    if (session === null) throw new Error('当前会话不存在');
+    if (session === null) throw new ToolRefusalError('当前会话不存在');
     return session;
   }
 
@@ -231,6 +237,8 @@ export function createControlTools(options: ControlToolOptions) {
       ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.retryAttempts === undefined ? {} : { retryAttempts: options.retryAttempts }),
+      ...(options.webSearch === undefined ? {} : { webSearch: options.webSearch }),
+      ...(options.recentUserText === undefined ? {} : { recentUserText: options.recentUserText }),
     }),
     ...createAttachmentTools(repo, sessionId),
   };

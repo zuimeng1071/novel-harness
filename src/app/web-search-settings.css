@@ -1,0 +1,137 @@
+.settings-web-search-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 22px 20px;
+  overflow-y: auto;
+}
+
+.web-search-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.web-search-settings__head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.web-search-settings__eyebrow {
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.web-search-settings__head h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.web-search-settings__head p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.web-search-settings__card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 15px 16px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: rgba(255, 253, 248, 0.72);
+  box-shadow: 0 4px 16px rgba(60, 44, 25, 0.035);
+}
+
+.web-search-settings__card .field {
+  margin: 0;
+}
+
+.web-search-status {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(244, 239, 229, 0.55);
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.web-search-status strong {
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.web-search-status--disabled {
+  border-color: rgba(161, 78, 52, 0.28);
+  background: rgba(240, 223, 211, 0.5);
+}
+
+.web-search-status--disabled strong {
+  color: var(--accent-ink);
+}
+
+.web-search-status--enabled {
+  border-color: rgba(62, 107, 87, 0.3);
+  background: rgba(225, 237, 229, 0.55);
+}
+
+.web-search-status--enabled strong {
+  color: var(--green);
+}
+
+.web-search-settings__notes {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: rgba(250, 247, 241, 0.6);
+}
+
+.web-search-settings__notes h4 {
+  margin: 0 0 8px;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.web-search-settings__notes ul {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.web-search-settings__notes li::marker {
+  color: var(--accent);
+}
+
+.web-search-settings__notes strong {
+  color: var(--ink);
+}
+
+@media (max-width: 720px) {
+  .settings-web-search-scroll {
+    padding: 14px 14px 18px;
+  }
+
+  .web-search-settings__card,
+  .web-search-settings__notes {
+    padding: 13px;
+  }
+}

@@ -10,7 +10,7 @@ import {
 import { COMPACTION_SYSTEM_PROMPT } from '../src/core/compaction.js';
 import type { StoredDocument, Work } from '../src/core/types.js';
 
-const work: Work = { id: 'w1', title: '长夜行', createdAt: 1, updatedAt: 1 };
+const work: Work = { id: 'w1', title: '长夜行', description: '', tags: [], createdAt: 1, updatedAt: 1 };
 
 function doc(path: string, content: string): StoredDocument {
   return { workspaceId: work.id, path, title: path, content, createdAt: 1, updatedAt: 1 };

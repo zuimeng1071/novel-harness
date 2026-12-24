@@ -30,13 +30,15 @@ import { normalizeStoredSkill } from '../core/skills.js';
 import { MEMORY_SECTIONS } from '../core/memory-blocks.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
 import { normalizeModelSettings } from './memory.js';
+import { normalizeWorkDescription, normalizeWorkRecord, normalizeWorkTags } from '../core/work-info.js';
+import { normalizeWebSearchSettings, type WebSearchSettings } from '../core/web-search-settings.js';
 
 export const DATABASE_NAME = 'novel-harness';
 const DATABASE_VERSION = 11;
 
 interface SettingsRow {
   key: string;
-  value: ModelSettings | GenerationPreferences;
+  value: ModelSettings | GenerationPreferences | WebSearchSettings;
 }
 
 interface ModelCatalogRow {
@@ -142,6 +144,8 @@ export async function openHarnessDatabase(name = DATABASE_NAME): Promise<Harness
                 works.put({
                   id: session.workspaceId,
                   title: session.title.trim() || '未命名作品',
+                  description: '',
+                  tags: [],
                   createdAt: session.createdAt,
                   updatedAt: session.updatedAt,
                 });
@@ -304,10 +308,11 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
 
     async listWorks() {
       const rows = await db.getAll('works');
-      return rows.sort((a, b) => b.updatedAt - a.updatedAt);
+      return rows.sort((a, b) => b.updatedAt - a.updatedAt).map(normalizeWorkRecord);
     },
     async getWork(id) {
-      return (await db.get('works', id)) ?? null;
+      const work = await db.get('works', id);
+      return work === undefined ? null : normalizeWorkRecord(work);
     },
     async createWork(input) {
       const id = newId('work');
@@ -315,17 +320,21 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       const work: Work = {
         id,
         title: input.title.trim() || '未命名作品',
+        description: normalizeWorkDescription(input.description),
+        tags: normalizeWorkTags(input.tags),
         createdAt: now,
         updatedAt: now,
       };
       await db.put('works', work);
-      return work;
+      return normalizeWorkRecord(work);
     },
     async updateWork(id, patch) {
       const tx = db.transaction('works', 'readwrite');
       const work = await tx.store.get(id);
       if (work !== undefined) {
         if (patch.title !== undefined && patch.title.trim() !== '') work.title = patch.title.trim();
+        if (patch.description !== undefined) work.description = normalizeWorkDescription(patch.description);
+        if (patch.tags !== undefined) work.tags = normalizeWorkTags(patch.tags);
         work.updatedAt = Date.now();
         await tx.store.put(work);
       }
@@ -564,6 +573,18 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
     async putReviewAnnotation(annotation) {
       await db.put('reviewAnnotations', annotation);
     },
+    async deleteReviewAnnotationsForPath(workId, path) {
+      const tx = db.transaction('reviewAnnotations', 'readwrite');
+      const rows = await tx.store.index('by-work').getAll(workId);
+      let removed = 0;
+      for (const row of rows) {
+        if (row.path !== path) continue;
+        await tx.store.delete(row.id);
+        removed += 1;
+      }
+      await tx.done;
+      return removed;
+    },
 
     async listSkills() {
       const rows = await db.getAll('skills');
@@ -610,6 +631,13 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
     },
     async saveGenerationPreferences(preferences) {
       await db.put('settings', { key: 'preferences', value: normalizeGenerationPreferences(preferences) });
+    },
+    async getWebSearchSettings() {
+      const row = await db.get('settings', 'webSearch');
+      return normalizeWebSearchSettings(row?.value);
+    },
+    async saveWebSearchSettings(settings) {
+      await db.put('settings', { key: 'webSearch', value: normalizeWebSearchSettings(settings) });
     },
   };
 }

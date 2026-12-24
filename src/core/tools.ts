@@ -46,6 +46,8 @@ import {
 import { checkChapterLedger } from './gates.js';
 import { acceptReviewAnnotation, ignoreReviewAnnotation } from './review-actions.js';
 import { rollbackChapterSnapshot } from './snapshot-actions.js';
+import { deleteDocumentByPath, editDocumentText } from './document-actions.js';
+import { ToolRefusalError } from './tool-errors.js';
 import {
   buildStoryContext,
   chapterPath,
@@ -59,6 +61,14 @@ import {
 } from './workspace.js';
 
 const MAX_READ_CHARS = 24_000;
+
+function normalizeDocumentPathOrRefuse(pathInput: string): string {
+  try {
+    return normalizeDocumentPath(pathInput);
+  } catch (error) {
+    throw new ToolRefusalError(error instanceof Error ? error.message : String(error));
+  }
+}
 
 function clip(text: string, maxChars: number): string {
   const chars = Array.from(text);
@@ -78,6 +88,8 @@ export const WRITING_TOOL_LABELS: Readonly<Record<string, string>> = {
   list_documents: '查看作品文档',
   read_document: '读取文档',
   write_document: '写入文档',
+  edit_document: '局部编辑文档',
+  delete_document: '删除文档',
   save_chapter_outline: '保存章纲',
   check_chapter_plan: '校验章纲',
   write_chapter: '写入章节',
@@ -110,6 +122,10 @@ export const WRITING_TOOL_LABELS: Readonly<Record<string, string>> = {
   list_foreshadows: '查看伏笔看板',
   save_foreshadow: '记录伏笔',
   resolve_foreshadow: '回收伏笔',
+  delete_foreshadow: '删除伏笔',
+  delete_entity: '删除设定卡',
+  update_story_memory: '更新长期记忆',
+  delete_story_memory: '删除长期记忆',
   load_skill: '加载 Skill',
   read_skill_file: '读取 Skill 资源',
 };
@@ -138,7 +154,7 @@ export function createWritingTools(
 
   async function workspaceId(): Promise<string> {
     if (binding.workspaceId === null) {
-      throw new Error(
+      throw new ToolRefusalError(
         '当前对话还没有绑定作品。先用 create_work 新建一部并绑定，或 list_works 看看已有作品再用 switch_work 切换。',
       );
     }
@@ -171,9 +187,9 @@ export function createWritingTools(
 
   async function saveDocument(pathInput: string, content: string, title?: string): Promise<StoredDocument> {
     const id = await workspaceId();
-    const path = normalizeDocumentPath(pathInput);
+    const path = normalizeDocumentPathOrRefuse(pathInput);
     if (content.trim() === '') {
-      throw new Error('文档内容不能为空');
+      throw new ToolRefusalError('文档内容不能为空');
     }
       const now = Date.now();
       const existing = await repo.getDocument(id, path);
@@ -244,7 +260,7 @@ export function createWritingTools(
         const refusal = planModeRefusal();
         if (refusal !== null) return refusal;
         if ((workId === undefined || workId.trim() === '') && (title === undefined || title.trim() === '')) {
-          throw new Error('switch_work 需要提供 workId 或 title');
+          throw new ToolRefusalError('switch_work 需要提供 workId 或 title');
         }
         const works = await repo.listWorks();
         const target =
@@ -256,7 +272,7 @@ export function createWritingTools(
             : undefined);
         if (target === undefined) {
           const available = works.map((work) => `《${work.title}》`).join('、') || '（还没有作品）';
-          throw new Error(`找不到那部作品。现有作品：${available}`);
+          throw new ToolRefusalError(`找不到那部作品。现有作品：${available}`);
         }
         await bindWork(target);
         const docs = await listDocumentsOf(target.id);
@@ -282,7 +298,7 @@ export function createWritingTools(
 
     read_document: tool({
       description:
-        '读取当前绑定作品里的一份 Markdown 文档。可用 offset（起始行，从 1 开始）与 limit（行数）读长文的一段；默认最多读 400 行。',
+        '读取当前绑定作品里的一份 Markdown 文档。可用 offset（起始行，从 1 开始）与 limit（行数）读长文的一段；默认最多读 400 行。修改前先用它读清楚；edit_document 需要从原文复制恰好只出现一次的 oldText（包括空白与换行）。',
       inputSchema: z.object({
         path: z.string().describe('文档路径，例如 outline.md、chapters/001-启程.md'),
         offset: z.number().int().min(1).optional().describe('起始行号，从 1 开始，默认 1'),
@@ -290,12 +306,12 @@ export function createWritingTools(
       }),
       execute: async ({ path: pathInput, offset, limit }) => {
         const id = await workspaceId();
-        const path = normalizeDocumentPath(pathInput);
+        const path = normalizeDocumentPathOrRefuse(pathInput);
         const doc = await repo.getDocument(id, path);
         if (doc === null) {
           const docs = await listDocumentsOf(id);
           const available = docs.slice(0, 20).map((item) => item.path).join('、');
-          throw new Error(`找不到文档 ${path}${available === '' ? '' : `。现有文档：${available}`}`);
+          throw new ToolRefusalError(`找不到文档 ${path}${available === '' ? '' : `。现有文档：${available}`}`);
         }
         const lines = doc.content.split('\n');
         const startLine = offset ?? 1;
@@ -308,7 +324,7 @@ export function createWritingTools(
     }),
 
     search_work: tool({
-      description: `在当前绑定作品的 Markdown 文档（章节、大纲、设定、文风、记忆）中按关键词检索，返回按相关度排序的命中片段（BM25：中文双字/单字、英文/数字按词，连续短语命中加分；确定性、本地、只读，不含向量/语义检索，不搜附件、设定卡和记忆块）。每条命中带文档路径、章节号（仅章节文档）、标题、片段序号、相关度与摘录。片段不是全文：核对或引用前请按 path 用 read_document 读取原文。可用 pathPrefix（如 chapters/、bible/、outlines/、memory/）、chapterFrom/chapterTo 过滤；limit 默认 ${SEARCH_DEFAULT_LIMIT}、最多 ${SEARCH_MAX_LIMIT}。`,
+        description: `在当前绑定作品的 Markdown 文档（章节、大纲、设定、文风、记忆）中按关键词检索前文情节与前文线索，返回按相关度排序的命中片段（BM25：中文双字/单字、英文/数字按词，连续短语命中加分；确定性、本地、只读，不含向量/语义检索，不搜附件、设定卡和记忆块）。每条命中带文档路径、章节号（仅章节文档）、标题、片段序号、相关度与摘录。片段不是全文：核对、引用或 edit_document 前请按 path 用 read_document 读取原文。可用 pathPrefix（如 chapters/、bible/、outlines/、memory/）、chapterFrom/chapterTo 过滤；limit 默认 ${SEARCH_DEFAULT_LIMIT}、最多 ${SEARCH_MAX_LIMIT}。`,
       inputSchema: z.object({
         query: z.string().min(1).max(200).describe('检索关键词（中文短语/人名/物品/英文词；可用空格分多个词）'),
         pathPrefix: z.string().max(120).optional().describe('可选：只搜该路径前缀，如 chapters/、bible/、outlines/、memory/'),
@@ -379,7 +395,7 @@ export function createWritingTools(
       execute: async ({ path, chapterNo, limit }) => {
         const workId = await workspaceId();
         const cleanPath = (path ?? '').trim();
-        const all = await repo.listChapterSnapshots(workId, cleanPath === '' ? undefined : normalizeDocumentPath(cleanPath));
+        const all = await repo.listChapterSnapshots(workId, cleanPath === '' ? undefined : normalizeDocumentPathOrRefuse(cleanPath));
         const filtered = chapterNo === undefined ? all : all.filter((snapshot) => snapshot.chapterNo === chapterNo);
         if (filtered.length === 0) {
           return `当前作品没有符合条件的正文快照${cleanPath === '' && chapterNo === undefined ? '' : `（path=${cleanPath || '任意'}，chapterNo=${chapterNo ?? '任意'}）`}。覆盖旧章前会自动留快照，也可用 rollback_chapter 回滚已有快照。`;
@@ -417,7 +433,7 @@ export function createWritingTools(
           snapshot = await repo.getChapterSnapshot(workId, cleanId);
           if (snapshot === null) return `无法对比：当前作品找不到快照 ${cleanId}；先用 list_chapter_snapshots 查看可用快照 id。`;
         } else if (cleanPath !== '') {
-          const list = await repo.listChapterSnapshots(workId, normalizeDocumentPath(cleanPath));
+          const list = await repo.listChapterSnapshots(workId, normalizeDocumentPathOrRefuse(cleanPath));
           snapshot = list[0] ?? null;
           if (snapshot === null) return `无法对比：${cleanPath} 还没有正文快照。`;
         } else {
@@ -594,7 +610,7 @@ export function createWritingTools(
       execute: async ({ path, chapterNo, status, limit }) => {
         const workId = await workspaceId();
         const cleanPath = (path ?? '').trim();
-        const normalized = cleanPath === '' ? undefined : normalizeDocumentPath(cleanPath);
+        const normalized = cleanPath === '' ? undefined : normalizeDocumentPathOrRefuse(cleanPath);
         const [all, docs] = await Promise.all([
           repo.listReviewAnnotations(workId, normalized),
           listDocumentsOf(workId),
@@ -751,7 +767,7 @@ export function createWritingTools(
 
     write_document: tool({
       description:
-        '新建或整篇覆盖当前绑定作品的一份 Markdown 文档。用于保存脑洞、框架、大纲、人物/世界观设定、文风样本、章节摘要、连续性笔记、短篇正文等。',
+        '新建或整篇重写当前绑定作品的一份 Markdown 文档，用于保存脑洞、框架、大纲、人物/世界观设定、文风样本、章节摘要、连续性笔记、短篇正文等。只是小改动时优先用 edit_document（按原文精确替换，不用重写全文）；改前先用 read_document 读原文；整篇重写或新建才用本工具；确属废弃文档才用 delete_document 删除。',
       inputSchema: z.object({
         path: z.string().describe('相对路径且以 .md 结尾，例如 ideas.md、framework.md、bible/characters.md、memory/summary-001.md、stories/标题.md'),
         content: z.string().describe('完整的 Markdown 文本内容（会整篇覆盖原文件）'),
@@ -759,7 +775,7 @@ export function createWritingTools(
         execute: async ({ path, content }) => {
           const refusal = planModeRefusal();
           if (refusal !== null) return refusal;
-          const normalizedPath = normalizeDocumentPath(path);
+          const normalizedPath = normalizeDocumentPathOrRefuse(path);
           const chapterNo = chapterNumberFromPath(normalizedPath);
           if (chapterNo !== null) {
             const ledgerRefusal = await newChapterLedgerRefusal(await workspaceId(), chapterNo);
@@ -776,7 +792,37 @@ export function createWritingTools(
               data: { path: saved.path, chapterNo: savedChapterNo, chars: countChars(saved.content) },
             });
           }
-          return `已保存 ${saved.path}（${countChars(saved.content)} 字，整篇覆盖）。`;
+      return `已保存 ${saved.path}（${countChars(saved.content)} 字，整篇覆盖）。`;
+      },
+    }),
+
+    edit_document: tool({
+      description:
+        '对当前绑定作品的一份 Markdown 文档做精确局部编辑：把恰好出现一次的 oldText 原样替换为 newText（支持多行，newText 可为空串表示删除该片段）。oldText 必须非空且在当前正文中恰好出现一次；找不到或出现多次都会拒绝且不改文档，此时先用 read_document 读清楚，再提供更长、唯一的上下文。替换后整篇为空会被拒绝，应改用 delete_document。修改章节正文前会自动留快照可回滚；非章节文档会记录作品事件。小改动优先用本工具，不要动辄整篇覆盖。',
+      inputSchema: z.object({
+        path: z.string().max(160).describe('文档路径，例如 outline.md、chapters/001-启程.md'),
+        oldText: z.string().describe('要替换的原文，必须非空且在文档中恰好出现一次（包括空白与换行逐字匹配）'),
+        newText: z.string().describe('替换后的文本；传空字符串表示删除 oldText 片段'),
+      }),
+      execute: async ({ path, oldText, newText }) => {
+        const refusal = planModeRefusal();
+        if (refusal !== null) return refusal;
+        const workId = await workspaceId();
+        return (await editDocumentText(repo, workId, { path, oldText, newText })).message;
+      },
+    }),
+
+    delete_document: tool({
+      description:
+        '删除当前绑定作品的一份 Markdown 文档（按规范化后的路径）。只用于确属废弃、误建或不再需要的文档；不确定时先向作者确认。删除章节正文前会自动留快照可回滚；其他文档会记录作品事件；同时清理该路径下的审稿批注，避免孤儿批注。文档不存在时返回错误且不改任何内容。',
+      inputSchema: z.object({
+        path: z.string().max(160).describe('要删除的文档路径，例如 notes/废弃大纲.md'),
+      }),
+      execute: async ({ path }) => {
+        const refusal = planModeRefusal();
+        if (refusal !== null) return refusal;
+        const workId = await workspaceId();
+        return (await deleteDocumentByPath(repo, workId, path)).message;
       },
     }),
 
@@ -867,7 +913,7 @@ export function createWritingTools(
 
     write_chapter: tool({
       description:
-        '写入或覆盖当前绑定作品中长篇的某一章正文。保存为 chapters/NNN-标题.md；同章号旧章节文件会被新文件替换，覆盖前如旧稿内容不同会自动留正文快照（可用 list_chapter_snapshots / diff_chapter_snapshot / rollback_chapter）。content 只放本章纯正文，不要章节标题或 Markdown 标题；标题单独传 title，开头重复的标题会自动去掉。可选 memoryUpdates：本章写完后要写入分区长期记忆的事实/状态/未决冲突（section/subject/key?/content，最多 10 条；来源章自动取本章章号），与正文一并保存，不改动正文和旧记忆块。',
+        '写入或覆盖当前绑定作品中长篇的某一章正文。写新章、续写或改章前先用 get_story_context，并按需核对相关设定卡、长期记忆、伏笔、章纲与前文；正文出现新事实或变化时同步更新对应长期记录。保存为 chapters/NNN-标题.md；同章号旧章节文件会被新文件替换，覆盖前如旧稿内容不同会自动留正文快照（可用 list_chapter_snapshots / diff_chapter_snapshot / rollback_chapter）。content 只放本章纯正文，不要章节标题或 Markdown 标题；标题单独传 title，开头重复的标题会自动去掉。可选 memoryUpdates：本章写完后要写入分区长期记忆的事实/状态/未决冲突（section/subject/key?/content，最多 10 条；来源章自动取本章章号），与正文一并保存，不改动正文和旧记忆块；旧记录写错时改用 update_story_memory / delete_story_memory 修正，不要重复追加。',
       inputSchema: z.object({
         chapterNo: z.number().int().min(1).max(9999).describe('章节序号，从 1 开始'),
         title: z.string().min(1).max(60).describe('章节标题（不含“第 N 章”）'),
@@ -889,15 +935,15 @@ export function createWritingTools(
         const refusal = planModeRefusal();
         if (refusal !== null) return refusal;
         const cleanTitle = title.trim();
-        if (cleanTitle === '') throw new Error('章节标题不能为空');
+        if (cleanTitle === '') throw new ToolRefusalError('章节标题不能为空');
         const body = normalizeChapterBody(content, cleanTitle);
-        if (body === '') throw new Error('章节正文不能为空');
+        if (body === '') throw new ToolRefusalError('章节正文不能为空');
         const memoryChecked = normalizeChapterMemoryUpdates(memoryUpdates);
-        if (!memoryChecked.ok) throw new Error(memoryChecked.message);
+        if (!memoryChecked.ok) throw new ToolRefusalError(memoryChecked.message);
         const id = await workspaceId();
         const existingMemory = memoryChecked.values.length > 0 ? await repo.listMemoryBlocks(id) : [];
         if (existingMemory.length + memoryChecked.values.length > MEMORY_BLOCKS_MAX_PER_WORK) {
-          throw new Error(
+          throw new ToolRefusalError(
             `本章附带 ${memoryChecked.values.length} 条长期记忆，会超过每部作品上限 ${MEMORY_BLOCKS_MAX_PER_WORK} 条；请减少或合并`,
           );
         }
@@ -1011,7 +1057,7 @@ export function createWritingTools(
 
     get_story_context: tool({
       description:
-        '汇总当前绑定作品的写作上下文：故事框架/大纲/本章契约、人物、世界观、文风参考、连续性记忆、分区长期记忆（截至已有最新章）、最近章节摘要、上一章结尾，以及结构化设定卡与伏笔看板。写新章前、接着写或改章前先调用它。',
+        '汇总当前绑定作品的写作上下文：故事框架/大纲/本章契约、人物、世界观、文风参考、连续性记忆、分区长期记忆（截至已有最新章）、最近章节摘要、上一章结尾，以及结构化设定卡与伏笔看板。写新章、续写、改章或改设定前先调用它；再按需用 list_entities/get_entity、list_story_memory、list_foreshadows、search_work/read_document 补充这一章真正相关的资料，不必每次把所有资料都调一遍。',
       inputSchema: z.object({
         chapterNo: z.number().int().min(1).max(9999).optional().describe('准备写的章节序号；不传则取已有最大章号 + 1'),
       }),

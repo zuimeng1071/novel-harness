@@ -22,6 +22,8 @@ import type {
 } from './types.js';
 import type { ModelCatalog } from './model-catalog.js';
 import type { GenerationPreferences } from './preferences.js';
+import type { WebSearchSettings } from './web-search-settings.js';
+import type { WorkCreateInput, WorkInfoInput } from './work-info.js';
 
 export interface CreateSessionInput {
   mode: SessionMode | null;
@@ -97,8 +99,8 @@ export interface HarnessRepository {
 
   listWorks(): Promise<Work[]>;
   getWork(id: string): Promise<Work | null>;
-  createWork(input: { title: string }): Promise<Work>;
-  updateWork(id: string, patch: Partial<Pick<Work, 'title'>>): Promise<void>;
+  createWork(input: WorkCreateInput): Promise<Work>;
+  updateWork(id: string, patch: Partial<Pick<Work, 'title'>> & WorkInfoInput): Promise<void>;
   /** 删除作品及其文档；引用它的会话自动解绑。 */
   deleteWork(id: string): Promise<void>;
 
@@ -152,6 +154,8 @@ export interface HarnessRepository {
   listReviewAnnotations(workId: string, path?: string): Promise<ReviewAnnotation[]>;
   getReviewAnnotation(workId: string, annotationId: string): Promise<ReviewAnnotation | null>;
   putReviewAnnotation(annotation: ReviewAnnotation): Promise<void>;
+  /** 批量删除某路径下的全部审稿批注（删除文档时清理孤儿批注）；返回删除条数。 */
+  deleteReviewAnnotationsForPath(workId: string, path: string): Promise<number>;
 
   /** 全局 Skills（不随作品删除）：name 即 /命令 与 load_skill(name)，按模式多选适用。 */
   listSkills(): Promise<Skill[]>;
@@ -165,4 +169,7 @@ export interface HarnessRepository {
   saveModelCatalog(catalog: ModelCatalog): Promise<void>;
   getGenerationPreferences(): Promise<GenerationPreferences>;
   saveGenerationPreferences(preferences: GenerationPreferences): Promise<void>;
+  /** 联网搜索独立配置；未配置时返回空 Key + 官方默认 Base URL。 */
+  getWebSearchSettings(): Promise<WebSearchSettings>;
+  saveWebSearchSettings(settings: WebSearchSettings): Promise<void>;
 }

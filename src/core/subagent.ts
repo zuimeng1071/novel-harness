@@ -8,8 +8,16 @@ import { latestChapterFromDocuments } from './foreshadows.js';
 import { createRetryingFetch } from './retrying-fetch.js';
 import { createHarnessModel } from './model-http.js';
 import { repairNamespacedToolCall } from './tool-name-repair.js';
+import { ToolRefusalError, wrapToolExecutionErrors } from './tool-errors.js';
 import { buildTurnContext } from './prompts.js';
 import { createWritingTools, type WorkspaceBinding } from './tools.js';
+import { createWebTools, webToolsPromptGuidance } from './web-tools.js';
+import {
+  isWebSearchEnabled,
+  normalizeWebSearchSettings,
+  type WebSearchSettings,
+  type WebSearchSettingsSource,
+} from './web-search-settings.js';
 
 export const SUBAGENT_ROLES = ['deconstruct', 'continuity', 'style', 'research'] as const;
 export type SubagentRole = (typeof SUBAGENT_ROLES)[number];
@@ -59,8 +67,10 @@ const SUBAGENT_SHARED_RULES = `## 共用规则
 - 给主助手的报告要自包含、简洁、可核验：先结论，再证据与不确定项；使用 Markdown，控制在 1500 字以内（拆书报告可到 2500 字）。
 - 输出中文，不要寒暄，不要复述这些规则。`;
 
-export function subagentSystemPrompt(role: SubagentRole): string {
-  return `${ROLE_PROMPTS[role]}\n\n${SUBAGENT_SHARED_RULES}`;
+export function subagentSystemPrompt(role: SubagentRole, options: { webToolsEnabled?: boolean } = {}): string {
+  const base = `${ROLE_PROMPTS[role]}\n\n${SUBAGENT_SHARED_RULES}`;
+  const webGuidance = webToolsPromptGuidance(options.webToolsEnabled === true);
+  return webGuidance === '' ? base : `${base}\n\n${webGuidance}`;
 }
 
 export interface SubagentToolOptions {
@@ -71,6 +81,10 @@ export interface SubagentToolOptions {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   retryAttempts?: number;
+  /** 独立的联网搜索配置；仅在 Key 非空时给只读子智能体注册 web_search / web_fetch。 */
+  webSearch?: WebSearchSettingsSource;
+  /** 当前会话最近一条用户原文，用于 Search API 的 ori_question。 */
+  recentUserText?: string;
 }
 
 function clipReport(text: string): string {
@@ -116,7 +130,7 @@ export function createSubagentTool(options: SubagentToolOptions) {
       execute: async ({ tasks }) => {
         if (options.signal?.aborted === true) throw new DOMException('请求已取消', 'AbortError');
         const session = await repo.getSession(sessionId);
-        if (session === null) throw new Error('当前会话不存在，无法启动子智能体');
+        if (session === null) throw new ToolRefusalError('当前会话不存在，无法启动子智能体');
         const [works, docs, attachmentRefs, entities, foreshadows, skills] = await Promise.all([
           repo.listWorks(),
           session.workspaceId === null ? Promise.resolve([]) : repo.listDocuments(session.workspaceId),
@@ -126,6 +140,10 @@ export function createSubagentTool(options: SubagentToolOptions) {
           repo.listSkills(),
         ]);
         const work = works.find((item) => item.id === session.workspaceId) ?? null;
+        const webSearchSource = (): WebSearchSettings =>
+          normalizeWebSearchSettings(typeof options.webSearch === 'function' ? options.webSearch() : options.webSearch);
+        const webSearchSettings = webSearchSource();
+        const webToolsEnabled = isWebSearchEnabled(webSearchSettings);
         const context = buildTurnContext({
           works,
           work,
@@ -136,6 +154,7 @@ export function createSubagentTool(options: SubagentToolOptions) {
           foreshadows,
           latestChapter: latestChapterFromDocuments(docs),
           skills,
+          webToolsEnabled,
         });
         const writingTools = createWritingTools(repo, sessionId, { workspaceId: binding.workspaceId });
         const attachmentTools = createAttachmentTools(repo, sessionId);
@@ -146,7 +165,13 @@ export function createSubagentTool(options: SubagentToolOptions) {
           mode: session.mode,
           readOnly: true,
         });
-        const readTools = {
+        const webTools = createWebTools({
+          settings: webSearchSource,
+          ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+          ...(options.recentUserText === undefined ? {} : { recentUserText: options.recentUserText }),
+        });
+        const baseReadTools = wrapToolExecutionErrors({
           list_works: writingTools.list_works,
   list_documents: writingTools.list_documents,
   read_document: writingTools.read_document,
@@ -154,7 +179,13 @@ export function createSubagentTool(options: SubagentToolOptions) {
   get_story_context: writingTools.get_story_context,
           ...attachmentTools,
           ...knowledgeTools,
-        };
+        });
+        // 未配置联网 Key 时不注册任何联网工具；已配置时合并进只读工具集合。
+        const readTools = (
+          webToolsEnabled
+            ? { ...baseReadTools, ...(webTools as Record<string, unknown>) }
+            : baseReadTools
+        ) as unknown as typeof baseReadTools;
         const baseFetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
         const retryingFetch = createRetryingFetch(baseFetch, {
           maxAttempts: Math.max(1, options.retryAttempts ?? 1),
@@ -166,7 +197,7 @@ export function createSubagentTool(options: SubagentToolOptions) {
             const model = createHarnessModel(settings, retryingFetch, { sessionId });
             const result = await generateText({
               model,
-              system: subagentSystemPrompt(task.role),
+              system: subagentSystemPrompt(task.role, { webToolsEnabled }),
               prompt: `<task>\n${task.task}\n</task>\n\n${context}`,
               tools: readTools,
               repairToolCall: async ({ toolCall, tools, error }) =>

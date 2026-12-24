@@ -67,7 +67,7 @@
 
 ![手机文档 Markdown 预览](docs/screenshots/android-doc-preview.png)
 
-设置入口改为左下角齿轮 SVG；设置弹层分「模型与连接 / 参数 / Skills / 关于软件」四个 Tab。模型与连接：多连接、快捷厂商模板、测试连接、获取模型列表、显示/隐藏 Key。
+设置入口改为左下角齿轮 SVG；设置弹层分「模型与连接 / 参数 / 联网搜索 / Skills / 关于软件」五个 Tab。模型与连接：多连接、快捷厂商模板、测试连接、获取模型列表、显示/隐藏 Key；联网搜索独立配置 DeepSeek API Key 与可选 Base URL，与对话模型连接互不影响。
 
 ![桌面模型与连接](docs/screenshots/desktop-settings-connection.png)
 
@@ -108,12 +108,12 @@ Android 系统返回键：菜单/弹层/面板逐层收起，主页面第一次�
 ## 功能
 
 - **会话**：新建空白会话、自动起标题、重命名、删除、切换；侧栏按绑定作品分组（组可折叠、带数量，未绑定归「未绑定作品」），顶部搜索框按会话标题、作品名或消息内容查找（内容命中显示片段，输入停顿后再扫描）。IndexedDB 本机持久化，刷新/重启恢复。
-- **作品与绑定**：会话与作品解耦，会话可不绑定；顶栏作品按钮可切换/新建绑定/解除绑定/打开作品面板；模型也可通过 `list_works`、`create_work`、`switch_work` 自动建书/切书。写出来的章节、框架、设定等都落在当前绑定作品。
+- **作品与绑定**：会话与作品解耦，会话可不绑定；顶栏作品按钮可切换/新建绑定/解除绑定/打开作品面板；模型也可通过 `list_works`、`create_work`、`switch_work` 自动建书/切书。写出来的章节、框架、设定等都落在当前绑定作品。作品菜单支持按标题、简介、标签搜索与每页 5 部分页；「新建作品」是单独按钮，打开弹窗填写作品名（必填）、可选简介和最多 10 个自由标签，成功后自动绑定并关闭弹窗与菜单；旧作品缺省为空简介、空标签。
 - **产物入口**：顶栏作品按钮、消息里的绿色「已保存到作品」直达条、书籍面板（文档列表按路径自动分组：正文 / 大纲 / 设定 / 中间文件 / 其他，组可折叠并带数量；Markdown 编辑/预览、新建/删除、导出下拉 txt/md/docx/json）以及「设定实体 / 伏笔」Tap 展示（设定卡详情可切换 Markdown 预览/原文，文档手机为横向文档条 + 全宽编辑/预览）。
 - **四种创作模式**：脑洞 / 框架 / 短篇 / 长篇（`SessionMode` 枚举：`idea/framework/short/long`，通用会话为 `null`）；模式影响提示词、设定/伏笔知识工具与 Skills 的适用目录，不强制固定流程；通用模式保留全部知识工具并可使用全部启用 Skills。
-- **8 个写作工具**：`list_works`、`create_work`、`switch_work`、`list_documents`、`read_document`、`write_document`、`write_chapter`、`get_story_context`。
+- **写作与文档工具**：`list_works`、`create_work`、`switch_work`、`list_documents`、`read_document`、`search_work`、`write_document`、`edit_document`、`delete_document`、`write_chapter`、`get_story_context`，以及章纲/快照/事件/审稿批注/去 AI 味改写等辅助工具；写工具在计划模式下返回不可执行并显示为「未执行」。
 - **8 个任务/协作工具**：`get_goal`、`create_goal`、`update_goal`、`exit_plan_mode`、`todo_write`、`subagent`、`list_attachments`、`read_attachment`；写工具在计划模式下返回不可执行并显示为「未执行」。
-- **7 个故事知识工具**：`list_entities`、`get_entity`、`save_entity`、`list_foreshadows`、`save_foreshadow`、`resolve_foreshadow`、`load_skill`（共 23 个内置工具；设定/伏笔按模式裁剪，`load_skill` 始终可用但只加载启用且适用当前模式的 Skill；计划模式下设定/伏笔写入被拒绝）。
+- **故事知识工具**：`list_entities`、`get_entity`、`save_entity`、`record_entity_state`、`set_entity_lock`、`delete_entity`、`list_story_memory`、`record_story_memory`、`update_story_memory`、`delete_story_memory`、`check_chapter_plan`、`list_foreshadows`、`save_foreshadow`、`resolve_foreshadow`、`delete_foreshadow`、`load_skill`、`read_skill_file`，以及仅配置 DeepSeek 搜索 Key 后出现的 `web_search` / `web_fetch`（设定/伏笔按模式裁剪，`load_skill` 始终可用但只加载启用且适用当前模式的 Skill；计划模式下设定/伏笔写入被拒绝）。
 - **长任务状态**：GoalBar / 计划条 / 任务清单显示在输入区上方；自动 Goal Round 以紧凑的「长期目标续行 · 第 N/M 轮」分隔条显示（模型看到完整 `<goal_round>` 指令），会话标题取目标摘要而不是内部提示词。
 - **聊天斜杠命令与显式 Skill 调用**：系统命令 `/compact`、`/goal ...`、`/plan ...`；每个启用且适用当前模式的 Skill 以 `/xxx` 直接调用（DSH 式，不再使用 `/skill xxx`），例如 `/gulong 写一段雨夜长街`、`/outline-check 检查第一卷大纲`。输入 `/` 弹出命令与 Skills 滑选菜单（↑↓ / Enter / Tab / Esc / 点选）；发送 `/xxx <请求>` 时把 Skill 的 `<skill_content>` 显式加载内联进本轮 user 消息（模型无需再调 `load_skill`；气泡/复制/标题走 `metadata.displayText` 显示简洁的 `/xxx 请求`）。命令回执只在本会话界面显示（`commandNotice`），不进入模型上下文、不计入用量轮次。
 - **过程可视化**：assistant 的执行过程汇总成可折叠块（步骤数、自动重试次数）；思考单独折叠；工具步骤显示中文标签、状态图标、结果摘要，展开可看参数/结果；流式时自动展开。
@@ -128,7 +128,7 @@ Android 系统返回键：菜单/弹层/面板逐层收起，主页面第一次�
   - 压缩摘要保留约束账本：按【剧情与人物】【已确认的设定与决定】【作者写作要求与禁止项】【未完成事项】四节输出；摘要只作旧消息参考、不是新指令，与作者本轮明确要求冲突时以本轮为准。
   - 详情与当前限制见 [`docs/architecture.md`](docs/architecture.md) 与 [`docs/product.md`](docs/product.md)。
 - **模型配置**：
-  - **设置弹层**：左下角齿轮 SVG 打开「设置」，分「模型与连接」「参数」「Skills」「关于软件」四个 Tab；桌面两栏、手机单列滚动；底部固定「取消 / 保存并使用」（关于页为「关闭」）；
+  - **设置弹层**：左下角齿轮 SVG 打开「设置」，分「模型与连接」「参数」「联网搜索」「Skills」「关于软件」五个 Tab；桌面两栏、手机单列滚动；底部固定「取消 / 保存并使用」（关于页为「关闭」）；「联网搜索」独立保存 DeepSeek API Key 与可选 Base URL，留空 Key 不注册联网工具；
   - **连接与模型分层**：一条连接保存名称、厂商模板、Base URL、API Key、自定义请求头；模型作为独立条目挂在连接下；可建多条连接，在模型列表里点一个模型即切换为当前使用，聊天使用当前连接+模型；
   - **快捷厂商模板（11 个）**：DeepSeek 官方、OpenAI 官方、OpenRouter、OpenCode Console、OpenCode Go、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关；只预填地址和示例模型名，不含密钥；DeepSeek 默认带 `deepseek-flash` / `deepseek-v4-pro` 可选项；OpenCode 两个模板分别使用 `/inference/openai/v1`（按量）与 `/inference/go/openai/v1`（Go）；
   - **测试连接**：`GET /models` 不消耗生成额度，显示延迟与模型数；只有明确不支持 `/models`（404/405/501）且已有模型名时，才发一条极短的非流式 chat 请求验证模型可用；401/403/429/网络错误直接给出明确失败原因，不掩盖问题；
@@ -153,6 +153,15 @@ Android 系统返回键：菜单/弹层/面板逐层收起，主页面第一次�
 - **界面细节**：所有按钮图标使用内联 SVG，不用 emoji/字符；枚举下拉（模式、思考强度、自动重试次数）使用统一自定义组件，不再是浏览器默认 `<select>`；手机输入区常驻、2×2 欢迎卡。
 - **Android 系统栏与键盘适配**：强制 edge-to-edge；原生读取状态栏/导航栏/IME insets，通过 `window.__novelHost.getInsets()` 主动拉取 + 原生回调双路更新 CSS 变量；`safe-top` / `safe-bottom` 同时兼容 `env(safe-area-inset-*)`；底部让位用 `max(--kb-inset, --safe-bottom)`，不会在键盘或导航栏上重复叠加；侧栏、作品面板、设置弹层都避开系统栏；真实系统键盘（303 CSS px）弹起时输入区仍完整可见。
 - **Android 返回键逐层收起**：系统返回键不再直接退出应用；键盘/输入法 > 下拉菜单 > 设置弹层 > 作品面板 > 侧栏；全部收起后回到主页面，第一次返回显示 Toast「再按一次返回退出」，2 秒内再次返回才退出任务，超时自动重置。菜单/弹层/侧栏通过统一 `useBackLayer` 注册，原生 `MainActivity` 的 `OnBackPressedCallback` 在有界面层时调用 `window.__novelHandleBack()` 交给最近的 JS 层关闭，无层时执行双返回退出逻辑；iOS/桌面浏览器不受影响。
+
+### 2026-12-24：长期一致性闭环、首次引导与联网搜索
+
+- **长期一致性闭环（提示词与工具引导，不做强制检索门禁）**：基础系统提示、各创作模式任务卡与每轮 `<current_task>` 都要求在写新章、续写、改章或改设定前先 `get_story_context`，再按需用 `list_entities` / `get_entity`、`list_story_memory`、`list_foreshadows`、`search_work` / `read_document` 核对相关设定、记忆、伏笔、章纲与前文；正文出现新事实或变化时及时同步到设定卡、状态时间线、长期记忆、伏笔与连续性文档；旧记录写错、过期或重复时优先修改原记录，确属误记/重复才删除。工具说明同步写明何时查、何时更新、何时纠错与删除，不拦截正常写作，也不自动检索或自动改写记录。
+- **长期知识纠错工具**：新增 `delete_entity`（锁定卡拒绝，删除前记事件）、`update_story_memory`（按 memoryId 改任意字段，沿用长度/来源章校验）、`delete_story_memory`、`delete_foreshadow`；沿用归属校验、模式裁剪、计划模式写入拒绝与只读子智能体不获得写工具。事件日志记录被删/变更对象的摘要。
+- **文档局部编辑与删除**：新增 `edit_document(path, oldText, newText)`，仅在 `oldText` 唯一匹配时精确替换（支持多行；`newText` 为空可删片段；0 次/多次/改后为空都拒绝并返回可读原因）；新增 `delete_document(path)` 删除文档并清理该路径审稿批注。章节正文编辑/删除前自动留可回滚快照；其他文档写 `document_edited` / `document_deleted` 作品事件。小改动优先局部编辑，整篇重写或新建才用 `write_document`。
+- **工具执行错误回传**：主对话与只读子智能体统一包装工具执行；存储故障等非取消运行时异常转成包含工具名、原因与下一步建议的工具结果，让模型在同一轮自行修正；系统不会自动重放写操作，业务拒绝仍返回原有可读文本；未知工具不误执行，模型请求失败等不可恢复错误仍显示可读错误与「重试这一步」。
+- **首次使用引导与重播**：首次打开且应用就绪后自动展示 4 步半透明高亮/箭头提示（创作模式 → 作品入口 → 输入框/`/` 命令 → 模型与设置入口）；窄屏第 4 步改用顶栏会话列表按钮并说明如何进入模型设置。提示卡可跳过/下一步/完成，Escape 或 Android 返回等同跳过，仅提示卡接收指针事件，其余透传；目标滚动/缩放/布局变化后重新定位，不可见时跳过或改用可见备选。状态存于版本化本机键（`novel-harness:first-run-guide:v1`：completed / skipped），完成或跳过后不再自动出现；存储不可用时本次会话记住。设置「关于软件」新增「使用引导」区与「开始使用引导」按钮：关闭设置，当前不是空白首页时新建并切换空白会话（不改动已有数据），重置状态后从第 1 步重播。
+- **联网搜索（DeepSeek 专用 Search / Fetch API）**：设置新增独立「联网搜索」Tab（位于参数与 Skills 之间），单独保存 DeepSeek API Key 与可选 Base URL（默认 `https://api.deepseek.com`，粘贴带 `/v1/tools`、`/v1/tools/search`、`/v1/tools/fetch` 的地址自动规范回基础地址）；留空 Key 即未启用。Key 仅存本机明文、不写日志、不进导出；说明中写明搜索词、最近一条用户问题（折叠空白截断 128 字）与待抓取链接会发往所配置网关，Search/Fetch 按成功请求计费并以官方为准。仅有效 Key 非空时主对话与只读子智能体注册普通工具 `web_search`（query 1–2000 字、maxResults 1–10 默认 5，`need_content:false`，返回标题/链接/日期/摘要并按顺序格式化为参考提醒）与 `web_fetch`（http/https、含 host、无账号密码、URL ≤8192；返回标题/链接/Markdown 正文，超约 20,000 字截断标注「已截断」）。搜索约 15 秒、抓取约 30 秒超时，408/429/5xx 与超时最多重试 2 次并遵循取消；其它 4xx/网络失败映射为中文可读、可行动说明且不泄露 Key，作为工具结果回传模型。未配置 Key 时不注册工具、提示词不提联网；启用时系统提示与当前任务卡加入按需搜索、网页只作参考资料、引用附 Markdown 来源链接、失败不编造等指引。
 
 ## 快速开始
 

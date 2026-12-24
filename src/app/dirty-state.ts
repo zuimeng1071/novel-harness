@@ -3,15 +3,45 @@ import {
   type GenerationPreferences,
 } from '../core/preferences.js';
 import type { ModelCatalog } from '../core/model-catalog.js';
+import {
+  normalizeWebSearchBaseUrl,
+  normalizeWebSearchSettings,
+  validateWebSearchBaseUrl,
+  type WebSearchSettings,
+} from '../core/web-search-settings.js';
 
-/** 设置草稿是否相对基线有实质修改（忽略连接/模型的时间戳与表面空白）。 */
+/** 联网搜索草稿的可比较快照：合法地址按规范化结果比较，非法地址保留原文以便检测到修改。 */
+function webSearchComparable(
+  settings: WebSearchSettings | undefined,
+): { apiKey: string; baseUrl: string } {
+  const normalized = normalizeWebSearchSettings(settings);
+  if (settings === undefined || typeof settings.baseUrl !== 'string') return normalized;
+  const rawBase = settings.baseUrl.trim();
+  if (rawBase === '') return normalized;
+  try {
+    return { apiKey: normalized.apiKey, baseUrl: normalizeWebSearchBaseUrl(rawBase) };
+  } catch {
+    return { apiKey: normalized.apiKey, baseUrl: `invalid:${rawBase}` };
+  }
+}
+
+/**
+ * 设置草稿是否相对基线有实质修改（忽略连接/模型的时间戳与表面空白）。
+ * 联网搜索草稿/基线为可选参数：旧的四参数调用照常工作，未传时按空 Key + 默认地址比较。
+ */
 export function isSettingsDirty(
   draftCatalog: ModelCatalog,
   draftPreferences: GenerationPreferences,
   baselineCatalog: ModelCatalog,
   baselinePreferences: GenerationPreferences,
+  draftWebSearch?: WebSearchSettings,
+  baselineWebSearch?: WebSearchSettings,
 ): boolean {
-  const fingerprint = (catalog: ModelCatalog, preferences: GenerationPreferences): string =>
+  const fingerprint = (
+    catalog: ModelCatalog,
+    preferences: GenerationPreferences,
+    webSearch: WebSearchSettings | undefined,
+  ): string =>
     JSON.stringify({
       activeConnectionId: catalog.activeConnectionId,
       activeModelId: catalog.activeModelId,
@@ -32,8 +62,26 @@ export function isSettingsDirty(
         })),
       })),
       preferences: normalizeGenerationPreferences(preferences),
+      webSearch: webSearchComparable(webSearch),
     });
-  return fingerprint(draftCatalog, draftPreferences) !== fingerprint(baselineCatalog, baselinePreferences);
+  return (
+    fingerprint(draftCatalog, draftPreferences, draftWebSearch) !==
+    fingerprint(baselineCatalog, baselinePreferences, baselineWebSearch)
+  );
+}
+
+export type WebSearchSavePreparation =
+  | { settings: WebSearchSettings; error: null }
+  | { settings: null; error: string };
+
+/**
+ * 保存前校验并规范化联网搜索草稿：Base URL 非法时返回可读错误；
+ * 空 Key 与空 Base URL 都是合法的（空地址回落官方默认值）。
+ */
+export function prepareWebSearchSettingsForSave(draft: WebSearchSettings): WebSearchSavePreparation {
+  const error = validateWebSearchBaseUrl(draft.baseUrl);
+  if (error !== null) return { settings: null, error };
+  return { settings: normalizeWebSearchSettings(draft), error: null };
 }
 
 export interface SkillDraftComparable {

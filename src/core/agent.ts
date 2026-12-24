@@ -24,6 +24,13 @@ import { normalizeContextPins } from './context-pins.js';
 import { createWritingTools, type WorkspaceBinding } from './tools.js';
 import { createControlTools } from './control-tools.js';
 import { createKnowledgeTools, knowledgeAccessForMode } from './knowledge-tools.js';
+import { createWebTools } from './web-tools.js';
+import {
+  isWebSearchEnabled,
+  normalizeWebSearchSettings,
+  type WebSearchSettings,
+  type WebSearchSettingsSource,
+} from './web-search-settings.js';
 import { latestChapterFromDocuments } from './foreshadows.js';
 import {
   COMPACTION_THRESHOLD_MARGIN_CHARS,
@@ -46,6 +53,7 @@ import {
 import { createRetryingFetch } from './retrying-fetch.js';
 import { createHarnessModel, parseCustomHeaders } from './model-http.js';
 import { repairNamespacedToolCall } from './tool-name-repair.js';
+import { wrapToolExecutionErrors } from './tool-errors.js';
 import { normalizeGenerationPreferences, type GenerationPreferences } from './preferences.js';
 import { buildTurnTelemetry, type UsageStepLike } from './usage.js';
 import { projectDialogueHistory } from './history-replay.js';
@@ -82,6 +90,8 @@ export interface RunAgentTurnInput {
   summarize?: (input: CompactionInput) => Promise<string>;
   /** 线上注入的 user 消息元数据（附件引用、长期目标续行轮次等）。 */
   userMetadata?: HarnessMessageMetadata;
+  /** 独立的联网搜索配置；仅 API Key 非空时注册 web_search / web_fetch。 */
+  webSearch?: WebSearchSettingsSource;
 }
 
 export interface RunAgentTurnResult {
@@ -96,6 +106,10 @@ export interface RunAgentTurnResult {
 type HarnessTools = ReturnType<typeof createWritingTools> &
   ReturnType<typeof createControlTools> &
   ReturnType<typeof createKnowledgeTools>;
+
+function resolveWebSearchSource(source: WebSearchSettingsSource | undefined): WebSearchSettings {
+  return normalizeWebSearchSettings(typeof source === 'function' ? source() : source);
+}
 
 function describeHttpFailure(status: number, rawDetail: string): string {
   let detail = rawDetail.trim();
@@ -157,6 +171,32 @@ function userTextOf(message: ChatMessage): string {
       return raw.type === 'text' && typeof raw.text === 'string' ? raw.text : '';
     })
     .join('');
+}
+
+/**
+ * 最近一条作者原始输入：跳过 goal 自动续行、计划批准等系统合成的 user 消息；
+ * 斜杠 Skill 调用优先取 metadata.displayText（作者实际输入），不把展开的 Skill 正文发给联网搜索。
+ * 没有可用的作者原文时返回空串，调用方不发送 ori_question。
+ */
+export function latestAuthorQuestionText(messages: readonly ChatMessage[]): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.role !== 'user') continue;
+    const metadata = message.metadata;
+    if (
+      metadata?.goalRound !== undefined ||
+      metadata?.planApproval === true ||
+      metadata?.commandNotice === true
+    ) {
+      continue;
+    }
+    if (typeof metadata?.displayText === 'string' && metadata.displayText.trim() !== '') {
+      return metadata.displayText.trim();
+    }
+    const text = userTextOf(message).trim();
+    if (text !== '') return text;
+  }
+  return '';
 }
 
 function toApiUiMessage(message: ChatMessage) {
@@ -349,6 +389,16 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     workspaceId: session.workspaceId,
     planModeActive: session.planMode === true,
   };
+  const recentUserText = latestAuthorQuestionText([...existingVisible, currentUserUi]);
+  const webSearchSource = (): WebSearchSettings => resolveWebSearchSource(input.webSearch);
+  const webSearchSettings = webSearchSource();
+  const webToolsEnabled = isWebSearchEnabled(webSearchSettings);
+  const webTools = createWebTools({
+    settings: webSearchSource,
+    ...(input.fetchImpl === undefined ? {} : { fetchImpl: input.fetchImpl }),
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+    recentUserText,
+  });
   const writingTools = createWritingTools(repo, session.id, binding);
   const controlTools = createControlTools({
     repo,
@@ -359,9 +409,16 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     ...(input.signal === undefined ? {} : { signal: input.signal }),
     retryAttempts: preferences.maxRetries + 1,
     goalRound: input.userMetadata?.goalRound !== undefined,
+    webSearch: webSearchSource,
+    recentUserText,
   });
   const knowledgeTools = createKnowledgeTools({ repo, sessionId: session.id, binding, mode: session.mode });
-  const tools: HarnessTools = { ...writingTools, ...controlTools, ...knowledgeTools };
+  const tools = wrapToolExecutionErrors<HarnessTools>({
+    ...writingTools,
+    ...controlTools,
+    ...knowledgeTools,
+    ...webTools,
+  } as HarnessTools);
   const knowledgeAccess = knowledgeAccessForMode(session.mode);
   const pins = normalizeContextPins(session.contextPins);
   const [works, docs, attachments, entities, foreshadows, skills] = await Promise.all([
@@ -377,7 +434,10 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     repo.listSkills(),
   ]);
   const work: Work | null = works.find((item) => item.id === session.workspaceId) ?? null;
-  const system = buildSystemPrompt(session.mode, session.contextSummary, { planMode: session.planMode === true });
+  const system = buildSystemPrompt(session.mode, session.contextSummary, {
+    planMode: session.planMode === true,
+    webToolsEnabled,
+  });
   // 旧轮次的工具调用/结果是体积最大且已落库的部分：发送前投影为纯对话文本（user 原文 + assistant 正文），
   // 再按窗口预算裁剪；否则一条数千字的工具步骤消息就会把整轮历史挤出预算。
   const dialogueHistory = projectDialogueHistory(existingVisible);
@@ -423,6 +483,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       pinnedForeshadows: foreshadows,
       latestChapter: latestChapterFromDocuments(docs),
       skills,
+      webToolsEnabled,
     });
     const turnContext = builtContext.text;
     const historyChars = historyUi.reduce(

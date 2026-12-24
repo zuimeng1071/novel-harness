@@ -21,8 +21,13 @@ interface CopyFeedback {
   ok: boolean;
 }
 
+export interface AboutSettingsProps {
+  /** 点击「使用引导」时调用：由设置弹层转交 App 关闭设置、准备空白首页并重播引导。 */
+  onStartGuide?: () => void;
+}
+
 /** 设置里的「关于软件」：软件简介、数据说明、开源地址、作者联系方式。 */
-export function AboutSettings() {
+export function AboutSettings({ onStartGuide }: AboutSettingsProps) {
   const [copyFeedback, setCopyFeedback] = useState<CopyFeedback | null>(null);
 
   useEffect(() => {
@@ -114,6 +119,19 @@ export function AboutSettings() {
           写出的章节、大纲与设定会保存为作品里的 Markdown 文档，随时可改；
           导出支持 txt / md / json，以及按章节排版的 docx。
         </p>
+      </section>
+
+      <section className="about-panel" aria-label="使用引导">
+        <h4>使用引导</h4>
+        <p>
+          第一次使用？跟着四步小提示认识创作模式、作品绑定、输入框和模型设置，随时可以跳过。
+          之后想再看一遍，也可以从这里重新开始。
+        </p>
+        <div className="about-guide__action">
+          <button type="button" className="button button--primary" onClick={() => onStartGuide?.()}>
+            开始使用引导
+          </button>
+        </div>
       </section>
 
       <section className="about-panel">

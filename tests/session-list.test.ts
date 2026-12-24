@@ -14,8 +14,8 @@ function session(id: string, title: string, workspaceId: string | null, updatedA
 }
 
 const WORKS: Work[] = [
-  { id: 'work-a', title: '长夜行', createdAt: 1, updatedAt: 1 },
-  { id: 'work-b', title: '小院日常', createdAt: 2, updatedAt: 2 },
+  { id: 'work-a', title: '长夜行', description: '', tags: [], createdAt: 1, updatedAt: 1 },
+  { id: 'work-b', title: '小院日常', description: '', tags: [], createdAt: 2, updatedAt: 2 },
 ];
 
 const SESSIONS: Session[] = [

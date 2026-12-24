@@ -246,6 +246,7 @@ export function Sidebar({
           <button
             type="button"
             className="model-button"
+            data-guide-anchor="model"
             onClick={onOpenSettings}
             aria-label={`配置模型与参数${connectionName ? `，当前连接 ${connectionName}` : ''}`}
           >

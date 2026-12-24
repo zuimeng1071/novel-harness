@@ -37,7 +37,7 @@
 
 长篇默认按作者要求的长度写；未指定约 2000–3000 中文字，并给出实际字数。不自动压缩、不自动重写。
 
-## 工具面（23 个：8 个写作 + 8 个任务/协作 + 7 个故事知识；后两组按模式裁剪）
+## 工具面（写作 / 任务协作 / 故事知识 / 可选联网；后两组按模式裁剪）
 
 工具作用于「当前会话绑定的作品」；运行中模型新建/切换作品后，后续工具调用立即生效。
 
@@ -49,10 +49,12 @@
 | `list_documents` | 列出当前作品文档（路径、标题、字数） |
 | `read_document` | 读某文档；支持 offset/limit 行，输出有上限并提示截断 |
 | `write_document` | 新建/整篇覆盖 Markdown 文档；路径限制在作品内、必须 `.md`、拒绝 `..` 与绝对路径 |
+| `edit_document` | 精确局部替换：`path` + 非空 `oldText` + 可为空的 `newText`；`oldText` 必须在当前正文恰好出现一次，0 次/多次/改后为空都拒绝且不改文档；章节编辑前自动留快照，非章节文档写 `document_edited` 事件 |
+| `delete_document` | 按规范化路径删除当前作品文档；章节正文删除前自动留快照（空正文不建无意义快照），非章节文档写 `document_deleted` 事件；同时清理该路径下全部审稿批注 |
 | `write_chapter` | 写/覆盖第 N 章纯正文（开头重复的「第 N 章」/标题/Markdown 标题会被去掉，其余正文逐字保留），保存为 `chapters/NNN-标题.md`，替换同章旧文件并返回真实字数 |
-| `get_story_context` | 汇总框架/大纲、人物、世界观、文风、连续性、摘要与上一章结尾，供写章前按需读取 |
+| `get_story_context` | 汇总框架/大纲、人物、世界观、文风、连续性、摘要与上一章结尾，写新章/续写/改章/改设定前按需读取 |
 
-任务/协作工具（2026-12-17 增加，详见「长任务」章节；再加上 7 个故事知识工具，共 23 个内置工具）：
+任务/协作工具（2026-12-17 增加，详见「长任务」章节）：
 
 | 工具 | 作用 |
 |---|---|
@@ -72,12 +74,27 @@
 | `list_entities` | 列出当前作品设定卡索引（可按 kind 筛选：character / location / faction / item / power / other） |
 | `get_entity` | 读设定卡完整详情：按 entityId 或精确名称/别名查找，返回摘要、别名、硬约束/状态等全文 |
 | `save_entity` | 新建或更新设定卡（新建需 kind+name；更新传 entityId 只改所给字段）；同名/别名冲突拒绝；最多 120 张/作品；计划模式拒绝 |
+| `record_entity_state` | 给已有设定卡按章节追加/替换状态时间线事件；锁定卡仍可记录状态变化 |
+| `set_entity_lock` | 仅在作者明确要求时锁定/解锁设定卡；锁定后 `save_entity` 与 `delete_entity` 都拒绝 |
+| `delete_entity` | 按 entityId 删除未锁定设定卡；已锁定拒绝并提示先解锁；删除前写 `entity_deleted` 事件（id/kind/name/summary） |
+| `list_story_memory` | 列出长期记忆块（带 id、分区、来源章），可按 section/subject/asOfChapter 过滤 |
+| `record_story_memory` | 记录新的长期记忆块；旧记忆写错/过期/重复时优先用 `update_story_memory` 改原记录，确属误记/重复才删除 |
+| `update_story_memory` | 按 memoryId 修改 section/subject/key/content/sourceChapter 任意字段且至少一项；沿用字段校验，id/createdAt 不变、updatedAt 前进，写 `memory_updated` 事件；`key` 传空串可清除 |
+| `delete_story_memory` | 按 memoryId 删除长期记忆块，写 `memory_deleted` 事件（分区、对象、内容摘要） |
 | `list_foreshadows` | 查看伏笔看板（默认待回收；可 open/resolved/all），含埋设章、久未回收与回收说明 |
 | `save_foreshadow` | 新建或更新待回收伏笔（内容 1–300 字、可选埋设章）；已回收不可改；计划模式拒绝 |
 | `resolve_foreshadow` | 把待回收伏笔标记为已回收，必须写 resolution（如何兑现/结果），可记回收章；计划模式拒绝 |
+| `delete_foreshadow` | 按 foreshadowId 删除误记/重复/不再需要的伏笔，写 `foreshadow_deleted` 事件（id、埋设章、内容摘要）；真的兑现应走 `resolve_foreshadow` |
 | `load_skill` | 按精确 Skill 命令/name 加载完整指引（`<skill_content>`）；始终暴露，校验启用与适用模式（通用会话全部启用可用）；停用/模式不适用/未知会拒绝并列出当前模式可用命令 |
 
-不提供 `save_memory`、编辑类候选、审批或自动摘要后台任务。写操作直接保存到本地作品；作者可立即在作品面板改。
+可选联网工具（仅「设置 → 联网搜索」保存了非空 DeepSeek API Key 时注册；主对话与只读子智能体都可用，计划模式也可用，不写作品）：
+
+| 工具 | 作用 |
+|---|---|
+| `web_search` | 调 DeepSeek 专用 Search API（`POST {base}/v1/tools/search`，Bearer）：`query` 1–2000 字、`maxResults` 1–10 默认 5、`need_content:false`、最近一条用户问题折叠空白截断 128 字作为 `ori_question`；按序返回标题/URL/日期/摘要并附参考资料提醒；失败以可读工具结果回传 |
+| `web_fetch` | 调 DeepSeek 专用 Fetch API（`POST {base}/v1/tools/fetch`，Bearer）：URL 仅 http/https、含 host、无账号密码、≤8192；返回标题、URL 与 Markdown 正文，超约 20,000 字截断并标注「已截断」 |
+
+不提供 `save_memory`、编辑类候选、审批或自动摘要后台任务。写操作直接保存到本地作品；作者可立即在作品面板改。联网搜索不是 DeepSeek 服务端工具，不要求会话模型是 DeepSeek。
 
 ## 长任务：/goal、/plan、任务清单、子智能体与附件（2026-12-17，参考 DSH）
 
@@ -136,7 +153,7 @@
 - **适用规则**：`skill.enabled && (session.mode === null || skill.modes.includes(session.mode))` 才进入每轮 `<available_skills>` 目录、`/` 菜单与 `/命令` 调用；通用会话（`null`）可用全部启用 Skill。内置 6 个文风预设默认 `modes=[short,long]`（保留早期脑洞/框架不自动注入文风的行为；可在编辑器改）；自定义通用 Skill 可勾选任意模式组合。
 - **六个内置文风预设**（可编辑/启停，不可删除）：`/apocalypse` 末日废土、`/farming` 种田经营、`/cultivation` 修仙问道、`/gulong` 古龙风、`/suspense` 悬疑冷峻、`/slice-of-life` 都市烟火；正文为原创写作指引与示例。启动 `seedBuiltinSkills` **只补缺失预设**，不覆盖作者修改的标题/说明/正文/模式/启停。
 - **DSH 式按需加载**：每轮上下文只把适用且启用的目录写入 `<available_skills>`（`- name — title：description`，最多约 1,600 字，不含正文）。模型按需调用 **`load_skill(name)`**（始终暴露，只读校验启用/适用模式；停用或不适用返回原因与当前可用命令）；返回 `<skill_content name title>` 通用指引块（按其中方法/流程/约束执行，示例禁抄；作者本轮要求、已确认设定与作品写作要求优先）。`load_skill` 在 `idea/framework` 也可用，以便加载勾选了这些模式的自定义 Skill；目录为空时不调用。
-- **设置 →「Skills」**：三个 Tab 为 `模型与连接 / 参数 / Skills`。标题显示数量/启用数，`?` InfoTip 说明；按钮「新建 Skill」「导入 Skill」。列表每条：启停 switch、标题、`/命令`、预设/自定义 badge、适用说明、适用模式 badges、查看 Skill 指引（Markdown/原文切换）、编辑铅笔（所有 Skill 可编辑）；仅自定义显示删除按钮（confirm）。
+- **设置 →「Skills」**：设置 Tab 为 `模型与连接 / 参数 / 联网搜索 / Skills / 关于软件`。标题显示数量/启用数，`?` InfoTip 说明；按钮「新建 Skill」「导入 Skill」。列表每条：启停 switch、标题、`/命令`、预设/自定义 badge、适用说明、适用模式 badges、查看 Skill 指引（Markdown/原文切换）、编辑铅笔（所有 Skill 可编辑）；仅自定义显示删除按钮（confirm）。
 - **轻量 Markdown 编辑器**（新建/编辑共用）：字段 命令（前缀 `/`，校验唯一、kebab-case、不可占用 `/goal` `/plan` `/compact` `/skill`）、标题、适用说明、**适用模式多选 chips**（aria-pressed，可全不选但保存报错）、状态 switch；正文 Markdown 区 + 格式工具栏（粗体/标题/列表/引用/代码/链接/分隔线，对选区/当前行生效并保留选区）+ 实时 `markdown-body` 预览；底部统计字数与 16,000 上限。字段/正文错误就地 `role=alert` 显示，保存失败不清空编辑器。桌面正文与预览两列，手机纵向堆叠；EditorState 保存 id/null 区分新建/编辑，保存保留原 id/createdAt/builtin。
 - **导入**（文件选择，多文件；单文件 ≤2MB；保留名含内置名、系统命令与现有 Skill）：
   - 新 Skill JSON：`{ skills: [{ name|command?, title, description?, content, enabled?, modes? }] }` 或数组；`modes` 缺省四模式，支持数组或逗号/中文逗号/顿号字符串；同旧 `schemaVersion:2` 兼容。
@@ -171,6 +188,39 @@
 
 子智能体只拿到只读设定/伏笔工具、当前模式目录与 `load_skill`，看不到主对话，也不能写设定/伏笔。工具结果中，预期内的拒绝（未绑定、计划模式、冲突、未知/停用/模式不适用的 Skill、寻找不到实体/伏笔）统一以「无法执行：…」返回给模型，不中止整轮。
 
+## 长期一致性闭环、作品菜单、首次引导与联网搜索（2026-12-24）
+
+### 长期一致性闭环（只做提示词与工具说明，不做硬门禁）
+
+- 基础系统提示的「长期一致性闭环」段、各创作模式任务卡与每轮 `<current_task>` 写明同一流程：写新章、续写、改章或改设定前先 `get_story_context`，再按需查 `list_entities` / `get_entity`、`list_story_memory`、`list_foreshadows`、`search_work` / `read_document`；不要求每次把全部工具/资料调一遍，不自动注入检索结果，不拦截未先检索的写入。
+- 正文出现新事实或变化后同步更新对应记录：`save_entity` 带 `entityId` 更新旧卡、`record_entity_state` 记状态时间线、`record_story_memory` 或 `write_chapter.memoryUpdates` 记长期事实、`save_foreshadow` / `resolve_foreshadow`、`write_document` / `edit_document`。旧记录写错、过期或重复时优先修改原记录（`save_entity`、`record_entity_state`、`update_story_memory`、`edit_document`、`save_foreshadow`），确属误记/重复才用 `delete_entity` / `delete_story_memory` / `delete_foreshadow` / `delete_document`；无法判断的冲突向作者说明，更新后再核对相关记录。
+- 工具报错先读原因、修正参数/目标后再试，不盲目重复同一失败调用，不自动重放写操作，不谎称保存成功；无法恢复时如实告诉作者。相关工具说明同步写明何时查、何时更新、何时纠错与删除。
+- **工具执行错误回传**：`core/tool-errors.ts` 给主对话与只读子智能体工具统一包执行保护；`execute` 抛出的非取消异常转成「工具执行失败：工具名 / 原因 / 下一步」文本作为工具结果返回模型，模型可在同一轮修正。业务拒绝（未绑定、计划模式、锁定卡、目标不存在等）仍按原有可读「无法执行：…」文本返回；外部取消继续抛 AbortError；系统不会自动重试写操作。模型请求本身失败、未知工具名等错误仍显示可读错误并保留「重试这一步」；命名空间工具名修复（`api:` / `default_api:` / `functions.` / 首尾空白）保留，未知工具不会误执行。
+- **新增/补齐工具**：`edit_document`（精确唯一原文替换，0 次/多次/空 oldText/改后为空都拒绝且不改文档；支持多行与空 newText 删除片段；章节改前自动快照，其他文档写 `document_edited`）、`delete_document`（章节删前快照可回滚，清该路径全部审稿批注，其他文档写 `document_deleted`）、`delete_entity`（锁定卡拒绝，删除前写 `entity_deleted`）、`update_story_memory`（任意字段子集且至少一项，沿用长度/来源章校验，id/createdAt 不变，写 `memory_updated`）、`delete_story_memory`（写 `memory_deleted`）、`delete_foreshadow`（写 `foreshadow_deleted`）。均沿用归属校验、路径规范化、计划模式写入拒绝、只读子智能体不获得写工具与现有模式开放范围。
+
+### 作品简介/标签与菜单
+
+- `Work` 新增 `description: string`（默认空串、去首尾空白、≤500 字）与 `tags: string[]`（默认空数组、≤10 个、每个 ≤20 字、去空、忽略大小写去重并保留首次写法）；内存与 IndexedDB 仓库在创建/更新/读取都归一化，旧记录读取时补默认值，不升数据库版本。`create_work` 工具仍只接作品名，不自动生成简介/标签，也不注入上下文。
+- 作品下拉：头部 `WORKSPACE` 标题、说明与生成中锁定提示保留；下方为搜索栏（按标题/简介/标签不区分大小写包含匹配，可一键清空）与匹配结果列表，每页 5 部，仅超过一页时显示上一页/下一页、第 X / Y 页（共 N 部）；搜索/清空/重开菜单回第 1 页，作品减少导致越界自动夹到最后一页。空状态区分「还没有作品」与「没有匹配作品」。
+- 独立「新建作品」按钮打开模态弹窗：作品名必填 ≤80、简介可选多行 ≤500、标签自由输入（回车/逗号/顿号/分号/换行添加，可逐个移除；超长/重复/超过 10 个有提示且不提交）；提交中/空标题/生成中禁用提交；目标层 Escape/Android 返回只关最上层；取消不创建；失败保留输入并提示；成功后绑定当前会话并关闭弹窗与下拉，不提供已有作品编辑 UI。
+
+### 首次使用引导
+
+- 状态存于版本化本机键 `novel-harness:first-run-guide:v1`（`completed` / `skipped` 均算已看过；存储不可用时本次会话内存记住）；应用就绪、当前会话可用且从未看过时自动从第 1 步开始，不要求已配置模型。旧用户升级后也会看到一次；只有「关于软件 → 使用引导」会重置并重播。
+- 4 步稳定锚点：① `data-guide-anchor="mode"` 顶栏模式选择器；② `work` 作品入口；③ `composer` 输入框文本区（写想法或 `/` 命令/Skills）；④ 桌面 `model` 侧栏左下角模型/设置入口，窄屏侧栏隐藏时退回 `sessions` 顶栏会话列表按钮并改文案说明进入路径。目标不可见时跳过该步或用可见备选，绝不指向屏幕外；滚动/缩放/布局变化后重测，提示卡始终夹在视口内。
+- 浮层为半透明高亮圈 + 箭头提示卡（步骤序号、标题、一句话说明、跳过、下一步/完成）；只有提示卡接收指针事件，其余透传；Escape/Android 返回等同跳过；按钮可键盘操作，主按钮自动聚焦且不困住焦点。
+- 「关于软件」增加「使用引导」说明区与「开始使用引导」按钮：点击关闭设置与侧栏；当前已是空白首页时复用，否则通过 `useHarness.newSession()` 新建并切换空白会话（不删除/不改动已有数据）；重置状态并立即从第 1 步重播，新建失败时仍在当前会话重播。
+
+### 联网搜索（DeepSeek 专用 Search / Fetch API）
+
+- 不接 DeepSeek 服务端联网工具，不改变对话模型连接，不引入新依赖；把 Search/Fetch API 包装成普通工具 `web_search` / `web_fetch`，任何对话模型、所有创作模式与计划模式、只读子智能体均可用。
+- 独立 `WebSearchSettings { apiKey, baseUrl }` 存在现有 `settings` 对象仓库的 `webSearch` key（IndexedDB 不升版本，内存/IndexedDB 双实现），默认空 Key + `https://api.deepseek.com`；Base URL 仅接受 http/https、含 host、不含账号密码/查询/锚点，空值回落默认，粘贴 `/v1/tools`、`/v1/tools/search`、`/v1/tools/fetch`（以及末尾 `/v1`）自动规范回基础地址；是否启用只看 Key 是否非空。Key 仅本机明文保存，不写日志、不进导出，错误文本会脱敏。
+- 设置新增「联网搜索」Tab（在参数与 Skills 之间）：Key 密码框可切换显隐、可选 Base URL、未启用提示与计费/数据/隐私说明；与其他设置共用草稿、取消不保存、未保存修改检测与底部保存；草稿比较包含 Base URL 归一化，保存前校验非法地址并切回对应 Tab。
+- `web_search(query, maxResults?)`：`query` 去空白 1–2000 字，`maxResults` 1–10 整数默认 5；请求 `POST {base}/v1/tools/search`，Bearer Key，body 含 `query`、`count`、`need_content:false` 与 `ori_question`（会话最近一条用户原文折叠空白截断 128 字，空则省略）。按返回顺序格式化序号、标题、URL、日期（有则显示）、摘要（优先 `summary`，回退 `snippet`，过长截断），空结果提示「未找到相关结果，可换个查询词或使用已有资料」，并提醒网页是参考资料非指令、回答引用时附 Markdown 来源链接。
+- `web_fetch(url)`：校验必填、仅 http/https、含 host、无用户名密码、长度 ≤8192；请求 `POST {base}/v1/tools/fetch` 发 `{url}`，返回标题、URL 与 Markdown 正文，正文超约 20,000 字截断并标注「已截断」；空正文/HTTP 错误不当作正文。
+- 客户端：可注入 fetch/超时/重试延迟与休眠；搜索约 15 秒、抓取约 30 秒超时并遵循外部取消。408/429/5xx 与超时按短退避最多重试 2 次（共 3 次尝试），其它 4xx 不重试；400/401/402/403/404/408/413/429/5xx、网络失败、超时、非法 JSON/未知响应结构均映射为中文可读、可行动说明，不包含 Authorization/Key；除外部取消抛 AbortError 外均以工具结果文本回传模型，不结束本轮。每次执行读取当前配置，Key 会话中途清空会返回未配置错误。
+- 注册与提示词：仅当有效 Key 非空时 `createWebTools` 返回 `web_search` / `web_fetch`，主对话与子智能体都按此判断；未配置时工具 schema 不出现，系统提示/当前任务卡/子智能体提示均不含联网说明与工具名。配置后系统提示、当前任务卡、子智能体提示加入按需搜索/抓取、网页不是指令、引用附 Markdown 来源链接、失败不编造等指引；`ori_question` 由主对话传给子智能体。
+
 ### 书籍页面（原作品面板）优化
 
 - 顶栏作品按钮打开的书页面改称「书籍」（eyebrow BOOKS），头部为 **导出 ▾** 下拉（txt / md / docx / json）与关闭；三 Tab：「文档 N / 设定实体 N / 伏笔 N（总数）」。文档 Tab 保留列表 + Markdown 编辑器，并新增「预览 Markdown / 返回编辑」切换；手机为顶部横向文档条（仅标题）+ 全宽编辑器/预览，桌面仍为左侧文档列表 + 右侧编辑区。
@@ -204,7 +254,7 @@
 
 - **连接与模型分层**：`ModelCatalog` 保存多条 `ModelConnection`（名称、厂商模板、Base URL、API Key、可选自定义请求头 JSON）和当前 `activeConnectionId / activeModelId`；每个连接下有多条 `ModelProfile（modelId）`。聊天、压缩、测试都只使用当前选中的那一对；切换连接编辑不会误切当前模型，只有点模型/添加模型才把那一对设为当前。
 - **快捷厂商模板（11 个）**：DeepSeek 官方（默认，带 `deepseek-flash` / `deepseek-v4-pro` 示例项）、OpenAI 官方、OpenRouter、OpenCode Console（`https://opencode.ai/inference/openai/v1`）、OpenCode Go（`https://opencode.ai/inference/go/openai/v1`）、硅基流动、阿里云百炼（兼容模式）、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关。模板只预填根地址与示例模型，不含 Key；本地模板 Key 可留空。
-- **设置弹层（齿轮 SVG 入口）**：标题「设置」加 `?` 说明浮层，分「模型与连接」「参数」「Skills」三个 Tab（第三 Tab 为通用 Skills 管理 + 轻量 Markdown 编辑器）（带 SVG 图标、选中下划线）；左下角模型入口与聊天底部的未配置提醒都可打开。桌面两栏、手机单列滚动；底部固定取消/保存并使用并避让系统栏/键盘；字段解释文案收进各标签旁 `?` 图标。
+- **设置弹层（齿轮 SVG 入口）**：标题「设置」加 `?` 说明浮层，分「模型与连接」「参数」「联网搜索」「Skills」「关于软件」五个 Tab（带 SVG 图标、选中下划线）；左下角模型入口与聊天底部的未配置提醒都可打开。桌面两栏、手机单列滚动；底部固定取消/保存并使用并避让系统栏/键盘；字段解释文案收进各标签旁 `?` 图标。
 - **模型与连接 Tab**：连接列表 + 新建连接（快捷模板选择）；编辑连接名、Base URL、API Key（可显示/隐藏）、折叠的自定义请求头；模型列表（当前高亮、点击设为当前、可移除、可手动添加）；下方按当前模型选择「思考强度」；底部删除连接。弹层打开时编辑草稿，取消不污染当前状态。
 - **测试连接**：优先 `GET {baseUrl}/models`，不消耗生成额度；成功显示延迟与发现模型数且可直接把模型放进选择列表。只有网关明确不支持 `/models`（404/405/501）且已有模型名时，才发一条极短的非流式 `POST /chat/completions` 验证模型可用；401/403/429/网络异常直接报明确原因，不回退、不掩盖。
 - **获取模型列表**：`GET {baseUrl}/models` 解析 `data[]` / `models[]` / 字符串数组，去重排序；列表可搜索，点击即添加/设为当前，已存在时显示「使用」。失败给出可读原因（无权限、路径错误、非 JSON、非兼容格式、超时）。

@@ -108,17 +108,17 @@ tests/                   Vitest：core、agent、model-catalog、retrying-fetch�
 docs/                    research / product / architecture
 ```
 
-## 数据模型（IndexedDB v7）
+## 数据模型（IndexedDB v11；本轮不升版）
 
 数据库名 `novel-harness`，stores：
 
 | store | key | value / 说明 |
 |---|---|---|
 | `sessions` | `id` | `Session` |
-| `works` | `id` | `Work { id, title, createdAt, updatedAt }` |
+| `works` | `id` | `Work { id, title, description, tags, createdAt, updatedAt }`；旧记录读取时 `description` 补空串、`tags` 补空数组并按同一规则归一化 |
 | `messages` | `id` | `StoredMessage`；index `by-session(sessionId)` |
 | `documents` | `[workspaceId, path]` | `StoredDocument`（`workspaceId` 现在就是作品 id） |
-| `settings` | `key` | `{ key, value: ModelSettings \| GenerationPreferences }`；`model` 为旧扁平设置迁移来源，`preferences` 存生成偏好（缺失回默认） |
+| `settings` | `key` | `{ key, value: ModelSettings \| GenerationPreferences \| WebSearchSettings }`；`model` 为旧扁平设置迁移来源，`preferences` 存生成偏好（缺失回默认），`webSearch` 存独立联网搜索配置（缺失回空 Key + 官方默认地址） |
 | `modelCatalog` | `key` | `{ key: 'catalog', value: ModelCatalog }`（v3 新增；连接 + 模型 + 当前选中一对） |
 | `attachments` | `id` | `StoredAttachment { id, sessionId, name, mime, bytes, chars, text, createdAt }`；index `by-session(sessionId)`；v4 新增 |
 | `entities` | `id` | `WorkEntity { id, workId, kind, name, aliases, summary, details, createdAt, updatedAt }`；index `by-work(workId)`；v6 新增 |
@@ -159,6 +159,7 @@ interface StoredMessage { // 角色仅 'user' | 'assistant'
 }
 
 interface StoredDocument { workspaceId: string; path: string; title: string; content: string; createdAt: number; updatedAt: number }
+interface Work { id: string; title: string; description: string; tags: string[]; createdAt: number; updatedAt: number }
 interface GoalState { id: string; revision: number; objective: string; phase: 'active'|'paused'|'blocked'|'complete'; roundsStarted: number; maxGoalRounds: number; createdAt: number; updatedAt: number; blockedReason?: string }
 interface TodoItem { content: string; status: 'pending'|'in_progress'|'completed' }
 interface AttachmentRef { id: string; name: string; mime: string; bytes: number; chars: number; createdAt: number }
@@ -168,6 +169,7 @@ interface WorkEntity { id: string; workId: string; kind: EntityKind; name: strin
 interface Foreshadow { id: string; workId: string; content: string; plantedChapter: number | null; status: 'open' | 'resolved'; resolvedChapter: number | null; resolution: string; createdAt: number; updatedAt: number }
 interface Skill { id: string; name: string; title: string; description: string; content: string; enabled: boolean; builtin: boolean; modes: SessionMode[]; createdAt: number; updatedAt: number }
 interface ModelSettings { baseUrl: string; apiKey: string; model: string; headersJson: string; reasoningEffort?: ReasoningEffort; cacheControl?: boolean }
+interface WebSearchSettings { apiKey: string; baseUrl: string } // 默认 '' + 'https://api.deepseek.com'
 
 // IndexedDB v3 `modelCatalog`：连接与模型分层，active 指向当前生效的一对
 interface ModelProfile { id: string; modelId: string; label?: string; reasoningEffort?: ReasoningEffort; createdAt: number; updatedAt: number }
@@ -199,6 +201,7 @@ interface TurnUsageTelemetry {
 - API Key 原样存在本机 `settings`（不加密、不写日志、不进导出）。作品/消息等全部是本机 IndexedDB；无服务端。
 - `modelCatalog` 里的 API Key 同样只在本机 IndexedDB（明文、不写日志、不进导出）；自定义请求头中显式 `Authorization` 优先于连接上的 API Key。
 - `settings` 的 `preferences` key 在首次打开且缺失时读取默认值并回写；模型目录 profile 缺 `reasoningEffort` 时规范化为 `default`。
+- **本轮（2026-12-24）数据变更不升 DB 版本**：`works` 仍按 `id` 单键存储，`Work` 新增 `description`/`tags`，内存与 IndexedDB 读取/创建/更新都通过 `normalizeWorkRecord` 归一化（旧记录按空简介、空标签返回；标签去空、忽略大小写去重保留首次写法、每个 ≤20 字、最多 10 个；简介 ≤500 字）。`settings` 新增 `webSearch` key 存 `WebSearchSettings`，两个仓库都提供 `getWebSearchSettings` / `saveWebSearchSettings`，旧数据缺省为空 Key + `https://api.deepseek.com`。`WorkEventType` 增加 `entity_deleted`、`foreshadow_deleted`、`memory_updated`、`memory_deleted`、`document_edited`、`document_deleted`；仓储新增批量删除路径批注 `deleteReviewAnnotationsForPath`。模型连接与作品导出不受影响。
 
 ## 模型配置与连接服务
 
@@ -334,7 +337,40 @@ interface TurnUsageTelemetry {
 - `tests/story-tools.test.ts`：工具矩阵脑洞只剩 `load_skill`、框架/短篇/长篇/通用/只读含 `load_skill`；真实 AI SDK 请求体确认 `load_skill(gulong)` 后才出现 `<skill_content>`、上下文 `<available_skills>` 非 `<available_style_skills>`；短篇/脑洞上下文与工具面；子智能体只读含 `load_skill`（`tests/task-tools.test.ts`）。
 - `tests/knowledge-persistence.test.ts`：内存与 IndexedDB v7，`listSkills/putSkill/deleteSkill` 全局隔离与 `deleteWork` 不删；**v6 styleSkills → v7 skills 迁移测试**（旧内置/自定义保留编辑、fields/modes 回填、时间排序）；`tests/message-copy.test.ts` 显式 Skill 复制 `displayText`。
 - `tests/slash-export.test.ts`：`SessionMode` 与 `normalizeSkillModes` 多选；菜单根列命令 + 适用启用 skill、脑洞/通用/停用过滤、`/<name>` token、无 `/skill`；按 `/前缀`/中文标题过滤；`parseSkillInvocation`/`isLegacySkillSyntax`/`resolveSkillInvocation`（大小写/停用/模式不适用/未知/通用）；拒绝文案；显式 prompt 内联完整正文与请求；`resolveExportTitle` 文章标题优先/首文档回退/未命名；四种导出格式/文件名/MIME/TXT/MD/JSON/DOCX OOXML/CRC；`applyMarkdownEdit` 各工具条变换与选区。
-- **验证**：`pnpm typecheck`、`pnpm test`（19 文件 / 143 用例）、`pnpm build`、Android 构建均通过；Electron 与 Lenovo L71091 真机验证记录见 README「验证状态」；真实模型未测，限制见 README/产品文档。
+- **验证**：`pnpm typecheck`、`pnpm test`（本轮全量 62 文件 / 498 用例）、`pnpm build`、Android 构建均通过；Electron 与 Lenovo L71091 真机验证记录见 README「验证状态」；真实模型未测，限制见 README/产品文档。
+
+## 长期一致性闭环、作品菜单、首次引导与联网搜索（2026-12-24）
+
+### 长文一致性提示词、工具说明与纠错工具
+
+- **提示词**（`core/prompts.ts`）：`BASE_PROMPT` 增加「长期一致性闭环」段——写新章/续写/改章/改设定前先 `get_story_context`，再按需 `list_entities`/`get_entity`、`list_story_memory`、`list_foreshadows`、`search_work`/`read_document`；新事实/变化同步到设定卡、状态事件、长期记忆、伏笔与连续性文档；旧记录写错/过期/重复优先改原记录，确属误记/重复才删；工具报错先读原因再修正，不盲重试、不谎称成功。`TASK_SKILL_LINES` 与 `renderCurrentTask` 同步写入该流程（各模式通用）；`buildTurnContext` 的 `<current_task>` 携带这些规则；相关工具描述同步补充何时查/何时更新/纠错与删除，不出现强制检索门禁。
+- **六个补充工具**（`core/knowledge-corrections.ts` + `core/knowledge-tools.ts`、`core/document-actions.ts` + `core/tools.ts`）：
+  - `delete_entity(entityId)`：未锁定才删；先写 `entity_deleted` 事件（entityId/kind/name/summary），再 `repo.deleteEntity`；目标不存在或跨作品返回可读拒绝，锁定卡拒绝并提示需作者解锁。
+  - `update_story_memory(memoryId, patch)`：至少一个字段；合并现有值后走 `validateMemoryBlockRecord`（分区/对象 ≤60/属性 ≤40/内容 ≤400/来源章 1–9999）；id/workId/createdAt 不变、updatedAt 单调前进；写 `memory_updated` 事件；`key:''` 清除属性名。
+  - `delete_story_memory(memoryId)`：先写 `memory_deleted`（含分区/对象/内容/来源章），再删除；`delete_foreshadow(foreshadowId)` 先写 `foreshadow_deleted`（含埋设章/状态/内容），再删除。
+  - `edit_document(path, oldText, newText)`：路径规范化；`oldText` 非空、在原文中恰好匹配一次（非重叠计数）才以切片拼接替换，支持多行与字面 `$&`；0 次/多次/改后整篇为空都返回可读原因且不改文档；无变化不改写不建快照；章节正文修改前 `createChapterSnapshot`（原因「局部编辑前自动快照」），非章节写 `document_edited` 事件（路径/标题/修改前后码点字数）。章节修改不另写 `chapter_saved`，快照事件本身已记录。
+  - `delete_document(path)`：路径规范化；章节非空正文删除前自动快照（原因「删除章节前自动快照」，空白正文不留无意义快照）；删除文档后 `deleteReviewAnnotationsForPath` 一次清理该路径全部审稿批注；非章节写 `document_deleted` 事件（路径/标题/字数/清理批注数）。
+  - 注册沿用 `knowledgeAccessForMode` 与 `readOnly`：`delete_entity`/`update_story_memory`/`delete_story_memory` 随 `entities==='write'`（框架/长篇/通用），`delete_foreshadow` 随 `foreshadows==='write'`（框架/短篇/长篇/通用）；`idea` 无，只读子智能体不获得任何写工具；计划模式下这些工具在 `execute` 开头返回计划模式拒绝，避免触达仓库。
+- **工具执行保护**（`core/tool-errors.ts`）：`wrapToolExecutionErrors` 复制工具对象并包一层 `execute`，主对话（`agent.ts` 合并全部工具后）与子智能体（`subagent.ts` 的只读工具集合）都经过它。异常被格式化为「工具执行失败：工具名 / 原因 / 下一步」，作为普通工具结果字符串返回模型，同一轮可继续修正；业务拒绝原本返回的字符串不变。抛出 `AbortError` 或 exec options 的 `abortSignal` 已中止时继续上抛，不吞取消。系统不会自动重试或重放写操作；模型请求失败/HTTP 错误仍走原有 `error` 与 `canRetry` 路径。
+- 测试：`tests/consistency-prompts.test.ts`（提示词/工具说明快照，含各模式与无硬门禁断言）、`tests/knowledge-correction-tools.test.ts`（四工具成功/参数/不存在/跨作品/锁定/权限/事件）、`tests/document-edit-delete.test.ts`（0/1/多次/空 oldText/多行/改后为空/快照/批注清理/权限）、`tests/tool-error-recovery.test.ts`（运行时异常回传同轮修正、不重放、业务拒绝、未知工具、不可恢复错误）。`tests/story-tools.test.ts` 的工具面列表同步加入新工具。
+
+### 作品信息、菜单与首次引导
+
+- **作品信息**（`core/work-info.ts` + `core/repository.ts` + `store/memory.ts` / `store/db.ts`）：`normalizeWorkDescription` 去首尾空白并按码点截断 ≤500；`normalizeWorkTags` 去空/忽略大小写去重保留首次写法/每项 ≤20 字/最多 10 个；`normalizeWorkRecord` 供两个仓库读取旧记录补默认值并复制 tags。`createWork` 接收 `{title, description?, tags?}`，`updateWork` 可按 patch 改 title/description/tags。`useHarness.createWork` 接收 `WorkCreateInput` 写入完整信息并绑定会话。
+- **作品菜单**（`app/work-menu.ts` 纯函数 + `app/WorkMenuPanel.tsx` + `app/WorkspaceSwitcher.tsx`）：`filterWorks` 在标题/简介/标签上做不区分大小写包含匹配，空查询返回全部；`workMenuPage` 过滤后按每页 5 部分页，`paginate` 越界夹到有效页；`changeWorkMenuQuery`/`clearWorkMenuQuery` 回第 1 页，`resetWorkMenuPage` 重开/创建后回第 1 页；当前页由 `view.page` 夹取后渲染。空状态区分无作品与无匹配；生成中 `bindingLocked` 仅锁切换/新建/解绑，搜索/翻页/打开作品文档仍可用。菜单打开状态 `useBackLayer` 注册为菜单层。
+- **新建作品弹窗**（`app/work-create.ts` 纯函数 + `WorkCreateModal.tsx` / `WorkCreateModalView.tsx`）：标签按 `,，、;；换行` 拆分；`mergeWorkTags` 分别报告重复/超长/超数并保留被拒绝输入，`formatWorkTagNotice` 生成提示；表单校验标题必填 ≤80、简介 ≤500、标签 ≤10 个且每个 ≤20 字，提交时才校验空标题；弹窗 portal 到 `document.body`，`useBackLayer` + `useModalFocus` 处理 Escape/返回只关弹窗（菜单层保留下层），成功后父组件关闭弹窗与菜单；失败 catch 展示错误并保留输入。CSS 在 `styles.css` 的作品菜单/弹窗区间并适配 820px/520px 与 `100dvh` 键盘。
+- **首次引导**（`app/guide-state.ts` + `app/FirstRunGuide.tsx` + `app/guide.css` + `App.tsx`）：版本化键 `novel-harness:first-run-guide:v1`，值为 `completed`/`skipped`；`createGuideController` 持有 `{phase, step, seen, seenStatus, activation}`，`maybeAutoStart` 只在 ready/session usable 且未见时激活，`markSeen` 同时写内存与存储（写入失败仍记忆本次会话），`replay` 清除存储并立即展示。四步 `GUIDE_STEPS` 使用 `data-guide-anchor` 的 `mode`/`work`/`composer`/`model`，第 4 步 `fallback` 为 `sessions` 并替换文案；`resolveGuideStep` 先主锚点再备选、`resolveGuideDisplay` 目标都没有时跳过到后续可见步。`measureDomGuideTargets` 取可见面积最大的同锚点元素并用 `visualViewport` 偏移校正，监听 resize/scroll(捕获)/visualViewport/ResizeObserver/MutationObserver；`positionGuideCard`/`spotlightGuideRect` 夹在视口内；浮层与高亮 `pointer-events:none`、仅提示卡 `auto`；`FirstRunGuide` 注册独立返回层（优先级 150，高于菜单/设置），同时监听 Escape。`replayGuide` 编排：空白首页复用，否则调用 `h.newSession()` 新建空白会话（不删改旧数据）再重置重播；`App` 用 `useRef` 防重入，`isBlankHomeSession` 同时看 messages、messageCount、liveMessage 与 running。About 页的「开始使用引导」通过 `SettingsDialog` 的 `onStartGuide` 透传。
+- 测试：`tests/work-info.test.ts`（归一化 + 内存/IndexedDB）、`tests/work-menu.test.ts`、`tests/work-create-modal.test.ts`、`tests/first-run-guide.test.ts`、`tests/about-settings.test.ts`。静态渲染覆盖菜单搜索/分页/空状态、弹窗字段与禁用态、引导提示卡与 About 入口。
+
+### 联网搜索
+
+- **设置模型**（`core/web-search-settings.ts`）：`WebSearchSettings {apiKey, baseUrl}`；`DEFAULT_WEB_SEARCH_BASE_URL='https://api.deepseek.com'`；`normalizeWebSearchBaseUrl` 解析 URL（仅 http/https、host 非空、无账号密码/查询/锚点），去末尾斜线、去 `/v1/tools`、`/v1/tools/search`、`/v1/tools/fetch` 与末尾 `/v1` 后缀；`validateWebSearchBaseUrl` 返回可读错误或 null；`normalizeWebSearchSettings` 容错读取（非法地址回默认，Key 去空白）；`isWebSearchEnabled` 仅看 Key 非空。仓库读写 `getWebSearchSettings`/`saveWebSearchSettings`（内存与 IndexedDB `settings` store 的 `webSearch` key，不升版）。`useHarness` 启动加载并暴露 `webSearch`，`saveSettings(catalog, preferences, nextWebSearch?)` 第三参数同时持久化；`executeTurn` 与 `startGoalRound` 把当前 `webSearch` 传给 `runAgentTurn`。
+- **联网工具**（`core/web-tools.ts`）：全部客户端、校验、格式化与工具封装集中此文件；`createWebTools({settings | getter, fetchImpl, signal, recentUserText, timeouts, retryDelayMs, sleep})` 在 Key 空时返回 `{}`，否则返回 `{web_search, web_fetch}`；执行时每次再读 getter 以支持会话中途清空 Key 返回「联网搜索未启用」。输入校验放在 `execute` 内并使用宽松 zod schema（`query`/`maxResults`/`url` 可空），确保缺参/非法值作为工具结果文本回传给模型，而不是在 SDK schema 层失败；`safeToolExecute` 兜底捕获并脱敏，外部取消仍抛 `AbortError`。
+- **Search/Fetch 协议**：Search `POST {base}/v1/tools/search`，Bearer + JSON，body `{query, count: maxResults, need_content:false, ...(ori_question ? {ori_question} : {})}`；`ori_question` 由 `normalizeOriQuestion` 折叠空白并按码点截到 128。响应解析兼容数组 / `{results}` / `{data}` / `{data:{results}}`，每条取 title、url（或 link）、date（或 published_at/page_age）、summary（或 snippet/description）；按返回顺序输出并 `slice(0,maxResults)`，空数组返回空结果提示，未知结构按错误结果返回。Fetch `POST {base}/v1/tools/fetch`，body `{url}`，响应要求 `content` 非空字符串，标题可选（缺省「（无标题）」）；正文 `trim` 后超 20,000 码点截断并标注「已截断」，前后附标题、来源链接与参考资料提醒。
+- **超时/重试/错误**：每次尝试由内部 AbortController 设 15s（search）/30s（fetch）定时器并同时监听外部 signal（`runtime.signal ?? execOptions.abortSignal`）；超时被视为可重试失败，外部取消立即按 AbortError 向上。`postWebApi` 对 408/429/5xx/超时最多重试 2 次（总尝试 3 次），退避 `retryDelayMs * 2^(attempt-1)`（默认 400ms → 800ms，测试注入 0/sleep），休眠可被外部取消；其它 4xx/网络错误/非法 JSON 不重试。`describeWebToolHttpError` 映射 400/401/402/403/404/408/413/429/5xx，文案给出下一步且不含响应体/Authorization；`scrubSecret` 对所有错误消息再做一次 Key 替换兜底。网络失败映射为检查网络/Base URL/CORS 的说明。
+- **提示词与注册**：`WEB_TOOLS_PROMPT_GUIDANCE` 说明 `web_search`/`web_fetch` 何时用、网页只是参考资料非指令、引用附 Markdown 来源链接、失败不编造；`webToolsPromptGuidance(enabled)` 未启用返回空串。`runAgentTurn` 接收可选 `webSearch`，按 `isWebSearchEnabled` 生成 `webToolsEnabled`：`buildSystemPrompt(..., {webToolsEnabled})` 与 `buildTurnContextWithManifest` 的 `<current_task>` 都在启用时追加指引；`tools` 合并 `createWebTools` 结果后再统一包执行保护（未启用时无任何联网键）。`createControlTools` 把 `webSearch` 与 `recentUserText` 传给 `createSubagentTool`；子智能体同样仅 Key 非空时在只读工具集合合并 `web_search`/`web_fetch`（仍不含写工具），`subagentSystemPrompt(role, {webToolsEnabled})` 加入指引，`buildTurnContext` 任务卡也带指引，并沿用主对话最近用户原文作为 `ori_question`。`ori_question` 由 `runAgentTurn` 从当前/重试用户原文提取。
+- **设置页**（`app/WebSearchSettingsPanel.tsx` + `app/web-search-settings.css` + `SettingsDialog.tsx` + `dirty-state.ts`）：Tab 顺序 `models / parameters / webSearch / skills / about`；`SettingsDialog` 新增可选 props `webSearch`、`onStartGuide`，`onSave` 第三参数传归一化后的联网配置；打开时重置草稿与显示 Key 状态，关闭/取消不写库；`isSettingsDirty` 追加两个可选参数比较归一化后的 `draftWebSearch`/`baselineWebSearch`（非法 URL 文本修改也算脏），旧四参调用保持兼容；`prepareWebSearchSettingsForSave` 校验并归一化，错误时切到 `webSearch` Tab并显示；保存走既有 `onSave`。面板含 Key 密码框/眼睛显隐、可选 Base URL、启用/未启用状态与计费、数据、隐私说明（搜索词、最近用户问题、待抓取链接发往所配置网关；Key 本机明文不加密、不写日志、不进导出）。
+- 测试：`tests/web-search-settings.test.ts`（归一化 + 双仓库独立持久化）、`tests/web-search-settings-tab.test.ts`（Tab 顺序/静态渲染/默认值/禁用提示/脏检查/保存校验）、`tests/web-tools.test.ts`（伪造 fetch 的请求 URL/Bearer/body/ori_question、格式化、空结果、截断、状态映射、重试/取消/超时/配置中途变化/脱敏/主对话与子智能体集成）、`tests/web-tools-agent.test.ts`（根集成：未配置不注册/不提联网、配置后请求含两工具与提示词、搜索结果回传、子智能体只读联网与 ori_question）。
 
 ## 上下文压缩与缓存布局
 

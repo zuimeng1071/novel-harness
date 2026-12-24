@@ -511,7 +511,7 @@ describe('skills: generalized DSH-style skills (not only style)', () => {
 });
 
 describe('turn context injects knowledge indexes and skills catalog', () => {
-  const work: Work = { id: 'work-1', title: '长夜行', createdAt: now, updatedAt: now };
+ const work: Work = { id: 'work-1', title: '长夜行', description: '', tags: [], createdAt: now, updatedAt: now };
   it('adds entity index, open foreshadow index and mode-filtered skills catalog before current task', () => {
     const system = buildSystemPrompt('long');
     expect(system).toContain('故事设定、伏笔与 Skills');

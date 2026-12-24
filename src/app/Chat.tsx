@@ -727,6 +727,7 @@ export function Chat({
           </button>
           <textarea
             ref={textareaRef}
+            data-guide-anchor="composer"
             value={draft}
             rows={1}
             placeholder={COMPOSER_PLACEHOLDER}

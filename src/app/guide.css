@@ -1,0 +1,247 @@
+/*
+ * 首次使用引导与「关于软件」重播入口。
+ * 浮层本身和聚光灯都不接收指针事件，作者仍可直接操作页面；只有提示卡可点击。
+ */
+
+.guide-anchor {
+  min-width: 0;
+}
+
+.guide-anchor--mode {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.guide-anchor--work {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+}
+
+.guide-anchor--work > .work-switch {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.guide-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 180;
+  overflow: hidden;
+  contain: paint;
+  pointer-events: none;
+  font-family: var(--font-ui);
+}
+
+.guide-spotlight {
+  position: fixed;
+  z-index: 0;
+  box-sizing: border-box;
+  border: 2px solid rgba(255, 249, 238, 0.94);
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 3px rgba(161, 78, 52, 0.58),
+    0 0 0 6px rgba(255, 243, 222, 0.22),
+    0 0 0 9999px rgba(20, 15, 10, 0.4);
+  pointer-events: none;
+  transition:
+    left 0.16s ease,
+    top 0.16s ease,
+    width 0.16s ease,
+    height 0.16s ease;
+}
+
+.guide-spotlight::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border: 2px solid rgba(255, 244, 226, 0.6);
+  border-radius: 16px;
+  pointer-events: none;
+  animation: guide-pulse 2.1s ease-out infinite;
+}
+
+@keyframes guide-pulse {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.98);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.06);
+  }
+}
+
+.guide-card {
+  position: fixed;
+  z-index: 1;
+  box-sizing: border-box;
+  max-width: calc(100vw - 24px);
+  padding: 15px 16px 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--panel-strong);
+  color: var(--ink);
+  box-shadow:
+    0 18px 46px rgba(31, 23, 15, 0.26),
+    0 2px 8px rgba(31, 23, 15, 0.08);
+  text-align: left;
+  pointer-events: auto;
+  transition:
+    left 0.18s ease,
+    top 0.18s ease;
+}
+
+.guide-card__arrow {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-top: 1px solid var(--line-strong);
+  border-left: 1px solid var(--line-strong);
+  background: var(--panel-strong);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.guide-card--below .guide-card__arrow {
+  top: -7px;
+}
+
+.guide-card--above .guide-card__arrow {
+  bottom: -7px;
+  transform: rotate(225deg);
+}
+
+.guide-card__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.guide-card__counter {
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.guide-card__dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.guide-card__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+
+.guide-card__dot--active {
+  background: var(--accent);
+}
+
+.guide-card__title {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.guide-card__body {
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.guide-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 13px;
+}
+
+.guide-card__skip,
+.guide-card__next {
+  min-height: 34px;
+  border: 0;
+  border-radius: 9px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.guide-card__skip {
+  padding: 0 12px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.guide-card__skip:hover {
+  background: var(--paper);
+  color: var(--ink-soft);
+}
+
+.guide-card__next {
+  padding: 0 17px;
+  background: var(--accent);
+  color: #fff8ee;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 6px 16px rgba(161, 78, 52, 0.24);
+}
+
+.guide-card__next:hover {
+  background: var(--accent-ink);
+}
+
+.guide-card__skip:focus-visible,
+.guide-card__next:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.about-guide__action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+@media (pointer: coarse), (max-width: 720px) {
+  .guide-card__skip,
+  .guide-card__next {
+    min-width: 44px;
+    min-height: 44px;
+    padding-right: 18px;
+    padding-left: 16px;
+  }
+
+  .guide-card {
+    padding: 14px 14px 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .guide-spotlight,
+  .guide-card {
+    transition: none;
+  }
+
+  .guide-spotlight::after {
+    display: none;
+    animation: none;
+  }
+}

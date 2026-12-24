@@ -25,6 +25,8 @@ import {
   type GenerationPreferences,
 } from '../core/preferences.js';
 import { DEFAULT_MODEL_SETTINGS } from '../core/types.js';
+import { normalizeWorkDescription, normalizeWorkRecord, normalizeWorkTags } from '../core/work-info.js';
+import { normalizeWebSearchSettings, type WebSearchSettings } from '../core/web-search-settings.js';
 import { newId } from '../core/ids.js';
 import {
   normalizeMessagePageLimit,
@@ -87,6 +89,7 @@ export function createMemoryRepository(seed?: {
   settings?: Partial<ModelSettings>;
   catalog?: ModelCatalog;
   preferences?: Partial<GenerationPreferences>;
+  webSearch?: Partial<WebSearchSettings>;
 }): HarnessRepository & { reset(): void } {
   const sessions = new Map<string, Session>();
   const works = new Map<string, Work>();
@@ -107,6 +110,7 @@ export function createMemoryRepository(seed?: {
     ...DEFAULT_GENERATION_PREFERENCES,
     ...seed?.preferences,
   });
+  let webSearch: WebSearchSettings = normalizeWebSearchSettings(seed?.webSearch);
 
   const docKey = (workspaceId: string, path: string): string => `${workspaceId}\u0000${path}`;
   const touch = (id: string, at: number): void => {
@@ -187,10 +191,13 @@ export function createMemoryRepository(seed?: {
     },
 
     async listWorks() {
-      return [...works.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      return [...works.values()]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .map(normalizeWorkRecord);
     },
     async getWork(id) {
-      return works.get(id) ?? null;
+      const work = works.get(id);
+      return work === undefined ? null : normalizeWorkRecord(work);
     },
     async createWork(input) {
       const id = newId('work');
@@ -198,16 +205,20 @@ export function createMemoryRepository(seed?: {
       const work: Work = {
         id,
         title: input.title.trim() || '未命名作品',
+        description: normalizeWorkDescription(input.description),
+        tags: normalizeWorkTags(input.tags),
         createdAt: now,
         updatedAt: now,
       };
       works.set(id, work);
-      return { ...work };
+      return normalizeWorkRecord(work);
     },
     async updateWork(id, patch) {
       const work = works.get(id);
       if (work === undefined) return;
       if (patch.title !== undefined) work.title = patch.title.trim() || work.title;
+      if (patch.description !== undefined) work.description = normalizeWorkDescription(patch.description);
+      if (patch.tags !== undefined) work.tags = normalizeWorkTags(patch.tags);
       work.updatedAt = Date.now();
     },
     async deleteWork(id) {
@@ -426,6 +437,16 @@ export function createMemoryRepository(seed?: {
     async putReviewAnnotation(annotation) {
       reviewAnnotations.set(annotation.id, { ...annotation });
     },
+    async deleteReviewAnnotationsForPath(workId, path) {
+      let removed = 0;
+      for (const [key, annotation] of reviewAnnotations) {
+        if (annotation.workId === workId && annotation.path === path) {
+          reviewAnnotations.delete(key);
+          removed += 1;
+        }
+      }
+      return removed;
+    },
 
     async listSkills() {
       return [...skills.values()]
@@ -458,6 +479,12 @@ export function createMemoryRepository(seed?: {
     async saveGenerationPreferences(next) {
       preferences = normalizeGenerationPreferences(next);
     },
+    async getWebSearchSettings() {
+      return { ...webSearch };
+    },
+    async saveWebSearchSettings(next) {
+      webSearch = normalizeWebSearchSettings(next);
+    },
     reset() {
       sessions.clear();
       works.clear();
@@ -477,6 +504,7 @@ export function createMemoryRepository(seed?: {
         ...DEFAULT_GENERATION_PREFERENCES,
         ...seed?.preferences,
       });
+      webSearch = normalizeWebSearchSettings(seed?.webSearch);
     },
   };
 }

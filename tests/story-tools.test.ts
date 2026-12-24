@@ -96,6 +96,10 @@ const KNOWLEDGE_TOOL_NAMES = [
   'list_foreshadows',
   'save_foreshadow',
   'resolve_foreshadow',
+  'delete_foreshadow',
+  'delete_entity',
+  'update_story_memory',
+  'delete_story_memory',
   'load_skill',
   'read_skill_file',
 ];
@@ -162,6 +166,9 @@ describe('knowledge tool surface by mode', () => {
     expect(keysOf('idea')).toEqual(['load_skill', 'read_skill_file']);
     expect(keysOf('framework')).toEqual([
       'check_chapter_plan',
+      'delete_entity',
+      'delete_foreshadow',
+      'delete_story_memory',
       'get_entity',
       'list_entities',
       'list_foreshadows',
@@ -173,9 +180,11 @@ describe('knowledge tool surface by mode', () => {
       'save_entity',
       'save_foreshadow',
       'set_entity_lock',
+      'update_story_memory',
     ]);
     expect(keysOf('short')).toEqual([
       'check_chapter_plan',
+      'delete_foreshadow',
       'get_entity',
       'list_entities',
       'list_foreshadows',
@@ -187,6 +196,9 @@ describe('knowledge tool surface by mode', () => {
     ]);
     const full = [
       'check_chapter_plan',
+      'delete_entity',
+      'delete_foreshadow',
+      'delete_story_memory',
       'get_entity',
       'list_entities',
       'list_foreshadows',
@@ -199,6 +211,7 @@ describe('knowledge tool surface by mode', () => {
       'save_entity',
       'save_foreshadow',
       'set_entity_lock',
+      'update_story_memory',
     ];
     expect(keysOf('long')).toEqual(full);
     expect(keysOf(null)).toEqual(full);
@@ -265,6 +278,9 @@ describe('knowledge tools inside real agent turns', () => {
     expect(result1.error).toBeNull();
     expect(turn1.bodies).toHaveLength(4);
     expect(knowledgeToolNamesOf(turn1.bodies[0]!)).toEqual([
+      'delete_entity',
+      'delete_foreshadow',
+      'delete_story_memory',
       'get_entity',
       'list_entities',
       'list_foreshadows',
@@ -273,6 +289,7 @@ describe('knowledge tools inside real agent turns', () => {
       'resolve_foreshadow',
       'save_entity',
       'save_foreshadow',
+      'update_story_memory',
     ]);
     const entities = await repo.listEntities(work.id);
     expect(entities.map((item) => [item.kind, item.name])).toEqual([
@@ -451,6 +468,9 @@ describe('knowledge tools inside real agent turns', () => {
       fetchImpl: frameworkTurn.fetchImpl,
     });
     expect(knowledgeToolNamesOf(frameworkTurn.bodies[0]!)).toEqual([
+      'delete_entity',
+      'delete_foreshadow',
+      'delete_story_memory',
       'get_entity',
       'list_entities',
       'list_foreshadows',
@@ -458,6 +478,7 @@ describe('knowledge tools inside real agent turns', () => {
       'read_skill_file',
       'save_entity',
       'save_foreshadow',
+      'update_story_memory',
     ]);
     const frameworkContext = userContentOf(frameworkTurn.bodies[0]!);
     expect(frameworkContext).toContain('<story_entities>');
@@ -480,6 +501,7 @@ describe('knowledge tools inside real agent turns', () => {
     expect(result.error).toBeNull();
     expect(shortTurn.bodies).toHaveLength(2);
     expect(knowledgeToolNamesOf(shortTurn.bodies[0]!)).toEqual([
+      'delete_foreshadow',
       'get_entity',
       'list_entities',
       'list_foreshadows',

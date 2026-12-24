@@ -41,15 +41,24 @@ import {
   type ReasoningEffort,
 } from '../core/reasoning.js';
 import { resolvePlatformFetch } from '../platform/fetch.js';
+import {
+  normalizeWebSearchSettings,
+  type WebSearchSettings,
+} from '../core/web-search-settings.js';
 import { EnumSelect } from './Select.js';
 import { SettingsParameters } from './SettingsParameters.js';
 import { SkillsSettings } from './SkillsSettings.js';
 import { AboutSettings } from './AboutSettings.js';
-import { confirmDiscardDraft, isSettingsDirty } from './dirty-state.js';
+import {
+  confirmDiscardDraft,
+  isSettingsDirty,
+  prepareWebSearchSettingsForSave,
+} from './dirty-state.js';
 import { useModalFocus } from './modal-focus.js';
 import { nextTabIndexForKey } from './tabs.js';
 import { InfoTip } from './InfoTip.js';
 import { BACK_PRIORITY_SETTINGS, useBackLayer } from './back-navigation.js';
+import { WebSearchSettingsPanel } from './WebSearchSettingsPanel.js';
 import {
   IconAlert,
   IconCheck,
@@ -62,6 +71,7 @@ import {
   IconPlus,
   IconPlug,
   IconRefresh,
+  IconSearch,
   IconSliders,
   IconTrash,
 } from './icons.js';
@@ -72,17 +82,26 @@ interface SettingsDialogProps {
   preferences: GenerationPreferences;
   repo: HarnessRepository | null;
   onClose: () => void;
-  onSave: (catalog: ModelCatalog, preferences: GenerationPreferences) => Promise<void> | void;
+  onSave: (
+    catalog: ModelCatalog,
+    preferences: GenerationPreferences,
+    webSearch?: WebSearchSettings,
+  ) => Promise<void> | void;
+  /** 当前已保存的联网搜索配置；缺省为空 Key + 官方 Base URL。 */
+  webSearch?: WebSearchSettings;
+  /** 「关于软件」里的使用引导入口；由 App 注入。 */
+  onStartGuide?: () => void;
 }
 
 type TestState = { status: 'idle' | 'running' | 'success' | 'error'; message: string };
 type ModelField = 'name' | 'baseUrl' | 'apiKey' | 'headersJson';
-type SettingsTab = 'models' | 'parameters' | 'skills' | 'about';
+type SettingsTab = 'models' | 'parameters' | 'webSearch' | 'skills' | 'about';
 
 const IDLE_TEST: TestState = { status: 'idle', message: '' };
 const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'models', label: '模型与连接' },
   { id: 'parameters', label: '参数' },
+  { id: 'webSearch', label: '联网搜索' },
   { id: 'skills', label: 'Skills' },
   { id: 'about', label: '关于软件' },
 ];
@@ -90,6 +109,7 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
 function settingsTabIcon(id: SettingsTab) {
   if (id === 'models') return <IconPlug size={15} />;
   if (id === 'parameters') return <IconSliders size={15} />;
+  if (id === 'webSearch') return <IconSearch size={15} />;
   if (id === 'skills') return <IconFileText size={15} />;
   return <IconInfo size={15} />;
 }
@@ -684,15 +704,29 @@ function ModelsSection({
   );
 }
 
-/** 设置弹层：模型与连接、对话与上下文参数两个 Tab。 */
-export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSave }: SettingsDialogProps) {
+/** 设置弹层：模型与连接、参数、联网搜索、Skills 与关于软件。 */
+export function SettingsDialog({
+  open,
+  catalog,
+  preferences,
+  repo,
+  onClose,
+  onSave,
+  webSearch,
+  onStartGuide,
+}: SettingsDialogProps) {
   const [draft, setDraft] = useState<ModelCatalog>(catalog);
   const [draftPreferences, setDraftPreferences] = useState<GenerationPreferences>(preferences);
+  const [draftWebSearch, setDraftWebSearch] = useState<WebSearchSettings>(() =>
+    normalizeWebSearchSettings(webSearch),
+  );
+  const baselineWebSearch = normalizeWebSearchSettings(webSearch);
   const [activeTab, setActiveTab] = useState<SettingsTab>('models');
   const [selectedId, setSelectedId] = useState<string | null>(
     catalog.activeConnectionId ?? catalog.connections[0]?.id ?? null,
   );
   const [showKey, setShowKey] = useState(false);
+  const [showWebSearchKey, setShowWebSearchKey] = useState(false);
   const [manualModel, setManualModel] = useState('');
   const [modelError, setModelError] = useState<string | null>(null);
   const [testState, setTestState] = useState<TestState>(IDLE_TEST);
@@ -709,7 +743,14 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
   const handleSkillModalChange = useCallback((open: boolean): void => {
     skillModalOpenRef.current = open;
   }, []);
-  const dirty = isSettingsDirty(draft, draftPreferences, catalog, preferences);
+  const dirty = isSettingsDirty(
+    draft,
+    draftPreferences,
+    catalog,
+    preferences,
+    draftWebSearch,
+    baselineWebSearch,
+  );
   const requestClose = (): void => {
     if (saving) return;
     if (!confirmDiscardDraft('设置', dirty)) return;
@@ -726,9 +767,11 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
     const fresh = cloneModelCatalog(catalog);
     setDraft(fresh);
     setDraftPreferences({ ...normalizeGenerationPreferences(preferences) });
+    setDraftWebSearch(normalizeWebSearchSettings(webSearch));
     setActiveTab('models');
     setSelectedId(catalog.activeConnectionId ?? fresh.connections[0]?.id ?? null);
     setShowKey(false);
+    setShowWebSearchKey(false);
     setManualModel('');
     setModelError(null);
     setTestState(IDLE_TEST);
@@ -739,7 +782,7 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
     setSaveError(null);
     skillModalOpenRef.current = false;
     configVersionRef.current += 1;
-  }, [open, catalog, preferences]);
+  }, [open, catalog, preferences, webSearch]);
 
   if (!open) return null;
 
@@ -1005,10 +1048,16 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
       setSaveError('至少需要一个模型作为当前使用模型。请在连接里添加模型（可点「获取模型列表」或手动添加）。');
       return;
     }
+    const webSearchPreparation = prepareWebSearchSettingsForSave(draftWebSearch);
+    if (webSearchPreparation.error !== null) {
+      setActiveTab('webSearch');
+      setSaveError(`联网搜索：${webSearchPreparation.error}`);
+      return;
+    }
     const normalizedPreferences = normalizeGenerationPreferences(draftPreferences);
     setSaving(true);
     try {
-      await onSave(normalized, normalizedPreferences);
+      await onSave(normalized, normalizedPreferences, webSearchPreparation.settings);
       onClose();
     } catch (error) {
       setSaveError(messageOf(error));
@@ -1143,6 +1192,20 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
                 onChange={setDraftPreferences}
               />
           </div>
+        ) : activeTab === 'webSearch' ? (
+          <div
+            className="settings-web-search-scroll"
+            id="settings-panel-webSearch"
+            role="tabpanel"
+            aria-labelledby="settings-tab-webSearch"
+          >
+            <WebSearchSettingsPanel
+              value={draftWebSearch}
+              showKey={showWebSearchKey}
+              onToggleShowKey={() => setShowWebSearchKey((previous) => !previous)}
+              onChange={setDraftWebSearch}
+            />
+          </div>
         ) : activeTab === 'skills' ? (
           <div
             className="settings-style-scroll"
@@ -1159,7 +1222,14 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
             role="tabpanel"
             aria-labelledby="settings-tab-about"
           >
-            <AboutSettings />
+            <AboutSettings
+              onStartGuide={() => {
+                if (saving) return;
+                // 使用引导会关闭设置并可能切换会话；有未保存草稿时沿用与其他关闭入口一致的放弃确认。
+                if (!confirmDiscardDraft('设置', dirty)) return;
+                onStartGuide?.();
+              }}
+            />
           </div>
         )}
 

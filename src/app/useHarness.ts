@@ -56,6 +56,11 @@ import { createIdbRepository, openHarnessDatabase } from '../store/db.js';
 import { resolvePlatformFetch } from '../platform/fetch.js';
 import { seedBuiltinSkills } from '../core/skills.js';
 import { normalizeContextWindowTokens } from '../core/context-config.js';
+import {
+  normalizeWebSearchSettings,
+  type WebSearchSettings,
+} from '../core/web-search-settings.js';
+import type { WorkCreateInput } from '../core/work-info.js';
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -119,6 +124,9 @@ export function useHarness() {
   const [documents, setDocuments] = useState<StoredDocument[]>([]);
   const [catalog, setCatalog] = useState<ModelCatalog>(EMPTY_MODEL_CATALOG);
   const [settings, setSettings] = useState<ModelSettings | null>(null);
+  const [webSearch, setWebSearch] = useState<WebSearchSettings>(normalizeWebSearchSettings(undefined));
+  const webSearchRef = useRef<WebSearchSettings>(webSearch);
+  webSearchRef.current = webSearch;
   const [preferences, setPreferences] = useState<GenerationPreferences>(DEFAULT_GENERATION_PREFERENCES);
   const [running, setRunning] = useState(false);
   const [liveMessage, setLiveMessage] = useState<ChatMessage | null>(null);
@@ -318,12 +326,13 @@ export function useHarness() {
         repoRef.current = repo;
       await seedBuiltinSkills(repo);
         if (disposed) return;
-        const [list, storedSettings, storedWorks, storedCatalog, storedPreferences] = await Promise.all([
+        const [list, storedSettings, storedWorks, storedCatalog, storedPreferences, storedWebSearch] = await Promise.all([
           repo.listSessions(),
           repo.getSettings(),
           repo.listWorks(),
           repo.getModelCatalog(),
           repo.getGenerationPreferences(),
+          repo.getWebSearchSettings(),
         ]);
         if (disposed) return;
         const initialCatalog =
@@ -339,6 +348,9 @@ export function useHarness() {
         setCatalog(normalizedCatalog);
         setSettings(resolveActiveModel(normalizedCatalog)?.settings ?? null);
         setPreferences(normalizeGenerationPreferences(storedPreferences));
+        const normalizedWebSearch = normalizeWebSearchSettings(storedWebSearch);
+        webSearchRef.current = normalizedWebSearch;
+        setWebSearch(normalizedWebSearch);
         setWorks(storedWorks);
         let all = list;
         if (all.length === 0) {
@@ -462,12 +474,16 @@ export function useHarness() {
   );
 
   const createWork = useCallback(
-    async (title: string): Promise<void> => {
+    async (input: WorkCreateInput): Promise<void> => {
       const repo = repoRef.current;
       const session = currentSession;
-      const cleanTitle = title.trim();
+      const cleanTitle = input.title.trim();
       if (repo === null || session === null || running || cleanTitle === '') return;
-      const work = await repo.createWork({ title: cleanTitle });
+      const work = await repo.createWork({
+        title: cleanTitle,
+        description: input.description,
+        tags: input.tags,
+      });
       await repo.updateSession(session.id, { workspaceId: work.id });
       setWorks(await repo.listWorks());
       setCurrentSession((previous) => (previous === null ? null : { ...previous, workspaceId: work.id }));
@@ -633,6 +649,7 @@ export function useHarness() {
           session,
           userText: goalRoundPrompt(updatedGoal, roundNo),
           settings,
+          webSearch: () => webSearchRef.current,
           contextWindowTokens: activeContextWindowTokens,
           preferences,
           fetchImpl: resolvePlatformFetch(),
@@ -733,7 +750,7 @@ export function useHarness() {
         }
       }
     },
-    [activeContextWindowTokens, appendCommandNotice, mergeLatestForSession, modelConfigured, preferences, settings, syncGoalArming],
+    [activeContextWindowTokens, appendCommandNotice, mergeLatestForSession, modelConfigured, preferences, settings, syncGoalArming, webSearch],
   );
 
   const executeTurn = useCallback(
@@ -813,6 +830,7 @@ export function useHarness() {
           userText: messageText,
           retryLastUser,
           settings,
+          webSearch: () => webSearchRef.current,
           contextWindowTokens: activeContextWindowTokens,
           preferences,
           ...(metadata === undefined ? {} : { userMetadata: metadata }),
@@ -872,7 +890,7 @@ export function useHarness() {
         }
       }
     },
-    [activeContextWindowTokens, appendCommandNotice, currentSession, mergeLatestForSession, modelConfigured, persistAttachments, preferences, running, settings, syncGoalArming],
+    [activeContextWindowTokens, appendCommandNotice, currentSession, mergeLatestForSession, modelConfigured, persistAttachments, preferences, running, settings, syncGoalArming, webSearch],
   );
 
   const sendMessage = useCallback(
@@ -1083,16 +1101,26 @@ export function useHarness() {
   }, [ready, running, currentSession, settings, modelConfigured, error, startGoalRound, stopGoalAtLimit]);
 
   const saveSettings = useCallback(
-    async (next: ModelCatalog, nextPreferences: GenerationPreferences): Promise<void> => {
+    async (
+      next: ModelCatalog,
+      nextPreferences: GenerationPreferences,
+      nextWebSearch?: WebSearchSettings,
+    ): Promise<void> => {
     const repo = repoRef.current;
     if (repo === null) return;
     const normalized = normalizeModelCatalog(next);
     const normalizedPreferences = normalizeGenerationPreferences(nextPreferences);
+    const normalizedWebSearch = nextWebSearch === undefined ? undefined : normalizeWebSearchSettings(nextWebSearch);
     await repo.saveModelCatalog(normalized);
     await repo.saveGenerationPreferences(normalizedPreferences);
+    if (normalizedWebSearch !== undefined) {
+      await repo.saveWebSearchSettings(normalizedWebSearch);
+      webSearchRef.current = normalizedWebSearch;
+    }
     setCatalog(normalized);
     setSettings(resolveActiveModel(normalized)?.settings ?? null);
     setPreferences(normalizedPreferences);
+    if (normalizedWebSearch !== undefined) setWebSearch(normalizedWebSearch);
   }, []);
 
   const handleDocumentsChanged = useCallback((next: StoredDocument[]): void => {
@@ -1142,6 +1170,7 @@ export function useHarness() {
     documents,
     catalog,
     settings,
+    webSearch,
     preferences,
     usageSummary,
     needsModelConfig: !modelConfigured,

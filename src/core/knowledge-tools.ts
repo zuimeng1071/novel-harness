@@ -34,8 +34,16 @@ import { newId } from './ids.js';
 import { appendWorkEvent } from './events.js';
 import { setEntityLock } from './entity-actions.js';
 import {
+  deleteEntityRecord,
+  deleteForeshadowRecord,
+  deleteStoryMemoryRecord,
+  updateStoryMemoryRecord,
+} from './knowledge-corrections.js';
+import {
   formatMemoryBlockLine,
   MEMORY_BLOCKS_MAX_PER_WORK,
+  MEMORY_CHAPTER_MAX,
+  MEMORY_CHAPTER_MIN,
   MEMORY_CONTENT_MAX_CHARS,
   MEMORY_KEY_MAX_CHARS,
   MEMORY_SECTION_LABELS,
@@ -62,6 +70,9 @@ import type {
 } from './types.js';
 
 export type KnowledgePermission = 'none' | 'read' | 'write';
+
+/** 设定卡/伏笔/长期记忆 id 的输入长度上限（与生成的前缀 id 保持余量）。 */
+export const KNOWLEDGE_RECORD_ID_MAX_CHARS = 80;
 
 export interface KnowledgeAccess {
   entities: KnowledgePermission;
@@ -133,7 +144,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
   }
 
   const listEntitiesTool = tool({
-    description: `列出当前绑定作品的设定卡索引（人物/地点/势力/物品/力量体系/其他），可带 kind 只看一类。每轮上下文只附摘要索引；需要具体设定细节时用 get_entity。`,
+    description: `列出当前绑定作品的设定卡索引（人物/地点/势力/物品/力量体系/其他），可带 kind 只看一类。每轮上下文只附摘要索引；写前按需检索设定，需要具体细节时用 get_entity。已有卡写错、过期或重复时优先用 save_entity 带 entityId 更新原卡，不要不断建重复卡；确属误记、重复或不再需要时用 delete_entity（已锁定卡不能删）。`,
     inputSchema: z.object({
       kind: z.enum(ENTITY_KINDS as unknown as [EntityKind, ...EntityKind[]]).optional().describe('可选：只列某一类设定'),
     }),
@@ -161,7 +172,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
   });
 
   const getEntityTool = tool({
-    description: '读取一张设定卡的完整详情（摘要、别名、硬约束/当前状态/关系/关键经历与状态时间线）。可用 entityId，或按名称/别名精确查找；写某角色或地点出场前先读它，避免设定漂移。传 asOfChapter 时只推导截至该章生效的状态事件（包含该章）。',
+    description: '读取一张设定卡的完整详情（摘要、别名、硬约束/当前状态/关系/关键经历与状态时间线）。可用 entityId，或按名称/别名精确查找；写某角色或地点出场前按需先读它，避免设定漂移。传 asOfChapter 时只推导截至该章生效的状态事件（包含该章）。发现旧设定写错或过期时优先用 save_entity 带 entityId 修改原卡（锁定卡除外），不要另建重复卡。',
     inputSchema: z.object({
       entityId: z.string().optional().describe('设定 id（索引里的 entity_…）；不确定时可改用 name'),
       name: z.string().optional().describe('设定名称或别名（精确匹配，大小写不敏感）'),
@@ -194,7 +205,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
   });
 
   const saveEntityTool = tool({
-    description: `新建或更新当前作品的一张结构化设定卡。新建时不传 entityId，需要 kind 与 name；更新时传 entityId，只传要改的字段（未传字段保留原值）。kind：${ENTITY_KINDS.map((kind) => `${kind}=${ENTITY_KIND_LABELS[kind]}`).join(' / ')}。name 最多 ${ENTITY_NAME_MAX_CHARS} 字；aliases 为别名数组或“、”分隔字符串（最多 ${ENTITY_ALIAS_MAX_COUNT} 个）；summary 是一句话定位（最多 ${ENTITY_SUMMARY_MAX_CHARS} 字）；details 写清硬约束、说话/行动习惯、当前状态与变化（Markdown，最多 ${ENTITY_DETAILS_MAX_CHARS} 字）。同名/别名冲突会被拒绝，不会覆盖旧卡。`,
+    description: `新建或更新当前作品的一张结构化设定卡。新建时不传 entityId，需要 kind 与 name；更新时传 entityId，只传要改的字段（未传字段保留原值）。已有设定写错、过期或重复时优先带 entityId 更新原卡，不要继续新建重复项；确属误记/重复不再需要的卡用 delete_entity 删除（先由作者解锁锁定卡）。kind：${ENTITY_KINDS.map((kind) => `${kind}=${ENTITY_KIND_LABELS[kind]}`).join(' / ')}。name 最多 ${ENTITY_NAME_MAX_CHARS} 字；aliases 为别名数组或“、”分隔字符串（最多 ${ENTITY_ALIAS_MAX_COUNT} 个）；summary 是一句话定位（最多 ${ENTITY_SUMMARY_MAX_CHARS} 字）；details 写清硬约束、说话/行动习惯、当前状态与变化（Markdown，最多 ${ENTITY_DETAILS_MAX_CHARS} 字）。同名/别名冲突会被拒绝，不会覆盖旧卡。`,
     inputSchema: z.object({
       entityId: z.string().optional().describe('已有设定 id；新建时不传'),
       kind: z.enum(ENTITY_KINDS as unknown as [EntityKind, ...EntityKind[]]).optional().describe('设定类型；新建时必填'),
@@ -385,8 +396,23 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
     },
   });
 
+  const deleteEntityTool = tool({
+    description:
+      '按 entityId 删除当前绑定作品的一张设定卡。只用于明确误记、重复或不再需要的记录；无法确认是否该删时先向作者说明。已锁定的设定卡会被拒绝删除（需作者先用 set_entity_lock 解锁，不能绕过）；删除前写作品事件记录被删对象的 id、类型、名称与摘要。找不到时先用 list_entities 查看可用 id。',
+    inputSchema: z.object({
+      entityId: z.string().max(KNOWLEDGE_RECORD_ID_MAX_CHARS).describe('要删除的设定卡 id（来自 list_entities 或上下文索引）'),
+    }),
+    execute: async ({ entityId }) => {
+      const refusal = planRefusal(binding);
+      if (refusal !== null) return refusal;
+      const workId = await currentWorkId();
+      if (workId === null) return workRefusal();
+      return (await deleteEntityRecord(repo, workId, entityId)).message;
+    },
+  });
+
   const listStoryMemoryTool = tool({
-    description: `列出当前绑定作品的长期记忆块（分区：人物/物品/时间线/伏笔/未决冲突，每条带来源章）。可按 section、subject（对象名/属性名包含匹配）、asOfChapter（只看来源章 ≤ 该章）过滤。写章前需要回忆前文事实、物品数量、人物状态、时间线或未决冲突时调用；每轮上下文的 <story_memory> 只是最近摘要。`,
+    description: `列出当前绑定作品的长期记忆块（分区：人物/物品/时间线/伏笔/未决冲突，每条带 id 与来源章）。可按 section、subject（对象名/属性名包含匹配）、asOfChapter（只看来源章 ≤ 该章）过滤。写章前需要回忆前文事实、物品数量、人物状态、时间线或未决冲突时按需调用；发现旧记忆写错、过期或重复时用 update_story_memory 按 memoryId 修改原记录，确属误记/重复时才用 delete_story_memory 删除；每轮上下文的 <story_memory> 只是最近摘要。`,
     inputSchema: z.object({
       section: z
         .enum(['character', 'item', 'timeline', 'foreshadow', 'conflict'])
@@ -425,7 +451,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
   });
 
   const recordStoryMemoryTool = tool({
-    description: `记录一条带来源章的长期记忆块（不改正文、不覆盖旧块）。section：character=人物状态/关系/能力，item=物品/数量/归属，timeline=时间/地点/季节进度，foreshadow=伏笔线索状态，conflict=未决冲突；subject 是对象名（如「林青」「筑基丹」）；key 可选属性名（如「当前状态」「数量」）；content 写清事实（最多 ${MEMORY_CONTENT_MAX_CHARS} 字）；sourceChapter 是事实来源章（1–9999）。只在正文已写到或作者明确要求记录时调用；写章时优先随 write_chapter 的 memoryUpdates 一起提交。每部作品最多 ${MEMORY_BLOCKS_MAX_PER_WORK} 条。`,
+    description: `记录一条带来源章的长期记忆块（不改正文、不覆盖旧块）。section：character=人物状态/关系/能力，item=物品/数量/归属，timeline=时间/地点/季节进度，foreshadow=伏笔线索状态，conflict=未决冲突；subject 是对象名（如「林青」「筑基丹」）；key 可选属性名（如「当前状态」「数量」）；content 写清事实（最多 ${MEMORY_CONTENT_MAX_CHARS} 字）；sourceChapter 是事实来源章（1–9999）。只在正文已写到或作者明确要求记录时调用；写章时优先随 write_chapter 的 memoryUpdates 一起提交。旧记忆写错、过期或重复时优先用 update_story_memory 按 memoryId 修改原记录，确属误记/重复才用 delete_story_memory 删除（先用 list_story_memory 查看 id），不要继续追加重复项。每部作品最多 ${MEMORY_BLOCKS_MAX_PER_WORK} 条。`,
     inputSchema: z.object({
       section: z.enum(['character', 'item', 'timeline', 'foreshadow', 'conflict']).describe('记忆分区'),
       subject: z.string().max(120).describe(`对象名（最多 ${MEMORY_SUBJECT_MAX_CHARS} 字）`),
@@ -454,7 +480,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
       }
       if (all.length >= MEMORY_BLOCKS_MAX_PER_WORK) {
         return rejection(
-          `长期记忆块已达上限 ${MEMORY_BLOCKS_MAX_PER_WORK} 条；请合并重复条目或改用作品文档/设定卡（当前没有删除工具，可用 list_story_memory 检查）`,
+          `长期记忆块已达上限 ${MEMORY_BLOCKS_MAX_PER_WORK} 条；请先用 list_story_memory 查看，用 update_story_memory 修正或合并重复条目、用 delete_story_memory 删除确属误记/重复的条目，或改用作品文档/设定卡`,
         );
       }
       const now = Date.now();
@@ -478,6 +504,60 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
         },
       });
       return `已记录长期记忆（[${MEMORY_SECTION_LABELS[block.section]}] ${block.subject}${block.key === undefined ? '' : ` · ${block.key}`}，来源第 ${block.sourceChapter} 章）：${block.content}（id: ${block.id}）。`;
+    },
+  });
+
+  const updateStoryMemoryTool = tool({
+    description:
+      '按 memoryId 修改当前绑定作品的一条已有长期记忆。可改 section / subject / key / content / sourceChapter 中的任意字段，但至少提供一项；沿用长期记忆字段长度与来源章校验；不新建记录，id 与创建时间不变，仅更新时间并写作品事件。用于纠正写错、过期或重复的旧记录，不要用 record_story_memory 追加重复项；找不到时先用 list_story_memory 查看可用 id。',
+    inputSchema: z.object({
+      memoryId: z.string().max(KNOWLEDGE_RECORD_ID_MAX_CHARS).describe('要修改的长期记忆 id（来自 list_story_memory）'),
+      section: z.enum(['character', 'item', 'timeline', 'foreshadow', 'conflict']).optional().describe('可选：新的记忆分区'),
+      subject: z.string().max(MEMORY_SUBJECT_MAX_CHARS).optional().describe(`可选：新的对象名（最多 ${MEMORY_SUBJECT_MAX_CHARS} 字）`),
+      key: z
+        .string()
+        .max(MEMORY_KEY_MAX_CHARS)
+        .optional()
+        .describe(`可选：新的属性名（最多 ${MEMORY_KEY_MAX_CHARS} 字；传空字符串清除属性名）`),
+      content: z.string().max(MEMORY_CONTENT_MAX_CHARS).optional().describe(`可选：新的记忆内容（最多 ${MEMORY_CONTENT_MAX_CHARS} 字）`),
+      sourceChapter: z
+        .number()
+        .int()
+        .min(MEMORY_CHAPTER_MIN)
+        .max(MEMORY_CHAPTER_MAX)
+        .optional()
+        .describe(`可选：新的来源章（${MEMORY_CHAPTER_MIN}–${MEMORY_CHAPTER_MAX}）`),
+    }),
+    execute: async ({ memoryId, section, subject, key, content, sourceChapter }) => {
+      const refusal = planRefusal(binding);
+      if (refusal !== null) return refusal;
+      const workId = await currentWorkId();
+      if (workId === null) return workRefusal();
+      return (
+        await updateStoryMemoryRecord(repo, workId, {
+          memoryId,
+          ...(section === undefined ? {} : { section }),
+          ...(subject === undefined ? {} : { subject }),
+          ...(key === undefined ? {} : { key }),
+          ...(content === undefined ? {} : { content }),
+          ...(sourceChapter === undefined ? {} : { sourceChapter }),
+        })
+      ).message;
+    },
+  });
+
+  const deleteStoryMemoryTool = tool({
+    description:
+      '按 memoryId 删除一条误记、重复或不再需要的长期记忆块。删除前写作品事件（分区、对象、内容摘要），之后列表与上下文不再出现该条；能通过 update_story_memory 改原记录纠正的不要删除。只用于确属误记/重复；找不到时先用 list_story_memory 查看可用 id。',
+    inputSchema: z.object({
+      memoryId: z.string().max(KNOWLEDGE_RECORD_ID_MAX_CHARS).describe('要删除的长期记忆 id（来自 list_story_memory）'),
+    }),
+    execute: async ({ memoryId }) => {
+      const refusal = planRefusal(binding);
+      if (refusal !== null) return refusal;
+      const workId = await currentWorkId();
+      if (workId === null) return workRefusal();
+      return (await deleteStoryMemoryRecord(repo, workId, memoryId)).message;
     },
   });
 
@@ -541,7 +621,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
   });
 
   const listForeshadowsTool = tool({
-    description: '列出当前作品的伏笔看板（默认只看待回收；可指定 open / resolved / all）。每条给 id、埋设章、是否久未回收、回收说明。写章或审稿前查看未回收伏笔，避免遗忘或提前揭晓。',
+    description: '列出当前作品的伏笔看板（默认只看待回收；可指定 open / resolved / all）。每条给 id、埋设章、是否久未回收、回收说明。写章或审稿前查看未回收伏笔，避免遗忘或提前揭晓；写前按需核对相关伏笔；误记/重复的条目用 delete_foreshadow 删除，不要继续追加重复伏笔。',
     inputSchema: z.object({
       status: z.enum(['open', 'resolved', 'all']).optional().describe('筛选状态，默认 open（待回收）'),
     }),
@@ -575,7 +655,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
   });
 
   const saveForeshadowTool = tool({
-    description: `新建或更新一条待回收伏笔。新记录不传 foreshadowId；更新已有待回收伏笔传 foreshadowId，content / plantedChapter 只传要改的。content 写清埋下了什么（物件、话语、约定、异常等），最多 ${FORESHADOW_CONTENT_MAX_CHARS} 字；plantedChapter 是它实际出现在正文里的章号（1 起，可选）。只在正文真的埋下后再记录，不要编造；已回收伏笔不能再改，回收请用 resolve_foreshadow。`,
+    description: `新建或更新一条待回收伏笔。新记录不传 foreshadowId；更新已有待回收伏笔传 foreshadowId，content / plantedChapter 只传要改的。已有伏笔写错或重复时优先带 foreshadowId 更新原条目，确属误记/重复才用 delete_foreshadow 删除；content 写清埋下了什么（物件、话语、约定、异常等），最多 ${FORESHADOW_CONTENT_MAX_CHARS} 字；plantedChapter 是它实际出现在正文里的章号（1 起，可选）。只在正文真的埋下后再记录，不要编造；已回收伏笔不能再改，回收请用 resolve_foreshadow。`,
     inputSchema: z.object({
       foreshadowId: z.string().optional().describe('已有伏笔 id；新建时不传'),
       content: z.string().max(2_000).optional().describe('伏笔内容'),
@@ -635,7 +715,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
   });
 
   const resolveForeshadowTool = tool({
-    description: `把一个待回收伏笔标记为已回收。foreshadowId 来自伏笔看板/上下文的 foreshadow_… id；resolution 必须写清它在哪个情节如何兑现、留下什么结果（最多 ${FORESHADOW_RESOLUTION_MAX_CHARS} 字）；resolvedChapter 为实际回收章号（可选，不传则取当前最新章）。只有正文真的写到回收后才调用，别只在对话里口头说回收。`,
+    description: `把一个待回收伏笔标记为已回收。foreshadowId 来自伏笔看板/上下文的 foreshadow_… id；resolution 必须写清它在哪个情节如何兑现、留下什么结果（最多 ${FORESHADOW_RESOLUTION_MAX_CHARS} 字）；resolvedChapter 为实际回收章号（可选，不传则取当前最新章）。只有正文真的写到回收后才调用，别只在对话里口头说回收。正文并未兑现、只是记错或重复的伏笔，不要伪装回收，应先用 delete_foreshadow 删除。`,
     inputSchema: z.object({
       foreshadowId: z.string().min(1).describe('要回收的伏笔 id'),
       resolution: z.string().max(2_000).describe('回收说明：如何兑现、结果是什么'),
@@ -675,6 +755,21 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
       });
       const chapterText = item.resolvedChapter === null ? '' : `（回收第 ${item.resolvedChapter} 章）`;
       return `已回收伏笔 ${item.id}${chapterText}：${item.content} → ${item.resolution}`;
+    },
+  });
+
+  const deleteForeshadowTool = tool({
+    description:
+      '按 foreshadowId 删除一条误记、重复或不再需要的伏笔条目。只用于明确写错、重复或不再需要的记录；正文真的兑现时用 resolve_foreshadow，不要用删除代替回收。删除前写作品事件记录被删条目；找不到时先用 list_foreshadows 查看可用 id。',
+    inputSchema: z.object({
+      foreshadowId: z.string().max(KNOWLEDGE_RECORD_ID_MAX_CHARS).describe('要删除的伏笔 id（来自 list_foreshadows 或上下文）'),
+    }),
+    execute: async ({ foreshadowId }) => {
+      const refusal = planRefusal(binding);
+      if (refusal !== null) return refusal;
+      const workId = await currentWorkId();
+      if (workId === null) return workRefusal();
+      return (await deleteForeshadowRecord(repo, workId, foreshadowId)).message;
     },
   });
 
@@ -767,11 +862,16 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
           save_entity: saveEntityTool,
           record_entity_state: recordEntityStateTool,
           set_entity_lock: setEntityLockTool,
+          delete_entity: deleteEntityTool,
           record_story_memory: recordStoryMemoryTool,
+          update_story_memory: updateStoryMemoryTool,
+          delete_story_memory: deleteStoryMemoryTool,
         }
       : {}),
     ...(access.foreshadows !== 'none' ? { list_foreshadows: listForeshadowsTool } : {}),
-    ...(access.foreshadows === 'write' ? { save_foreshadow: saveForeshadowTool } : {}),
+    ...(access.foreshadows === 'write'
+      ? { save_foreshadow: saveForeshadowTool, delete_foreshadow: deleteForeshadowTool }
+      : {}),
     ...(access.resolveForeshadows ? { resolve_foreshadow: resolveForeshadowTool } : {}),
     load_skill: loadSkillTool,
     read_skill_file: readSkillFileTool,
