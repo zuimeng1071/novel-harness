@@ -82,7 +82,7 @@ export function App() {
               liveMessage={h.liveMessage}
               running={h.running}
               error={h.error}
-              onSend={(text, attachments) => h.sendMessage(text, attachments)}
+              onSend={(text, attachments, onAccepted) => h.sendMessage(text, attachments, onAccepted)}
               onStop={h.stop}
               focusSignal={h.focusSignal}
               runStatus={h.runStatus}

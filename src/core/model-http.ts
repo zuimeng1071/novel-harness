@@ -1,6 +1,7 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { ModelSettings } from './types.js';
 import { applyReasoningToBody, normalizeReasoningEffort } from './reasoning.js';
+import { applyPromptCacheToBody } from './prompt-cache.js';
 import {
   applySessionAffinityToBody,
   createOneShotAffinityKey,
@@ -70,8 +71,8 @@ export function createHarnessModel(
     // 流式回复也要在末尾回传 usage，底部会话用量才有真实数据；不支持该选项的网关会返回明确错误。
     includeUsage: true,
     headers: mergeSessionAffinityHeaders(baseUrl, customHeaders, affinityKey),
-    transformRequestBody: (body) =>
-      applySessionAffinityToBody(
+    transformRequestBody: (body) => {
+      const transformed = applySessionAffinityToBody(
         applyReasoningToBody(
           body as Record<string, unknown>,
           baseUrl,
@@ -79,7 +80,9 @@ export function createHarnessModel(
         ),
         baseUrl,
         affinityKey,
-      ),
+      );
+      return settings.cacheControl === true ? applyPromptCacheToBody(transformed) : transformed;
+    },
     ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
   });
   return provider.chatModel(settings.model.trim());

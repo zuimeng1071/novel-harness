@@ -27,6 +27,7 @@ import { CHAT_LOAD_OLDER_TOP_PX, resolveScrollFollow } from './chat-scroll.js';
 import { browserDraftStorage, loadSessionDraft, saveSessionDraft, type SessionDraft } from './draft-storage.js';
 import { isCompactTouchComposer, shouldSubmitOnEnter } from './composer-keys.js';
 import { authorFriendlyError, isUnboundWorkError } from './message-errors.js';
+import { createComposerSubmitter, type ComposerSubmitter } from './composer-submission.js';
 import {
   IconAlert,
   IconArrowUp,
@@ -46,7 +47,11 @@ interface ChatProps {
   liveMessage: ChatMessage | null;
   running: boolean;
   error: string | null;
-  onSend: (text: string, attachments?: readonly AttachmentInput[]) => Promise<boolean>;
+  onSend: (
+    text: string,
+    attachments?: readonly AttachmentInput[],
+    onAccepted?: () => void,
+  ) => Promise<boolean>;
   onStop: () => void;
   focusSignal: number;
   emptyContent?: ReactNode;
@@ -120,6 +125,23 @@ export function Chat({
   const [pending, setPending] = useState<AttachmentInput[]>(initialDraftRef.current.pending);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const mountedRef = useRef(true);
+  const submitterRef = useRef<ComposerSubmitter | null>(null);
+  if (submitterRef.current === null) {
+    submitterRef.current = createComposerSubmitter({
+      isCurrent: () => mountedRef.current,
+      onSendingChange: setSending,
+      onAccepted: () => {
+        setDraft('');
+        setPending([]);
+        setAttachError(null);
+        setSlashDismissedFor(null);
+        setSlashIndex(0);
+        requestAnimationFrame(resizeTextarea);
+      },
+      onError: setAttachError,
+    });
+  }
   const [touchComposerLayout, setTouchComposerLayout] = useState(() => {
     if (typeof window === 'undefined') return false;
     const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
@@ -167,6 +189,13 @@ export function Chat({
     if (!followingRef.current) return;
     followingRef.current = false;
     setAwayFromBottom(true);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -349,27 +378,15 @@ export function Chat({
     element.style.height = `${Math.min(element.scrollHeight, 220)}px`;
   }
 
-  async function submit(): Promise<void> {
+  function submit(): void {
     if (running || sending) return;
     const text = draft.trim();
     if (text === '' && pending.length === 0) return;
     resumeFollowing(true);
-    setSending(true);
-    try {
-      const accepted = await onSend(text, pending.length > 0 ? pending : undefined);
-      if (accepted !== false) {
-        setDraft('');
-        setPending([]);
-        setAttachError(null);
-        setSlashDismissedFor(null);
-        setSlashIndex(0);
-        requestAnimationFrame(resizeTextarea);
-      }
-    } catch (caught) {
-      setAttachError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setSending(false);
-    }
+    void submitterRef.current?.submit(
+      { text, attachments: [...pending] },
+      (submission, onAccepted) => onSend(submission.text, submission.attachments, onAccepted),
+    );
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
@@ -411,7 +428,7 @@ export function Chat({
       )
     ) {
       event.preventDefault();
-      void submit();
+      submit();
     }
   }
 
@@ -720,6 +737,7 @@ export function Chat({
             aria-controls={slashActive ? 'composer-slash-menu' : undefined}
             aria-expanded={slashActive}
             aria-activedescendant={slashActive && slashItems.length > 0 ? `composer-slash-item-${activeSlashIndex}` : undefined}
+            readOnly={sending}
             onChange={(event) => {
               const value = event.target.value;
               setDraft(value);
@@ -737,7 +755,7 @@ export function Chat({
             <button
               type="button"
               className="composer__send"
-              onClick={() => void submit()}
+              onClick={submit}
               disabled={!canSend}
               aria-label="发送"
             >

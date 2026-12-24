@@ -167,13 +167,13 @@ type EntityKind = 'character' | 'location' | 'faction' | 'item' | 'power' | 'oth
 interface WorkEntity { id: string; workId: string; kind: EntityKind; name: string; aliases: string[]; summary: string; details: string; createdAt: number; updatedAt: number }
 interface Foreshadow { id: string; workId: string; content: string; plantedChapter: number | null; status: 'open' | 'resolved'; resolvedChapter: number | null; resolution: string; createdAt: number; updatedAt: number }
 interface Skill { id: string; name: string; title: string; description: string; content: string; enabled: boolean; builtin: boolean; modes: SessionMode[]; createdAt: number; updatedAt: number }
-interface ModelSettings { baseUrl: string; apiKey: string; model: string; headersJson: string; reasoningEffort?: ReasoningEffort }
+interface ModelSettings { baseUrl: string; apiKey: string; model: string; headersJson: string; reasoningEffort?: ReasoningEffort; cacheControl?: boolean }
 
 // IndexedDB v3 `modelCatalog`：连接与模型分层，active 指向当前生效的一对
 interface ModelProfile { id: string; modelId: string; label?: string; reasoningEffort?: ReasoningEffort; createdAt: number; updatedAt: number }
 interface ModelConnection {
   id: string; name: string; presetId: string;
-  baseUrl: string; apiKey: string; headersJson: string;
+  baseUrl: string; apiKey: string; headersJson: string; cacheControl: boolean;
   models: ModelProfile[]; createdAt: number; updatedAt: number;
 }
 interface ModelCatalog { connections: ModelConnection[]; activeConnectionId: string | null; activeModelId: string | null }
@@ -203,11 +203,12 @@ interface TurnUsageTelemetry {
 ## 模型配置与连接服务
 
 - **预设**（`provider-presets.ts`）：11 个 OpenAI 兼容模板，按顺序 DeepSeek 官方（默认）、OpenAI 官方、OpenRouter、OpenCode Console（`https://opencode.ai/inference/openai/v1`）、OpenCode Go（`https://opencode.ai/inference/go/openai/v1`）、硅基流动、阿里云百炼、智谱 BigModel、Ollama 本地、LM Studio 本地、自定义网关。模板只含地址、示例模型名、Key 占位提示和说明，不含任何密钥；`inferProviderPresetId` 供旧设置迁移与兜底使用。OpenCode Console 按量付费，免费模型仅 OpenCode 客户端内可用；Go 订阅要求每请求带会话亲和头。
-- **目录**（`model-catalog.ts`）：`normalizeModelCatalog` 清洗 id/空值/重复模型、去重并保证 active 指向有效连接+模型；`resolveActiveModel` 产出 agent/compaction 使用的 `ModelSettings`；`ensureActiveModelSelection` 在删除当前模型/连接后回退到第一条有模型连接。app 的 `useHarness` 持有 `catalog` 派生 `settings` 与 `activeConnectionName`，`saveCatalog` 持久化后再解析；`Sidebar` 底部显示「连接名 / 模型 ID」。
+- **目录**（`model-catalog.ts`）：`normalizeModelCatalog` 清洗 id/空值/重复模型、去重并保证 active 指向有效连接+模型；连接级 `cacheControl`（主动写缓存）缺失时归一为 `false`，`cloneModelCatalog` 与存储往返保留该字段；`resolveActiveModel` 产出 agent/compaction 使用的 `ModelSettings`（含 `cacheControl`）；`ensureActiveModelSelection` 在删除当前模型/连接后回退到第一条有模型连接。app 的 `useHarness` 持有 `catalog` 派生 `settings` 与 `activeConnectionName`，`saveCatalog` 持久化后再解析；`Sidebar` 底部显示「连接名 / 模型 ID」。
 - **已配置判定**（`isActiveModelConfigured`）：`resolveActiveModel` 非空，并且模板允许空 Key（Ollama/LM Studio/自定义）或当前连接的 API Key 非空；`useHarness` 的 `needsModelConfig = !modelConfigured` 驱动提醒、发送/压缩入口和侧栏状态点。默认 DeepSeek 连接 Key 为空即视为未配置，避免客户端发出必然 401 的请求。
 - **设置弹层**（`SettingsDialog.tsx`）：打开时深拷贝 catalog 与 preferences 为草稿（取消不污染当前状态）；左下角齿轮 SVG 打开，标题「设置」，三个 Tab「模型与连接」「参数」「Skills」共享底部固定保存/取消；出错时按归属切回对应 Tab；标题/字段解释文案收进 `InfoTip` 的 `?` 图标。模型与连接里新建连接先选预设，再填连接名/URL/Key/自定义头；模型区可点击切换当前、移除、手动添加、从网关拉取后搜索添加（已存在则切为当前）；当前模型下方用统一 `EnumSelect` 选择思考强度（作为该 model profile 字段保存）。保存前校验连接名称、URL 协议、请求头 JSON、参数为范围内整数，并保证当前有模型；参数 Tab 的校验提示由 `validateGenerationPreferences` 生成。设置弹层通过 `field-with-action` 眼睛图标 SVG 切换 Key 明文/密码显示。
 - **思考强度**（`reasoning.ts`）：`REASONING_EFFORTS = default/off/minimal/low/medium/high/xhigh/max`（参考 DSH 的通用档位命名；DSH 按模型声明可选子集，本项目无远端模型能力目录，所以展示统一超集，由 `reasoningWireFor(baseUrl, effort)` 按网关折叠：DeepSeek 官方映射 `thinking.type` + `reasoning_effort=low|high|max`，其他 OpenAI 兼容映射 `reasoning_effort=none|minimal|...|max`；`default` 不发字段）。`createHarnessModel` 把映射函数挂到 provider 的 `transformRequestBody`，聊天与摘要请求都自动生效；`cachedTokensFromUsage` / `reasoningTokensFromUsage` 从归一字段和 raw usage 兜底取缓存/推理 token。
 - **会话亲和**（`session-affinity.ts`）：prompt cache 是上游后端本地/按路由的；需要粘性路由的平台用同一会话 key 固定后端。`sessionAffinityKindFor(baseUrl)` 只识别 `opencode.ai`（含子域）、`openrouter.ai`、`api.x.ai`、`api.openai.com`。`sessionAffinityKey(id)` 去空白、≤64 字符原样保留，超长用 FNV-1a 生成确定性 `pck_<h1>_<h2>`；一次性键为 `oneshot-<uuid>`。`sessionAffinityHeaders`：OpenCode → `x-opencode-session`，OpenRouter → `x-session-id`，xAI → `x-grok-conv-id`，OpenAI 不在头里；`applySessionAffinityToBody` 仅给 OpenAI 官方 Chat Completions 加 `prompt_cache_key`（尊重已有值）。`mergeSessionAffinityHeaders` 让用户自定义同名请求头（大小写不敏感）覆盖自动值。`createHarnessModel(settings, fetch, {sessionId})` 在 provider 静态 headers + `transformRequestBody` 同时应用思考强度与亲和字段；agent 的每轮、压缩摘要都传 `{sessionId: session.id}`；测试连接/模型列表用一次性键且 `/models`→chat 回退复用同一键。DeepSeek/Gemini 等自动缓存平台不附加字段，避免未知参数 400。
+- **主动写缓存**（`prompt-cache.ts`）：仅连接级手动开关控制（设置页「模型与连接」表单，默认关闭，不按模型名或域名推断）；开启后 `createHarnessModel` 的 `transformRequestBody` 在思考强度与会话亲和之后调用 `applyPromptCacheToBody`：第一条有文本的 system/developer 消息、最后一个工具定义、最后一条带非空文本的 user/assistant/tool 消息各加 `cache_control:{type:'ephemeral'}`；字符串 content 规范为单段 text 数组，数组挂在最后一个非空 text 段；已有 `cache_control` 不覆盖不重复，找不到目标安全跳过，不修改入参。关闭时不调用、请求体保持原样。聊天每轮与工具步骤、压缩摘要、子智能体与目标续行共用同一 `settings` 字段；连接测试与模型列表不写缓存断点。是否为网关接受仍取决于网关/模型，失败按普通请求错误提示，关掉开关即恢复原请求。
 - **生成偏好**（`preferences.ts`）：默认 `autoCompact=true`、阈值 40,000 字符、最大步骤 8、重试次数 2、上下文窗口 128,000 tokens；`normalizeGenerationPreferences` 供读取/测试兜底，`validateGenerationPreferences` 在保存前做范围与整数校验（阈值下限 16,000 高于保留最近原文预算 14,000）。`useHarness.saveSettings(catalog, preferences)` 同时写入 `modelCatalog` 与 `settings/preferences`。
 - **模型服务**（`model-service.ts`）：
   - `fetchModelList`: `GET {normalizeBaseUrl(baseUrl)}/models`；`normalizeBaseUrl` 去掉末尾 `/` 与误贴的 `/chat/completions`；解析 `data[]`/`models[]`/字符串数组，去重排序；
@@ -408,7 +409,8 @@ interface TurnUsageTelemetry {
 ## UI 状态与布局
 
 - `useHarness` 持有 sessions/works/currentSession/messages/documents/catalog/settings（从 catalog 解析的当前连接+模型）/preferences/activeConnectionName/modelConfigured/running/liveMessage/runStatus/error/canRetry 与派生的 `usageSummary = summarizeSessionUsage(messages, {contextWindowTokens, contextCutoffMessageId, contextSummary})`；操作完成后重新从仓储读取，UI 不保留可漂移的副本。
-- `sendMessage` 优先识别精确的 `/compact`，其余交给 `executeTurn`；`retryLast` 只在 `canRetry` 时调用 `executeTurn('', true)`；`bindWork`/`createWork` 更新会话绑定和文档列表（运行中不允许切绑定）。
+- `sendMessage(text, attachments, onAccepted?)` 优先识别精确的 `/compact`，其余交给 `executeTurn`；只有消息真正被接受（本轮开始运行并写入乐观用户消息、命令已生效或压缩开始）才调用 `onAccepted`，前置校验失败、未配置模型、附件失败或命令被拒都不调用；返回 Promise 仍等整轮/命令完成，供计划批准、重试、目标续行等现有调用方使用。`retryLast` 只在 `canRetry` 时调用 `executeTurn('', true)`；`bindWork`/`createWork` 更新会话绑定和文档列表（运行中不允许切绑定）。
+- **输入框提交生命周期**（`composer-submission.ts` + `Chat`）：`createComposerSubmitter` 维护一次提交流程与同步闸门；`submit` 只在等待接受时 `sending=true`（textarea `readOnly`），发送接受后立即 `sending=false` 并清空本次草稿、附件与选择状态、恢复单行高度；整轮完成/失败/停止只结算闸门，不再清空或回填输入框，所以运行期间新写的文字会保留。未接受而失败/抛错保留草稿并显示错误；运行中仍可输入但不能发送；卸载/切换会话后迟到的接受、失败与解锁回写全部忽略。
 - `Chat` 维持输入草稿、自动滚动与 textarea 自适应高度（草稿为空时恢复单行高度，placeholder 不把输入框撑成两行）；错误卡片用 SVG 图标和重试按钮；`needsModelConfig` 时在 composer 上方渲染单一按钮 `config-reminder`「还没有配置模型 · 去配置」，发送处理里若未配置则只打开设置并保留草稿、不清空输入；composer 下方渲染 `UsageBar`（无数据指标用 `—`，HTML title 提供输入/输出与窗口明细）。
 - `MessageView`：
   - assistant 内容按 `parts` 分组成执行过程（reasoning / tool-*）与文本；过程块流式时展开，结束后折叠但保留摘要；

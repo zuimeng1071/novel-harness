@@ -35,6 +35,8 @@ export interface ModelConnection {
   baseUrl: string;
   apiKey: string;
   headersJson: string;
+  /** 主动写提示词缓存（cache_control）的仅连接级开关，默认关闭。 */
+  cacheControl: boolean;
   models: ModelProfile[];
   createdAt: number;
   updatedAt: number;
@@ -93,6 +95,7 @@ export function createConnectionFromPreset(
     baseUrl: preset.baseUrl,
     apiKey: options.apiKey ?? '',
     headersJson: '',
+    cacheControl: false,
     models,
     createdAt: now,
     updatedAt: now,
@@ -131,6 +134,7 @@ export function catalogFromLegacySettings(settings: ModelSettings, now = Date.no
     baseUrl,
     apiKey: settings.apiKey.trim(),
     headersJson: settings.headersJson,
+    cacheControl: false,
     models: [],
     createdAt: now,
     updatedAt: now,
@@ -246,6 +250,7 @@ export function normalizeModelCatalog(
       baseUrl,
       apiKey: typeof item.apiKey === 'string' ? item.apiKey.trim() : '',
       headersJson: typeof item.headersJson === 'string' ? item.headersJson : '',
+      cacheControl: item.cacheControl === true,
       models,
       createdAt,
       updatedAt,
@@ -290,6 +295,7 @@ export function resolveActiveModel(catalog: ModelCatalog): ResolvedModel | null 
       model: model.modelId,
       headersJson: connection.headersJson,
       reasoningEffort: normalizeReasoningEffort(model.reasoningEffort),
+      cacheControl: connection.cacheControl === true,
     },
   };
 }

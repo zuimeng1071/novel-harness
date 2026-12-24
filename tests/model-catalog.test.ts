@@ -132,6 +132,7 @@ describe('provider presets and catalog', () => {
       model: 'legacy-model',
       headersJson: '{"X-Route":"old"}',
       reasoningEffort: 'default',
+      cacheControl: false,
     });
   });
 
@@ -154,6 +155,23 @@ describe('provider presets and catalog', () => {
       'default',
     ]);
     expect(resolveActiveModel(normalized)?.settings.reasoningEffort).toBe('default');
+  });
+
+  it('keeps the per-connection cache_control opt-in off by default and preserves it across normalization and resolution', () => {
+    const catalog = createDefaultModelCatalog(100);
+    expect(catalog.connections[0]?.cacheControl).toBe(false);
+    expect(resolveActiveModel(catalog)?.settings.cacheControl).toBe(false);
+    catalog.connections[0]!.cacheControl = true;
+    expect(resolveActiveModel(catalog)?.settings.cacheControl).toBe(true);
+
+    const normalized = normalizeModelCatalog(catalog);
+    expect(normalized.connections[0]?.cacheControl).toBe(true);
+    expect(cloneModelCatalog(normalized).connections[0]?.cacheControl).toBe(true);
+
+    const legacy = normalizeModelCatalog({
+      connections: [{ ...catalog.connections[0]!, cacheControl: undefined }],
+    });
+    expect(legacy.connections[0]?.cacheControl).toBe(false);
   });
 
   it('flags the active model as unconfigured when a key-required preset has an empty API key', () => {
@@ -179,6 +197,7 @@ describe('model catalog persistence', () => {
   it('persists connections/models/active pair in memory and IndexedDB', async () => {
     const catalog = createDefaultModelCatalog(100);
     catalog.connections[0]!.apiKey = 'secret';
+    catalog.connections[0]!.cacheControl = true;
     catalog.connections[0]!.models.push({
       id: 'extra-model',
       modelId: 'deepseek-extra',
@@ -192,6 +211,7 @@ describe('model catalog persistence', () => {
     await memory.saveModelCatalog(catalog);
     const storedMemory = await memory.getModelCatalog();
     expect(storedMemory?.connections[0]?.apiKey).toBe('secret');
+    expect(storedMemory?.connections[0]?.cacheControl).toBe(true);
     expect(storedMemory?.activeModelId).toBe('extra-model');
 
     const name = `novel-harness-catalog-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -202,6 +222,7 @@ describe('model catalog persistence', () => {
       await repo.saveModelCatalog(catalog);
       const stored = await repo.getModelCatalog();
       expect(stored?.connections).toHaveLength(1);
+      expect(stored?.connections[0]?.cacheControl).toBe(true);
       expect(stored?.connections[0]?.models.map((model) => model.modelId)).toEqual([
         'deepseek-flash',
         'deepseek-v4-pro',

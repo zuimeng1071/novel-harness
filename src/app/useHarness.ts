@@ -477,14 +477,14 @@ export function useHarness() {
     [currentSession, refreshSessions, running],
   );
 
-  const compactContext = useCallback(async (): Promise<void> => {
+  const compactContext = useCallback(async (onAccepted?: () => void): Promise<boolean> => {
     const repo = repoRef.current;
     const session = currentSession;
-    if (repo === null || session === null || running) return;
+    if (repo === null || session === null || running) return false;
     if (!modelConfigured || settings === null) {
       setError(null);
       setSettingsOpen(true);
-      return;
+      return false;
     }
     const runToken = ++runTokenRef.current;
     const controller = new AbortController();
@@ -494,6 +494,7 @@ export function useHarness() {
     setRunStatus('正在压缩上下文…');
     setError(null);
     setCanRetry(false);
+    onAccepted?.();
     try {
       const result = await compactSessionContext({
         repo,
@@ -506,9 +507,9 @@ export function useHarness() {
         signal: controller.signal,
         retryAttempts: preferences.maxRetries + 1,
       });
-      if (runToken !== runTokenRef.current) return;
+      if (runToken !== runTokenRef.current) return true;
       const list = await repo.listSessions();
-      if (runToken !== runTokenRef.current) return;
+      if (runToken !== runTokenRef.current) return true;
       setSessions(list);
       setCurrentSession(list.find((item) => item.id === session.id) ?? null);
       await mergeLatestForSession(repo, session.id, { runToken });
@@ -528,6 +529,7 @@ export function useHarness() {
         setRunStatus(null);
       }
     }
+    return true;
   }, [
     activeContextWindowTokens,
     currentSession,
@@ -739,6 +741,8 @@ export function useHarness() {
         userMetadata?: HarnessMessageMetadata;
         /** 本轮真正结束后的失败通知（API 错误/异常）；用于计划批准首轮失败时还原计划状态。 */
         onTurnFinished?: (failed: boolean) => void;
+        /** 本轮已被接受（开始运行、用户消息已入列）的即刻通知；在等待模型输出之前发出。 */
+        onAccepted?: () => void;
       } = {},
     ): Promise<boolean> => {
       const repo = repoRef.current;
@@ -796,6 +800,7 @@ export function useHarness() {
         };
         setMessages((previous) => [...previous, optimistic]);
       }
+      options.onAccepted?.();
 
       try {
         const result = await runAgentTurn({
@@ -867,7 +872,11 @@ export function useHarness() {
   );
 
   const sendMessage = useCallback(
-    async (text: string, attachments: readonly AttachmentInput[] = []): Promise<boolean> => {
+    async (
+      text: string,
+      attachments: readonly AttachmentInput[] = [],
+      onAccepted?: () => void,
+    ): Promise<boolean> => {
       const repo = repoRef.current;
       const current = currentSession;
       if (repo === null || current === null || running) return false;
@@ -911,6 +920,7 @@ export function useHarness() {
         setSessions(await repo.listSessions());
         setCurrentSession(fresh);
         await appendCommandNotice(current.id, result.notice);
+        if (result.ok) onAccepted?.();
         return result.ok;
       }
       if (planCommand !== null) {
@@ -920,6 +930,7 @@ export function useHarness() {
           setSessions(await repo.listSessions());
           setCurrentSession(fresh);
           await appendCommandNotice(current.id, '已退出计划模式。');
+          onAccepted?.();
           return true;
         }
         const needsModel = planCommand.kind === 'activate_and_send' || attachments.length > 0;
@@ -938,15 +949,21 @@ export function useHarness() {
               current.id,
               '已进入计划模式：先探索并提交计划，批准前不会写入作品。输入任务或 /plan <任务> 开始，/plan off 退出。',
             );
+            onAccepted?.();
             return true;
           }
-          return executeTurn('请查看我上传的附件。', false, { pendingAttachments: attachments });
+          return executeTurn('请查看我上传的附件。', false, {
+            pendingAttachments: attachments,
+            ...(onAccepted === undefined ? {} : { onAccepted }),
+          });
         }
-        return executeTurn(planCommand.message, false, { pendingAttachments: attachments });
+        return executeTurn(planCommand.message, false, {
+          pendingAttachments: attachments,
+          ...(onAccepted === undefined ? {} : { onAccepted }),
+        });
       }
       if (isCompact) {
-        await compactContext();
-        return true;
+        return compactContext(onAccepted);
       }
       if (isLegacySkillSyntax(trimmed)) {
         await appendCommandNotice(
@@ -967,9 +984,13 @@ export function useHarness() {
         return executeTurn(buildSkillInvocationPrompt(resolution.skill, invocation.rest), false, {
           pendingAttachments: attachments,
           userMetadata: { displayText: trimmed, invokedSkill: resolution.skill.name },
+          ...(onAccepted === undefined ? {} : { onAccepted }),
         });
       }
-      return executeTurn(text, false, { pendingAttachments: attachments });
+      return executeTurn(text, false, {
+        pendingAttachments: attachments,
+        ...(onAccepted === undefined ? {} : { onAccepted }),
+      });
     },
     [appendCommandNotice, compactContext, currentSession, executeTurn, modelConfigured, running, settings],
   );

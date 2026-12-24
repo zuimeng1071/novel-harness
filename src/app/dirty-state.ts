@@ -22,6 +22,7 @@ export function isSettingsDirty(
         baseUrl: connection.baseUrl.trim(),
         apiKey: connection.apiKey,
         headersJson: connection.headersJson.trim(),
+        cacheControl: connection.cacheControl === true,
         models: connection.models.map((model) => ({
           id: model.id,
           modelId: model.modelId.trim(),

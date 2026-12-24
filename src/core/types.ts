@@ -387,6 +387,8 @@ export interface ModelSettings {
   headersJson: string;
   /** 仅运行时解析后带上的通用思考强度；不落旧版扁平 settings。 */
   reasoningEffort?: ReasoningEffort;
+  /** 连接级手动开关：为 true 时在请求体写 Anthropic 风格 cache_control 断点。 */
+  cacheControl?: boolean;
 }
 
 export const DEFAULT_MODEL_SETTINGS: ModelSettings = {

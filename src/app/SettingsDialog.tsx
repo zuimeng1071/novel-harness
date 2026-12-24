@@ -217,6 +217,7 @@ interface BasicsProps {
   showKey: boolean;
   onToggleShowKey: () => void;
   onChange: (field: ModelField, value: string) => void;
+  onCacheControlChange: (enabled: boolean) => void;
   onTest: () => void;
   onDelete: () => void;
   testing: boolean;
@@ -230,6 +231,7 @@ function ConnectionBasics({
   showKey,
   onToggleShowKey,
   onChange,
+  onCacheControlChange,
   onTest,
   onDelete,
   testing,
@@ -304,6 +306,25 @@ function ConnectionBasics({
             {showKey ? <IconEyeOff size={16} /> : <IconEye size={16} />}
           </button>
         </div>
+      </label>
+
+      <label className="switch-row">
+        <span className="switch-row__copy">
+          <span className="field__label-row">
+            <strong>主动写缓存（cache_control）</strong>
+            <InfoTip label="主动写缓存说明">
+              开启后，在这条连接的每次模型请求里，给 system、最后一个工具定义和最后一条带文本的消息加上 Anthropic 风格的 cache_control 断点；只应在确认网关和模型支持该字段时开启，否则可能直接报错。默认关闭。
+            </InfoTip>
+          </span>
+          <small>供支持 cache_control 的中转或 Claude / Gemini 兼容层显式写提示词缓存；不支持的网关开启后可能请求报错。</small>
+        </span>
+        <input
+          type="checkbox"
+          className="switch"
+          checked={connection.cacheControl === true}
+          aria-label="主动写缓存（cache_control）"
+          onChange={(event) => onCacheControlChange(event.target.checked)}
+        />
       </label>
 
       <details className="settings-advanced" open={headersOpen}>
@@ -668,7 +689,9 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
   const [draft, setDraft] = useState<ModelCatalog>(catalog);
   const [draftPreferences, setDraftPreferences] = useState<GenerationPreferences>(preferences);
   const [activeTab, setActiveTab] = useState<SettingsTab>('models');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    catalog.activeConnectionId ?? catalog.connections[0]?.id ?? null,
+  );
   const [showKey, setShowKey] = useState(false);
   const [manualModel, setManualModel] = useState('');
   const [modelError, setModelError] = useState<string | null>(null);
@@ -755,6 +778,16 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
     if (field !== 'name') invalidateNetworkResults();
     updateConnection(selectedId, (connection) => ({ ...connection, [field]: value, updatedAt: Date.now() }));
     if (field !== 'name') setTestState(IDLE_TEST);
+  }
+
+  function setConnectionCacheControl(enabled: boolean): void {
+    if (selectedId === null) return;
+    updateConnection(selectedId, (connection) => ({
+      ...connection,
+      cacheControl: enabled,
+      updatedAt: Date.now(),
+    }));
+    setTestState(IDLE_TEST);
   }
 
   function choosePreset(presetId: string): void {
@@ -1064,6 +1097,7 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
                   showKey={showKey}
                   onToggleShowKey={() => setShowKey((previous) => !previous)}
                   onChange={editField}
+                  onCacheControlChange={setConnectionCacheControl}
                   onTest={() => void handleTest()}
                   onDelete={removeSelectedConnection}
                   testing={testState.status === 'running'}

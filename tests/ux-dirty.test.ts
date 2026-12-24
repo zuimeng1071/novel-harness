@@ -36,6 +36,9 @@ describe('settings dirty detection', () => {
     expect(isSettingsDirty(modelChanged, baselinePrefs, baseline, baselinePrefs)).toBe(true);
     const activeChanged = { ...structuredClone(baseline), activeModelId: 'other-profile' };
     expect(isSettingsDirty(activeChanged, baselinePrefs, baseline, baselinePrefs)).toBe(true);
+    const cacheChanged = structuredClone(baseline);
+    cacheChanged.connections[0]!.cacheControl = true;
+    expect(isSettingsDirty(cacheChanged, baselinePrefs, baseline, baselinePrefs)).toBe(true);
     expect(
       isSettingsDirty(baseline, { ...baselinePrefs, autoCompact: !baselinePrefs.autoCompact }, baseline, baselinePrefs),
     ).toBe(true);
