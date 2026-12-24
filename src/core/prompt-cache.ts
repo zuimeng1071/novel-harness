@@ -56,24 +56,20 @@ function decorateMessageText(message: Record<string, unknown>): DecoratedMessage
   return { changed: true, message: { ...message, content: parts } };
 }
 
-function markSystemMessage(messages: unknown[]): boolean {
-  for (let index = 0; index < messages.length; index += 1) {
-    const message = messages[index];
-    if (!isRecord(message)) continue;
-    if (message.role !== 'system' && message.role !== 'developer') continue;
-    const decorated = decorateMessageText(message);
-    if (decorated === null) continue;
-    if (decorated.changed) messages[index] = decorated.message;
-    return decorated.changed;
-  }
-  return false;
-}
+const SYSTEM_ROLES: ReadonlySet<string> = new Set(['system', 'developer']);
+const CONVERSATION_ROLES: ReadonlySet<string> = new Set(['user', 'assistant', 'tool']);
 
-function markLastTextualMessage(messages: unknown[]): boolean {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
+/**
+ * Mark the first (for system) or last (for conversation) message that carries
+ * markable text and whose role is allowed.
+ */
+function markTextualMessage(messages: unknown[], roles: ReadonlySet<string>, fromEnd: boolean): boolean {
+  const start = fromEnd ? messages.length - 1 : 0;
+  const boundary = fromEnd ? -1 : messages.length;
+  const step = fromEnd ? -1 : 1;
+  for (let index = start; index !== boundary; index += step) {
     const message = messages[index];
-    if (!isRecord(message)) continue;
-    if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'tool') continue;
+    if (!isRecord(message) || typeof message.role !== 'string' || !roles.has(message.role)) continue;
     const decorated = decorateMessageText(message);
     if (decorated === null) continue;
     if (decorated.changed) messages[index] = decorated.message;
@@ -103,8 +99,8 @@ export function applyPromptCacheToBody(body: Record<string, unknown>): Record<st
   const next: Record<string, unknown> = { ...body };
   if (Array.isArray(body.messages)) {
     const messages = [...body.messages];
-    const systemMarked = markSystemMessage(messages);
-    const lastMarked = markLastTextualMessage(messages);
+    const systemMarked = markTextualMessage(messages, SYSTEM_ROLES, false);
+    const lastMarked = markTextualMessage(messages, CONVERSATION_ROLES, true);
     if (systemMarked || lastMarked) next.messages = messages;
   }
   if (Array.isArray(body.tools)) {

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { jsonSchema, streamText, tool } from 'ai';
 import { applyPromptCacheToBody } from '../src/core/prompt-cache.js';
+import { runAgentTurn } from '../src/core/agent.js';
+import { compactSessionContext } from '../src/core/compaction.js';
 import { createHarnessModel } from '../src/core/model-http.js';
-import type { ModelSettings } from '../src/core/types.js';
+import type { ModelSettings, StoredMessage } from '../src/core/types.js';
+import { createMemoryRepository } from '../src/store/memory.js';
 
 const CACHE = { type: 'ephemeral' };
 
@@ -183,5 +186,74 @@ describe('connection cache_control opt-in', () => {
     });
     expect(tools).toHaveLength(1);
     expect(tools[0]).toMatchObject({ type: 'function', cache_control: cache });
+  });
+
+  it('carries the connection breakpoints through a complete runAgentTurn request', async () => {
+    const repo = createMemoryRepository();
+    const session = await repo.createSession({ mode: 'idea' });
+    let captured: Record<string, unknown> = {};
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      captured = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return plainStream();
+    }) as typeof fetch;
+    const result = await runAgentTurn({
+      repo,
+      session,
+      userText: '给我一个脑洞',
+      settings: { ...baseSettings, cacheControl: true },
+      fetchImpl,
+    });
+    expect(result.error).toBeNull();
+    const cache = { type: 'ephemeral' };
+    const messages = captured.messages as Array<{ content: Array<Record<string, unknown>> }>;
+    expect(messages[0]?.content[0]).toMatchObject({ type: 'text', cache_control: cache });
+    expect(messages.at(-1)?.content[0]).toMatchObject({ type: 'text', text: '给我一个脑洞', cache_control: cache });
+    const tools = captured.tools as Array<Record<string, unknown>>;
+    expect(tools.length).toBeGreaterThan(1);
+    expect(tools.at(-1)?.cache_control).toEqual(cache);
+    expect(tools.slice(0, -1).every((item) => item.cache_control === undefined)).toBe(true);
+  });
+
+  it('carries the connection breakpoints on a compaction summary request', async () => {
+    const repo = createMemoryRepository();
+    const session = await repo.createSession({ mode: null });
+    const stored = (id: string, role: 'user' | 'assistant', text: string, createdAt: number): StoredMessage => ({
+      id,
+      sessionId: session.id,
+      role,
+      parts: [{ type: 'text', text }],
+      createdAt,
+    });
+    await repo.putMessage(stored('u1', 'user', '请记住：主角叫林青。', 1));
+    await repo.putMessage(stored('a1', 'assistant', '好的。', 2));
+    let captured: Record<string, unknown> = {};
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      captured = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          id: 'chatcmpl-cache-summary',
+          object: 'chat.completion',
+          created: 1,
+          model: 'mock-model',
+          choices: [{ index: 0, message: { role: 'assistant', content: '摘要：林青是主角。' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const compacted = await compactSessionContext({
+      repo,
+      session,
+      settings: { ...baseSettings, cacheControl: true },
+      mode: 'manual',
+      fetchImpl,
+    });
+    expect(compacted.compacted).toBe(true);
+    const cache = { type: 'ephemeral' };
+    const messages = captured.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    expect(messages[0]?.role).toBe('system');
+    expect(messages[0]?.content[0]).toMatchObject({ type: 'text', cache_control: cache });
+    expect(messages.at(-1)?.content[0]).toMatchObject({ type: 'text', cache_control: cache });
   });
 });

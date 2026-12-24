@@ -84,12 +84,22 @@ describe('composer submission lifecycle', () => {
     expect(events.filter((event) => event === 'cleared')).toHaveLength(1);
 
     resetDraft('下一句先写在这');
-    expect(submitter.isBusy()).toBe(true);
     deferred.resolve(true);
     await expect(running).resolves.toBe(true);
     expect(state).toMatchObject({ draft: '下一句先写在这', sending: false, error: null });
     expect(events.filter((event) => event === 'cleared')).toHaveLength(1);
-    expect(submitter.isBusy()).toBe(false);
+  });
+
+  it('does not write an error into the composer when the send throws after acceptance', async () => {
+    const { state, events, submitter, resetDraft } = createHarness();
+    const running = submitter.submit({ text: '写第一章', attachments: [FILE] }, async (_snapshot, accept) => {
+      accept();
+      resetDraft('运行中写的新草稿');
+      throw new Error('整轮运行中抛出的错误');
+    });
+    await expect(running).resolves.toBe(true);
+    expect(state).toMatchObject({ draft: '运行中写的新草稿', attachments: [], sending: false, error: null });
+    expect(events).not.toContain('error');
   });
 
   it('keeps the draft, unlocks input and reports the message when admission throws or returns false', async () => {

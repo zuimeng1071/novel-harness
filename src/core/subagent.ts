@@ -7,6 +7,7 @@ import { createKnowledgeTools } from './knowledge-tools.js';
 import { latestChapterFromDocuments } from './foreshadows.js';
 import { createRetryingFetch } from './retrying-fetch.js';
 import { createHarnessModel } from './model-http.js';
+import { repairNamespacedToolCall } from './tool-name-repair.js';
 import { buildTurnContext } from './prompts.js';
 import { createWritingTools, type WorkspaceBinding } from './tools.js';
 
@@ -168,6 +169,8 @@ export function createSubagentTool(options: SubagentToolOptions) {
               system: subagentSystemPrompt(task.role),
               prompt: `<task>\n${task.task}\n</task>\n\n${context}`,
               tools: readTools,
+              repairToolCall: async ({ toolCall, tools, error }) =>
+                repairNamespacedToolCall(toolCall, Object.keys(tools), error),
               stopWhen: isStepCount(SUBAGENT_MAX_STEPS),
               maxRetries: 0,
               ...(options.signal === undefined ? {} : { abortSignal: options.signal }),

@@ -29,8 +29,6 @@ export interface ComposerSubmitterPorts {
 }
 
 export interface ComposerSubmitter {
-  /** True from submit until the send's completion settles; no newer submission is admitted meanwhile. */
-  isBusy(): boolean;
   /** Submit one snapshot; resolves true when it was accepted. Concurrent calls are ignored. */
   submit(submission: ComposerSubmission, send: ComposerSend): Promise<boolean>;
 }
@@ -43,7 +41,6 @@ export interface ComposerSubmitter {
 export function createComposerSubmitter(ports: ComposerSubmitterPorts): ComposerSubmitter {
   let inFlight: object | null = null;
   return {
-    isBusy: () => inFlight !== null,
     async submit(submission, send) {
       if (inFlight !== null) return false;
       const flight = {};
@@ -59,7 +56,8 @@ export function createComposerSubmitter(ports: ComposerSubmitterPorts): Composer
         });
         return accepted;
       } catch (error) {
-        if (inFlight === flight && ports.isCurrent()) {
+        // 已被接受后整轮运行中的错误由发送链路自己提示；此时不再回写输入区。
+        if (!accepted && ports.isCurrent()) {
           ports.onError(error instanceof Error ? error.message : String(error));
         }
         return accepted;

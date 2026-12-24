@@ -787,7 +787,7 @@ export function SettingsDialog({ open, catalog, preferences, repo, onClose, onSa
       cacheControl: enabled,
       updatedAt: Date.now(),
     }));
-    setTestState(IDLE_TEST);
+    invalidateNetworkResults();
   }
 
   function choosePreset(presetId: string): void {

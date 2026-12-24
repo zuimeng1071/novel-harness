@@ -477,6 +477,10 @@ export function useHarness() {
     [currentSession, refreshSessions, running],
   );
 
+  /**
+   * 手动压缩当前会话上下文。`onAccepted` 在真正开始压缩（已占住运行令牌、进入 running）时调用。
+   * @returns 已开始压缩为 true（之后失败、被停止或被新一轮取代仍为 true）；未开始（未配置模型、正在运行等）为 false。
+   */
   const compactContext = useCallback(async (onAccepted?: () => void): Promise<boolean> => {
     const repo = repoRef.current;
     const session = currentSession;
@@ -954,12 +958,12 @@ export function useHarness() {
           }
           return executeTurn('请查看我上传的附件。', false, {
             pendingAttachments: attachments,
-            ...(onAccepted === undefined ? {} : { onAccepted }),
+            onAccepted,
           });
         }
         return executeTurn(planCommand.message, false, {
           pendingAttachments: attachments,
-          ...(onAccepted === undefined ? {} : { onAccepted }),
+          onAccepted,
         });
       }
       if (isCompact) {
@@ -984,12 +988,12 @@ export function useHarness() {
         return executeTurn(buildSkillInvocationPrompt(resolution.skill, invocation.rest), false, {
           pendingAttachments: attachments,
           userMetadata: { displayText: trimmed, invokedSkill: resolution.skill.name },
-          ...(onAccepted === undefined ? {} : { onAccepted }),
+          onAccepted,
         });
       }
       return executeTurn(text, false, {
         pendingAttachments: attachments,
-        ...(onAccepted === undefined ? {} : { onAccepted }),
+        onAccepted,
       });
     },
     [appendCommandNotice, compactContext, currentSession, executeTurn, modelConfigured, running, settings],

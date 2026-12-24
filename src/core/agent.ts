@@ -45,6 +45,7 @@ import {
 } from './context-config.js';
 import { createRetryingFetch } from './retrying-fetch.js';
 import { createHarnessModel, parseCustomHeaders } from './model-http.js';
+import { repairNamespacedToolCall } from './tool-name-repair.js';
 import { normalizeGenerationPreferences, type GenerationPreferences } from './preferences.js';
 import { buildTurnTelemetry, type UsageStepLike } from './usage.js';
 import { projectDialogueHistory } from './history-replay.js';
@@ -450,6 +451,9 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       system,
       messages: modelMessages,
       tools,
+      // 部分模型/中转会给工具名加命名空间（如 api:save_entity）；仅当去掉前缀后命中本轮已提供的工具才修复，未知工具照常报错。
+      repairToolCall: async ({ toolCall, tools, error }) =>
+        repairNamespacedToolCall(toolCall, Object.keys(tools), error),
       // 不按步骤数停止：显式使用“永不满足”的停止条件，让工具循环自然运行到模型不再调用工具或用户停止。
       stopWhen: isLoopFinished(),
       ...(preferences.autoCompact
