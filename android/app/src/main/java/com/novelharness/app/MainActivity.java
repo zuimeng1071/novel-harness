@@ -67,6 +67,11 @@ public class MainActivity extends BridgeActivity {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     /** 是否有会话正在运行；由 JS 的 BackgroundRunRuntime 在活动运行数变化时同步。 */
     private volatile boolean backgroundRunActive = false;
+    /**
+     * 应用是否真的在前台：后台保活时 dispatchWindowVisibilityChanged(VISIBLE) 会让页面误以为
+     * document.visibilityState=visible / hasFocus()，所以“是否正在看这个会话”必须由 Activity 生命周期说了算。
+     */
+    private volatile boolean appInForeground = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -108,6 +113,26 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         lastExitBackAtMs = 0L;
+        appInForeground = true;
+        notifyWebAppForeground();
+    }
+
+    @Override
+    public void onPause() {
+        appInForeground = false;
+        notifyWebAppForeground();
+        super.onPause();
+    }
+
+    /** 通知网页重新同步“真实前后台”（页面的事件不一定会在 workaround 之后再次触发）。 */
+    private void notifyWebAppForeground() {
+        WebView page = bridge == null ? null : bridge.getWebView();
+        if (page != null) {
+            page.evaluateJavascript(
+                "window.dispatchEvent(new Event('novel-app-foreground'))",
+                null
+            );
+        }
     }
 
     @Override
@@ -334,6 +359,12 @@ public class MainActivity extends BridgeActivity {
                     BACKGROUND_VISIBILITY_KICK_DELAY_MS
                 );
             }
+        }
+
+        /** 真实前后台状态（不受后台保活时 WebView 窗口可见性 workaround 的影响）。 */
+        @JavascriptInterface
+        public boolean isAppInForeground() {
+            return appInForeground;
         }
 
         /** 网页就绪后取走冷启动通知的会话 id；只消费一次。 */

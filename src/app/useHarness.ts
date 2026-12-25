@@ -263,18 +263,33 @@ export function useHarness() {
     const instance = coordinator;
     if (instance === null) return;
     const syncVisibleState = (): void => {
+      const nativeForeground = window.__novelHost?.isAppInForeground?.();
+      const appVisible =
+        nativeForeground !== undefined
+          ? nativeForeground
+          : typeof document === 'undefined'
+            ? true
+            : document.visibilityState === 'visible';
+      const focused =
+        nativeForeground !== undefined
+          ? nativeForeground
+          : typeof document === 'undefined'
+            ? true
+            : document.hasFocus();
       instance.setVisibleState({
         activeSessionId: activeSessionIdRef.current,
-        appVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
-        focused: typeof document === 'undefined' ? true : document.hasFocus(),
+        appVisible,
+        focused,
       });
     };
     syncVisibleState();
     document.addEventListener('visibilitychange', syncVisibleState);
+    window.addEventListener('novel-app-foreground', syncVisibleState);
     window.addEventListener('focus', syncVisibleState);
     window.addEventListener('blur', syncVisibleState);
     return () => {
       document.removeEventListener('visibilitychange', syncVisibleState);
+      window.removeEventListener('novel-app-foreground', syncVisibleState);
       window.removeEventListener('focus', syncVisibleState);
       window.removeEventListener('blur', syncVisibleState);
     };

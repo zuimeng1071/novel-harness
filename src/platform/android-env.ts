@@ -12,6 +12,8 @@ interface AndroidHostInsets {
   setBackIntercept?: (active: boolean) => void;
   /** 有 / 没有正在运行的会话：原生据此在后台期间保持 WebView 被视为可见，避免长后台挂起 JS。 */
   setBackgroundRunActive?: (active: boolean) => void;
+  /** 真实前后台状态（不受后台保活时 WebView 可见性 workaround 影响）；仅 Android 壳提供。 */
+  isAppInForeground?: () => boolean;
   /**
    * 冷启动时用户点按了完成通知：返回通知 extra 里的 sessionId 并清空原生暂存；
    * 没有待处理的通知时返回空串。仅 Android 壳提供。
