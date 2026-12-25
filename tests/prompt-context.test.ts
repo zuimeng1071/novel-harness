@@ -25,6 +25,21 @@ describe('prompt priority and contract', () => {
     expect(system).toContain('当前技能：长篇');
   });
 
+  it('teaches the default webnovel paragraph rhythm in every mode', () => {
+    const modes = [null, 'idea', 'framework', 'short', 'long'] as const;
+    for (const mode of modes) {
+      const system = buildSystemPrompt(mode);
+      expect(system).toContain('## 分段');
+      expect(system).toContain('20–40 字');
+      expect(system).toContain('约 90% 的段落');
+      expect(system).toContain('对白独立成段');
+      expect(system).toContain('不同说话人的发言各自成段');
+      expect(system).toContain('超过 60 字的长段只留给');
+      expect(system).toContain('“你来了。”');
+      expect(system).toContain('“路上没出事吧？”');
+    }
+  });
+
   it('keeps the compacted summary as reference and defers to the current author request', () => {
     const system = buildSystemPrompt('short', '【作者写作要求与禁止项】不要使用第一人称。');
     expect(system).toContain('此前对话摘要');

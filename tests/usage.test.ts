@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runAgentTurn } from '../src/core/agent.js';
 import { buildTurnTelemetry, formatCompactTokens, formatRate, formatTps, summarizeSessionUsage } from '../src/core/usage.js';
-import type { ModelSettings, StoredMessage, TurnUsageTelemetry } from '../src/core/types.js';
+import type { ChatMessage, ModelSettings, StoredMessage, TurnUsageTelemetry } from '../src/core/types.js';
 import { createMemoryRepository } from '../src/store/memory.js';
 
 const encoder = new TextEncoder();
@@ -25,6 +25,34 @@ function plainStream(text: string, usage: Record<string, unknown>): Response {
     chunk({ role: 'assistant', content: text.slice(0, 4) }),
     chunk({ content: text.slice(4) }),
     chunk({}, 'stop'),
+    usageChunk(usage),
+  ];
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const event of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      controller.close();
+    },
+  });
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+function toolStreamWithUsage(
+  name: string,
+  args: Record<string, unknown>,
+  usage: Record<string, unknown>,
+): Response {
+  const serialized = JSON.stringify(args);
+  const events = [
+    chunk({
+      role: 'assistant',
+      content: null,
+      tool_calls: [
+        { index: 0, id: `call_${name}`, type: 'function', function: { name, arguments: '' } },
+      ],
+    }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: serialized } }] }),
+    chunk({}, 'tool_calls'),
     usageChunk(usage),
   ];
   const body = new ReadableStream<Uint8Array>({
@@ -146,6 +174,64 @@ describe('usage telemetry helpers', () => {
     });
     expect(usage?.responseTimeMs).toBeGreaterThanOrEqual(0);
   });
+
+  it('reports cumulative live usage after each model step and still saves the final total', async () => {
+    const repo = createMemoryRepository();
+    const session = await repo.createSession({ mode: null });
+    let call = 0;
+    const fetchImpl = (async () => {
+      call += 1;
+      if (call === 1) {
+        return toolStreamWithUsage('list_works', {}, {
+          prompt_tokens: 1000,
+          completion_tokens: 20,
+          total_tokens: 1020,
+          prompt_tokens_details: { cached_tokens: 400 },
+        });
+      }
+      return plainStream('已经看过作品列表。', {
+        prompt_tokens: 1200,
+        completion_tokens: 30,
+        total_tokens: 1230,
+      });
+    }) as typeof fetch;
+    const live: TurnUsageTelemetry[] = [];
+
+    const result = await runAgentTurn({
+      repo,
+      session,
+      userText: '看看现在有哪些作品',
+      settings,
+      fetchImpl,
+      onUsage: (usage) => {
+        if (usage !== null) live.push(usage);
+      },
+    });
+
+    expect(result.error).toBeNull();
+    expect(call).toBe(2);
+    expect(live).toHaveLength(2);
+    expect(live[0]).toMatchObject({
+      steps: 1,
+      inputTokens: 1000,
+      outputTokens: 20,
+      totalTokens: 1020,
+      cachedInputTokens: 400,
+    });
+    expect(live[1]).toMatchObject({
+      steps: 2,
+      inputTokens: 2200,
+      outputTokens: 50,
+      totalTokens: 2250,
+    });
+    const stored = (await repo.listMessages(session.id)).at(-1)!;
+    expect(stored.metadata?.usage).toMatchObject({
+      steps: 2,
+      inputTokens: 2200,
+      outputTokens: 50,
+      totalTokens: 2250,
+    });
+  });
 });
 
 describe('session usage summary', () => {
@@ -197,6 +283,112 @@ describe('session usage summary', () => {
       contextEstimated: false,
       hasReportedUsage: true,
     });
+  });
+
+  it('adds an in-flight assistant with cumulative live usage without changing persisted totals', () => {
+    const messages: StoredMessage[] = [
+      stored('u1', 'user', '写第一章', 1),
+      stored('a1', 'assistant', '第一章已保存。', 2, {
+        metadata: { status: 'done', usage: usageOne },
+      }),
+      stored('u2', 'user', '继续下一章', 3),
+    ];
+    const liveMessage: ChatMessage = {
+      id: 'live-a',
+      role: 'assistant',
+      parts: [
+        { type: 'step-start' },
+        { type: 'text', text: '下一章正在写。' },
+        { type: 'step-start' },
+        { type: 'reasoning', text: '想想下一段怎么接。' },
+      ],
+    };
+    const liveUsage: TurnUsageTelemetry = {
+      inputTokens: 1500,
+      outputTokens: 80,
+      totalTokens: 1580,
+      cachedInputTokens: 500,
+      reasoningTokens: 10,
+      steps: 2,
+      responseTimeMs: 2000,
+      tps: 40,
+      contextTokens: 1200,
+    };
+    const summary = summarizeSessionUsage(messages, {
+      contextWindowTokens: 128_000,
+      liveMessage,
+      liveUsage,
+    });
+    expect(summary).toMatchObject({
+      turns: 2,
+      steps: 4,
+      inputTokens: 3700,
+      outputTokens: 240,
+      totalTokens: 3940,
+      cachedInputTokens: 1700,
+      cacheHitRate: 45.9,
+      tps: 40,
+      contextTokens: 1200,
+      contextEstimated: false,
+      hasReportedUsage: true,
+    });
+    expect(messages).toHaveLength(3);
+  });
+
+  it('counts an in-flight goal round and estimates live steps before usage is reported', () => {
+    const messages: StoredMessage[] = [
+      stored('u1', 'user', '起点', 1),
+      stored('a1', 'assistant', '好。', 2, { metadata: { status: 'done', usage: usageOne } }),
+    ];
+    const liveMessage: ChatMessage = {
+      id: 'live-b',
+      role: 'assistant',
+      parts: [
+        { type: 'step-start' },
+        { type: 'text', text: '正在继续。' },
+      ],
+    };
+    const summary = summarizeSessionUsage(messages, {
+      contextWindowTokens: 128_000,
+      liveUserTurn: true,
+      liveMessage,
+    });
+    expect(summary.turns).toBe(2);
+    expect(summary.steps).toBe(3);
+    expect(summary.totalTokens).toBe(2360);
+    expect(summary.contextTokens).toBeGreaterThan(1400);
+    expect(summary.contextEstimated).toBe(false);
+    expect(summary.hasReportedUsage).toBe(true);
+  });
+
+  it('counts a step that has started before its usage is reported', () => {
+    const liveMessage: ChatMessage = {
+      id: 'live-c',
+      role: 'assistant',
+      parts: [
+        { type: 'step-start' },
+        { type: 'text', text: '第一步。' },
+        { type: 'step-start' },
+        { type: 'reasoning', text: '第二步正在想。' },
+      ],
+    };
+    const summary = summarizeSessionUsage([stored('u1', 'user', '写', 1)], {
+      contextWindowTokens: 128_000,
+      liveMessage,
+      liveUsage: {
+        inputTokens: 100,
+        outputTokens: 10,
+        totalTokens: 110,
+        cachedInputTokens: 0,
+        reasoningTokens: 0,
+        steps: 1,
+        responseTimeMs: 500,
+        tps: 20,
+        contextTokens: 110,
+      },
+    });
+    expect(summary.steps).toBe(2);
+    expect(summary.totalTokens).toBe(110);
   });
 
   it('falls back to character estimates for legacy messages without token usage', () => {

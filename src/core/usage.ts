@@ -1,7 +1,7 @@
 import { isUiOnlyNotice, messagesAfterCutoff } from './compaction.js';
 import { estimateVisibleContextTokens } from './history.js';
 import { cachedTokensFromUsage, reasoningTokensFromUsage } from './reasoning.js';
-import type { StoredMessage, TurnUsageTelemetry } from './types.js';
+import type { ChatMessage, StoredMessage, TurnUsageTelemetry } from './types.js';
 
 export interface UsageStepLike {
   usage?: {
@@ -95,10 +95,15 @@ export interface SessionUsageOptions {
   contextSummary?: string;
   /** 最近一次压缩的时间；早于等于它的 usage 锚点已过期，不再可信。 */
   contextCompactedAt?: number;
+  /** 流式中尚未落库的当前助手消息；用于步数估计与上下文估算。 */
+  liveMessage?: ChatMessage | null;
+  /** 本轮已完成步骤的累计用量；只用于运行中的实时显示，不写库。 */
+  liveUsage?: TurnUsageTelemetry | null;
+  /** 运行中有一条尚未进入 messages 的当前用户消息（如目标自动续行）时，轮数补一。 */
+  liveUserTurn?: boolean;
 }
 
-function estimatedStepsOf(message: StoredMessage): number {
-  const parts = message.parts ?? [];
+function estimatedStepsOfParts(parts: readonly unknown[]): number {
   const stepStarts = parts.filter((part) => (part as { type?: string }).type === 'step-start').length;
   if (stepStarts > 0) return stepStarts;
   const toolCallIds = new Set<string>();
@@ -112,11 +117,53 @@ function estimatedStepsOf(message: StoredMessage): number {
   return parts.length === 0 ? 0 : 1 + toolCallIds.size;
 }
 
+function estimatedStepsOf(message: StoredMessage): number {
+  return estimatedStepsOfParts(message.parts ?? []);
+}
+
+/** 把运行中的助手消息／实时用量／目标轮用户投影成仅用于聚合的内存消息，绝不写库。 */
+function buildLiveUsageMessages(options: SessionUsageOptions): StoredMessage[] {
+  const liveMessages: StoredMessage[] = [];
+  if (options.liveUserTurn === true) {
+    liveMessages.push({
+      id: '__live_user__',
+      sessionId: '',
+      role: 'user',
+      parts: [],
+      createdAt: 0,
+    });
+  }
+  const liveMessage = options.liveMessage ?? null;
+  const liveUsage = options.liveUsage ?? null;
+  if (liveMessage !== null || liveUsage !== null) {
+    liveMessages.push({
+      id: liveMessage?.id ?? '__live_assistant__',
+      sessionId: '',
+      role: 'assistant',
+      parts: liveMessage?.parts ?? [],
+      metadata: {
+        ...(liveMessage?.metadata ?? {}),
+        status: 'done',
+        ...(liveUsage === null ? {} : { usage: liveUsage }),
+      },
+      createdAt: 0,
+    });
+  }
+  return liveMessages;
+}
+
 /** 从当前会话消息聚合底部状态栏数据；只读、不修改消息。 */
 export function summarizeSessionUsage(
   messages: readonly StoredMessage[],
   options: SessionUsageOptions,
 ): SessionUsageSummary {
+  const liveMessage = options.liveMessage ?? null;
+  const liveUsage = options.liveUsage ?? null;
+  const liveMessages = buildLiveUsageMessages(options);
+  const effectiveMessages: readonly StoredMessage[] =
+    liveMessages.length === 0 ? messages : [...messages, ...liveMessages];
+  const liveEstimatedSteps =
+    liveMessage === null ? 0 : estimatedStepsOfParts(liveMessage.parts ?? []);
   let turns = 0;
   let steps = 0;
   let inputTokens = 0;
@@ -124,7 +171,7 @@ export function summarizeSessionUsage(
   let totalTokens = 0;
   let cachedInputTokens = 0;
   let tps: number | null = null;
-  for (const message of messages) {
+  for (const message of effectiveMessages) {
     if (message.role === 'user') {
       turns += 1;
       continue;
@@ -142,7 +189,9 @@ export function summarizeSessionUsage(
       steps += estimatedStepsOf(message);
     }
   }
-  const visible = messagesAfterCutoff(messages, {
+  // 已上报的 usage.steps 只含完成的步骤；当前进行中的 step-start 也要即时计入步数。
+  if (liveUsage !== null) steps += Math.max(0, liveEstimatedSteps - liveUsage.steps);
+  const visible = messagesAfterCutoff(effectiveMessages, {
     ...(options.contextCutoffMessageId === undefined ? {} : { contextCutoffMessageId: options.contextCutoffMessageId }),
   });
   const contextEstimate = estimateVisibleContextTokens(visible, {

@@ -60,6 +60,7 @@ import type {
   StoredAttachment,
   StoredDocument,
   StoredMessage,
+  TurnUsageTelemetry,
   Work,
 } from '../core/types.js';
 import { summarizeSessionUsage } from '../core/usage.js';
@@ -68,6 +69,7 @@ import { resolvePlatformFetch, resolvePlatformRequestFetch } from '../platform/f
 import { seedBuiltinSkills } from '../core/skills.js';
 import { normalizeContextWindowTokens } from '../core/context-config.js';
 import { loadWorkspaceSnapshot, type WorkspaceRefreshResult } from './workspace-refresh.js';
+import { finishedToolCallIds } from './live-progress.js';
 import {
   normalizeWebSearchSettings,
   WEB_SEARCH_PLUGIN_ID,
@@ -145,6 +147,8 @@ export function useHarness() {
   const messagesRef = useRef<StoredMessage[]>([]);
   const hasOlderRef = useRef(false);
   const loadingOlderRef = useRef(false);
+  const liveFinishedToolsRef = useRef<Set<string>>(new Set());
+  const liveWorkspaceQueueRef = useRef<Promise<void>>(Promise.resolve());
   /** 当前内存草稿（尚未落库）；落库或切换会话后置空。 */
   const draftSessionRef = useRef<Session | null>(null);
   const currentSessionRef = useRef<Session | null>(null);
@@ -172,10 +176,13 @@ export function useHarness() {
   const [promptOverrides, setPromptOverrides] = useState<PromptOverrides>({});
   const [running, setRunning] = useState(false);
   const [liveMessage, setLiveMessage] = useState<ChatMessage | null>(null);
+  const [liveUsage, setLiveUsage] = useState<TurnUsageTelemetry | null>(null);
+  const [liveUserTurn, setLiveUserTurn] = useState(false);
   const [runStatus, setRunStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [canRetry, setCanRetry] = useState(false);
   const [messageCount, setMessageCount] = useState(0);
+  const [workspaceRefreshTick, setWorkspaceRefreshTick] = useState(0);
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderLoadError, setOlderLoadError] = useState<string | null>(null);
@@ -194,6 +201,9 @@ export function useHarness() {
   const clearLiveMessage = useCallback((): void => {
     cancelPendingLiveFrame();
     setLiveMessage(null);
+    setLiveUsage(null);
+    setLiveUserTurn(false);
+    liveFinishedToolsRef.current.clear();
   }, [cancelPendingLiveFrame]);
 
   const publishLiveMessage = useCallback((runToken: number, message: ChatMessage | null): void => {
@@ -234,6 +244,62 @@ export function useHarness() {
       setMessageCount(latest.total);
     },
     [],
+  );
+
+  const refreshWorkspaceData = useCallback(async (): Promise<WorkspaceRefreshResult> => {
+    const repo = repoRef.current;
+    const current = currentSessionRef.current;
+    if (repo === null || current === null) return { workspaceId: null, documents: [], applied: false };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const token = loadTokenRef.current;
+      const version = workspaceDataVersionRef.current;
+      const snapshot = await loadWorkspaceSnapshot(repo, current);
+      if (token !== loadTokenRef.current || currentSessionRef.current?.id !== current.id) {
+        return { workspaceId: snapshot.workspaceId, documents: snapshot.documents, applied: false };
+      }
+      if (version !== workspaceDataVersionRef.current) continue;
+      workspaceDataVersionRef.current += 1;
+      setWorks(snapshot.works);
+      setSessions(snapshot.sessions);
+      if (snapshot.session !== null) {
+        currentSessionRef.current = snapshot.session;
+        setCurrentSession((previous) => (previous?.id === current.id ? snapshot.session : previous));
+      }
+      setDocuments(snapshot.documents);
+      return { workspaceId: snapshot.workspaceId, documents: snapshot.documents, applied: true };
+    }
+    return { workspaceId: current.workspaceId, documents: [], applied: false };
+  }, []);
+
+  const queueLiveWorkspaceRefresh = useCallback(
+    (runToken: number): void => {
+      liveWorkspaceQueueRef.current = liveWorkspaceQueueRef.current
+        .then(async () => {
+          if (runToken !== runTokenRef.current) return;
+          const result = await refreshWorkspaceData();
+          if (runToken !== runTokenRef.current) return;
+          if (result.applied !== false) setWorkspaceRefreshTick((value) => value + 1);
+        })
+        .catch(() => {
+          // 生成中的辅助刷新失败不打断对话；整轮结束时仍会做一次最终刷新兜底。
+        });
+    },
+    [refreshWorkspaceData],
+  );
+
+  const handleLiveMessage = useCallback(
+    (runToken: number, message: ChatMessage): void => {
+      publishLiveMessage(runToken, message);
+      if (runToken !== runTokenRef.current) return;
+      let hasNewCompletion = false;
+      for (const toolCallId of finishedToolCallIds(message.parts)) {
+        if (liveFinishedToolsRef.current.has(toolCallId)) continue;
+        liveFinishedToolsRef.current.add(toolCallId);
+        hasNewCompletion = true;
+      }
+      if (hasNewCompletion) queueLiveWorkspaceRefresh(runToken);
+    },
+    [publishLiveMessage, queueLiveWorkspaceRefresh],
   );
 
   const patchDraftSession = useCallback((sessionId: string, patch: UpdateSessionPatch): void => {
@@ -798,6 +864,7 @@ export function useHarness() {
       abortRef.current = controller;
       setRunning(true);
       clearLiveMessage();
+      setLiveUserTurn(true);
       setRunStatus(null);
       setError(null);
       setCanRetry(false);
@@ -820,10 +887,13 @@ export function useHarness() {
           signal: controller.signal,
           userMetadata: { goalRound: roundNo, goalRoundMax: updatedGoal.maxGoalRounds },
           onUpdate: (message) => {
-            publishLiveMessage(runToken, message);
+            if (message !== null) handleLiveMessage(runToken, message);
           },
           onStatus: (text) => {
             if (runToken === runTokenRef.current) setRunStatus(text);
+          },
+          onUsage: (usage) => {
+            if (runToken === runTokenRef.current) setLiveUsage(usage);
           },
         });
         if (runToken !== runTokenRef.current) return;
@@ -872,6 +942,7 @@ export function useHarness() {
         workspaceDataVersionRef.current += 1;
         setDocuments(docs);
         setWorks(nextWorks);
+        setWorkspaceRefreshTick((value) => value + 1);
         await mergeLatestForSession(repo, sessionId, { dropOptimistic: true, runToken });
       } catch (caught) {
         if (runToken === runTokenRef.current) {
@@ -1020,10 +1091,13 @@ export function useHarness() {
           requestFetchImpl: resolvePlatformRequestFetch(),
           signal: controller.signal,
           onUpdate: (message) => {
-            publishLiveMessage(runToken, message);
+            if (message !== null) handleLiveMessage(runToken, message);
           },
           onStatus: (text) => {
             if (runToken === runTokenRef.current) setRunStatus(text);
+          },
+          onUsage: (usage) => {
+            if (runToken === runTokenRef.current) setLiveUsage(usage);
           },
         });
         if (runToken !== runTokenRef.current) return false;
@@ -1046,6 +1120,7 @@ export function useHarness() {
         setSessions(list);
         setCurrentSession(fresh);
         setWorks(nextWorks);
+        setWorkspaceRefreshTick((value) => value + 1);
         await mergeLatestForSession(repo, session.id, { dropOptimistic: true, runToken });
         if (result.error !== null) {
           setError(result.error);
@@ -1346,30 +1421,9 @@ export function useHarness() {
     setSessions(await repo.listSessions());
     setCurrentSession((previous) => (previous?.id === id ? fresh : previous));
   }, [currentSession?.id]);
-  const refreshWorkspaceData = useCallback(async (): Promise<WorkspaceRefreshResult> => {
-    const repo = repoRef.current;
-    const current = currentSessionRef.current;
-    if (repo === null || current === null) return { workspaceId: null, documents: [], applied: false };
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const token = loadTokenRef.current;
-      const version = workspaceDataVersionRef.current;
-      const snapshot = await loadWorkspaceSnapshot(repo, current);
-      if (token !== loadTokenRef.current || currentSessionRef.current?.id !== current.id) {
-        return { workspaceId: snapshot.workspaceId, documents: snapshot.documents, applied: false };
-      }
-      if (version !== workspaceDataVersionRef.current) continue;
-      workspaceDataVersionRef.current += 1;
-      setWorks(snapshot.works);
-      setSessions(snapshot.sessions);
-      if (snapshot.session !== null) {
-        currentSessionRef.current = snapshot.session;
-        setCurrentSession((previous) => (previous?.id === current.id ? snapshot.session : previous));
-      }
-      setDocuments(snapshot.documents);
-      return { workspaceId: snapshot.workspaceId, documents: snapshot.documents, applied: true };
-    }
-    return { workspaceId: current.workspaceId, documents: [], applied: false };
-  }, []);
+  const liveMessagePersisted =
+    running && liveMessage !== null && messages.some((message) => message.id === liveMessage.id);
+  const liveAssistantActive = running && (liveMessage === null ? liveUsage !== null : !liveMessagePersisted);
   const usageSummary = useMemo(
     () =>
       summarizeSessionUsage(messages, {
@@ -1381,6 +1435,9 @@ export function useHarness() {
         ...(currentSession?.contextCompactedAt === undefined
           ? {}
           : { contextCompactedAt: currentSession.contextCompactedAt }),
+        ...(liveAssistantActive && liveMessage !== null ? { liveMessage } : {}),
+        ...(liveAssistantActive && liveUsage !== null ? { liveUsage } : {}),
+        ...(running && liveUserTurn && !liveMessagePersisted ? { liveUserTurn: true } : {}),
       }),
     [
       messages,
@@ -1388,6 +1445,12 @@ export function useHarness() {
       currentSession?.contextCutoffMessageId,
       currentSession?.contextSummary,
       currentSession?.contextCompactedAt,
+      running,
+      liveMessage,
+      liveUsage,
+      liveUserTurn,
+      liveMessagePersisted,
+      liveAssistantActive,
     ],
   );
 
@@ -1420,6 +1483,7 @@ export function useHarness() {
       currentSession?.goal !== undefined &&
       armedGoalIdsRef.current.has(currentSession.goal.id),
     liveMessage,
+    workspaceRefreshTick,
     runStatus,
     error,
     canRetry,

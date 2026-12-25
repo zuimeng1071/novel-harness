@@ -171,6 +171,7 @@ export function App() {
                 onClose={() => h.setWorkspaceOpen(false)}
                 onChanged={h.handleDocumentsChanged}
                 onRefresh={h.refreshWorkspaceData}
+                refreshTick={h.workspaceRefreshTick}
               />
             )}
           </>

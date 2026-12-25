@@ -67,6 +67,8 @@ interface WorkspacePanelProps {
   onClose: () => void;
   onChanged: (documents: StoredDocument[]) => void;
   onRefresh: () => Promise<WorkspaceRefreshResult>;
+  /** 生成中的作品数据版本信号；递增且面板打开、无未保存草稿时静默刷新详情。 */
+  refreshTick?: number;
 }
 
 type WorkspaceTab = 'docs' | 'entities' | 'foreshadows' | 'review' | 'context';
@@ -102,6 +104,7 @@ const CONTEXT_SUB_TABS: ReadonlyArray<{ id: ContextSubTab; label: string }> = [
   { id: 'manifest', label: '本轮清单' },
 ];
 const REFRESH_NOTICE_TIMEOUT_MS = 2600;
+type RefreshReason = 'open' | 'manual' | 'focus' | 'live';
 
 const ENTITY_KIND_RANK = new Map(ENTITY_KINDS.map((kind, index) => [kind, index]));
 
@@ -190,11 +193,12 @@ export function WorkspacePanel({
   workTitle,
   documents,
   repo,
-    session,
+  session,
   onSessionUpdated,
   onClose,
   onChanged,
   onRefresh,
+  refreshTick = 0,
 }: WorkspacePanelProps) {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -254,8 +258,12 @@ export function WorkspacePanel({
   const closingRef = useRef(false);
   const refreshAttemptRef = useRef(0);
   const refreshBusyRef = useRef(false);
+  const liveRefreshPendingRef = useRef(false);
+  const performRefreshRef = useRef<(reason: RefreshReason) => Promise<void>>(async () => {});
   const sessionIdRef = useRef<string | undefined>(session?.id);
   sessionIdRef.current = session?.id;
+  const openRef = useRef(open);
+  openRef.current = open;
   const dirty = draft !== baseline;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
@@ -301,8 +309,11 @@ export function WorkspacePanel({
   selectedRef.current = selected;
 
   const performRefresh = useCallback(
-    async (reason: 'open' | 'manual' | 'focus'): Promise<void> => {
-      if (refreshBusyRef.current) return;
+    async (reason: RefreshReason): Promise<void> => {
+      if (refreshBusyRef.current) {
+        if (reason === 'live') liveRefreshPendingRef.current = true;
+        return;
+      }
       if (reason !== 'manual' && dirtyRef.current) return;
       let discardedDraft = false;
       if (reason === 'manual' && dirtyRef.current) {
@@ -323,7 +334,7 @@ export function WorkspacePanel({
         }
         if (attempt !== refreshAttemptRef.current || sessionIdRef.current !== sessionId) return;
         if (result.applied === false) {
-          if (reason !== 'focus') {
+          if (reason !== 'focus' && reason !== 'live') {
             setRefreshNotice({ kind: 'error', text: '刷新失败：作品数据正在更新，请稍后重试' });
           }
           return;
@@ -345,15 +356,26 @@ export function WorkspacePanel({
         if (reason === 'manual') setRefreshNotice({ kind: 'success', text: '已刷新作品数据' });
       } catch (error) {
         if (attempt === refreshAttemptRef.current && sessionIdRef.current === sessionId) {
-          setRefreshNotice({
-            kind: 'error',
-            text: `${reason === 'focus' ? '自动刷新失败' : '刷新失败'}：${error instanceof Error ? error.message : String(error)}`,
-          });
+          if (reason !== 'live') {
+            // 生成中的自动刷新失败不打扰作者；整轮结束仍有最终刷新兜底。
+            setRefreshNotice({
+              kind: 'error',
+              text: `${reason === 'focus' ? '自动刷新失败' : '刷新失败'}：${error instanceof Error ? error.message : String(error)}`,
+            });
+          }
         }
       } finally {
         if (attempt === refreshAttemptRef.current) {
           refreshBusyRef.current = false;
           setRefreshing(false);
+          if (liveRefreshPendingRef.current) {
+            liveRefreshPendingRef.current = false;
+            if (openRef.current) {
+              window.setTimeout(() => {
+                void performRefreshRef.current('live');
+              }, 0);
+            }
+          }
         }
       }
     },
@@ -361,9 +383,14 @@ export function WorkspacePanel({
   );
 
   useEffect(() => {
+    performRefreshRef.current = performRefresh;
+  }, [performRefresh]);
+
+  useEffect(() => {
     if (open) return;
     refreshAttemptRef.current += 1;
     refreshBusyRef.current = false;
+    liveRefreshPendingRef.current = false;
     setRefreshing(false);
     setRefreshNotice(null);
   }, [open]);
@@ -373,6 +400,17 @@ export function WorkspacePanel({
     setRefreshNotice(null);
     void performRefresh('open');
   }, [open, performRefresh]);
+
+  const lastRefreshTickRef = useRef(refreshTick);
+  useEffect(() => {
+    if (!open) {
+      lastRefreshTickRef.current = refreshTick;
+      return;
+    }
+    if (refreshTick === lastRefreshTickRef.current) return;
+    lastRefreshTickRef.current = refreshTick;
+    void performRefresh('live');
+  }, [open, refreshTick, performRefresh]);
 
   useEffect(() => {
     if (!open) return undefined;

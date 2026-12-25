@@ -90,6 +90,8 @@ export interface RunAgentTurnInput {
   onUpdate?: (message: ChatMessage | null) => void;
   /** 连接、重试、自动压缩等临时状态；传 null 表示恢复按步骤显示。 */
   onStatus?: (text: string | null) => void;
+  /** 每个模型步骤结束时回调截至当前步的累计用量（仅实时显示；最终仍以落库的 usage 为准）。 */
+  onUsage?: (usage: TurnUsageTelemetry | null) => void;
   now?: () => number;
   /** 重试上一条失败的用户消息：不重复落库、不重复插入对话气泡。 */
   retryLastUser?: boolean;
@@ -503,6 +505,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   let aborted = false;
   let retries = 0;
   let usage: TurnUsageTelemetry | null = null;
+  const liveSteps: UsageStepLike[] = [];
   let retryStatusVisible = false;
   const messageId = newId('msg');
   const assistantCreatedAt = Math.max(now(), latestMessageAt + 1);
@@ -587,6 +590,10 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           }
         : {}),
       maxRetries: 0,
+      onStepEnd: (stepResult) => {
+        liveSteps.push(stepResult as unknown as UsageStepLike);
+        input.onUsage?.(buildTurnTelemetry(liveSteps));
+      },
       ...(input.signal === undefined ? {} : { abortSignal: input.signal }),
       onError: ({ error: streamError }) => {
         if (error === null && !isAbort(streamError)) error = describeError(streamError);
