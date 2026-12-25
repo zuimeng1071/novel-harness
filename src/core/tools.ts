@@ -46,7 +46,15 @@ import {
 import { checkChapterLedger } from './gates.js';
 import { acceptReviewAnnotation, ignoreReviewAnnotation } from './review-actions.js';
 import { rollbackChapterSnapshot } from './snapshot-actions.js';
-import { deleteDocumentByPath, editDocumentText } from './document-actions.js';
+import {
+  checkDocumentWrite,
+  deleteDocumentByPath,
+  editDocumentText,
+  observeDocument,
+  writeDocumentGuarded,
+  type DocumentActionResult,
+  type DocumentObservations,
+} from './document-actions.js';
 import { ToolRefusalError } from './tool-errors.js';
 import {
   chapterDuplicateNote,
@@ -150,6 +158,11 @@ export interface WorkspaceBinding {
   workspaceId: string | null;
   /** 计划模式激活时写操作（含新建/切换作品）被拒绝。 */
   planModeActive?: boolean;
+  /**
+   * 本轮运行的文档观察表（作品 id + 路径 → 读到的 updatedAt）。
+   * runAgentTurn 每次运行新建一张；不传时由工具集自己建一张（测试/独立工具集用）。
+   */
+  documentObservations?: DocumentObservations;
 }
 
 /**
@@ -162,6 +175,9 @@ export function createWritingTools(
   binding: WorkspaceBinding,
   vector?: VectorToolOptions,
 ) {
+  // 每轮运行一张观察表：本轮 read_document 成功登记，写入成功后更新，轮末随闭包丢弃。
+  const observations: DocumentObservations = binding.documentObservations ?? new Map<string, number>();
+
   function planModeRefusal(): string | null {
     return binding.planModeActive === true
       ? '无法执行：当前处于计划模式，不能写入或切换作品；请先通过 exit_plan_mode 提交计划并等待作者批准（或 /plan off 退出计划模式）。'
@@ -201,23 +217,19 @@ export function createWritingTools(
     return `无法写入第 ${chapterNo} 章：第 ${previous.no} 章（${previous.doc.path}）写完后还没有更新账本。请先补记来源第 ${previous.no} 章的长期记忆（write_chapter 重写该章时带 memoryUpdates，或调用 record_story_memory），或更新 memory/continuity.md 且有新内容，再继续写下一章。`;
   }
 
-  async function saveDocument(pathInput: string, content: string, title?: string): Promise<StoredDocument> {
+  /**
+   * 代理整篇写入（write_document / save_chapter_outline 共用）：必须过先读后写闸门，
+   * 覆盖章节旧稿前自动快照，新建不存在文档直接允许。失败返回可读拒绝文案且不改数据。
+   */
+  async function saveDocument(pathInput: string, content: string, title?: string): Promise<DocumentActionResult> {
     const id = await workspaceId();
     const path = normalizeDocumentPathOrRefuse(pathInput);
     if (content.trim() === '') {
       throw new ToolRefusalError('文档内容不能为空');
     }
-      const now = Date.now();
-      const existing = await repo.getDocument(id, path);
-      if (existing !== null && chapterNumberFromPath(path) !== null && existing.content !== content) {
-        await createChapterSnapshot(repo, {
-          workId: id,
-          doc: existing,
-          reason: '覆盖旧稿前自动快照',
-          at: now,
-        });
-      }
-      const document: StoredDocument = {
+    const now = Date.now();
+    const existing = await repo.getDocument(id, path);
+    const document: StoredDocument = {
       workspaceId: id,
       path,
       title: title ?? titleFromPath(path),
@@ -225,8 +237,16 @@ export function createWritingTools(
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
-    await repo.putDocument(document);
-    return document;
+    return writeDocumentGuarded(repo, id, observations, document, async (current) => {
+      if (current !== null && chapterNumberFromPath(path) !== null && current.content !== content) {
+        await createChapterSnapshot(repo, {
+          workId: id,
+          doc: current,
+          reason: '覆盖旧稿前自动快照',
+          at: now,
+        });
+      }
+    });
   }
 
   async function formatWorkLine(work: Work, currentId: string | null): Promise<string> {
@@ -329,6 +349,8 @@ export function createWritingTools(
           const available = docs.slice(0, 20).map((item) => item.path).join('、');
           throw new ToolRefusalError(`找不到文档 ${path}${available === '' ? '' : `。现有文档：${available}`}`);
         }
+        // 本轮读过即登记版本：之后改写这份文档要能对得上这个 updatedAt。
+        observeDocument(observations, id, doc);
         const lines = doc.content.split('\n');
         const startLine = offset ?? 1;
         const lineCount = limit ?? 400;
@@ -652,7 +674,7 @@ export function createWritingTools(
     }),
 
     accept_review_annotation: tool({
-      description: `接受一条待处理审稿批注并把建议改法写回正文（只有作者明确要求接受该条时才调用；一次一条）。会重新校验原文证据仍存在；修改前自动留存正文快照并写事件，可再用 rollback_chapter 撤销；同时平移同文档其它待处理批注的偏移。原文已变化/不唯一时拒绝且不改正文。`,
+      description: `接受一条待处理审稿批注并把建议改法写回正文（只有作者明确要求接受该条时才调用；一次一条）。改正文前本轮必须先用 read_document 读过这份文档（其他会话改过会拒绝并提示重读）。会重新校验原文证据仍存在；修改前自动留存正文快照并写事件，可再用 rollback_chapter 撤销；同时平移同文档其它待处理批注的偏移。原文已变化/不唯一时拒绝且不改正文。`,
       inputSchema: z.object({
         annotationId: z.string().min(1).max(80).describe('审稿批注 id'),
       }),
@@ -660,7 +682,7 @@ export function createWritingTools(
         const refusal = planModeRefusal();
         if (refusal !== null) return refusal;
         const workId = await workspaceId();
-        return (await acceptReviewAnnotation(repo, workId, annotationId)).message;
+        return (await acceptReviewAnnotation(repo, workId, annotationId, Date.now(), observations)).message;
       },
     }),
 
@@ -678,7 +700,7 @@ export function createWritingTools(
     }),
 
     apply_deai_rewrite: tool({
-      description: `提交去 AI 味/去机器腔后的整章修订稿并执行保真门禁（只有原稿已保存、且确实要在保留事实的前提下改写整章时调用；先加载适用的去 AI 味 Skill 作为指引）。自动校验：字数比例 ${Math.round(FIDELITY_MIN_WORD_RATIO * 100)}%–${Math.round(FIDELITY_MAX_WORD_RATIO * 100)}%、原稿阿拉伯数字事实不增不减、原稿中出现的设定卡人物名/别名不丢失、facts 指定事实逐字保留、章末钩子（最后一段末尾至多 160 字）逐字不变。全部通过才替换当前章正文，替换前自动留快照并可回滚；任一项失败则不写正文（原稿保持不变、不留快照）并返回失败清单。content 是整章纯正文，不要章节标题或 Markdown 标题。不要用它绕过普通写章；未通过时不要改用 write_chapter 静默覆盖原稿。`,
+      description: `提交去 AI 味/去机器腔后的整章修订稿并执行保真门禁（只有原稿已保存、且确实要在保留事实的前提下改写整章时调用；先加载适用的去 AI 味 Skill 作为指引；改前本轮必须先用 read_document 读过原稿，其他会话改过会拒绝并提示重读）。自动校验：字数比例 ${Math.round(FIDELITY_MIN_WORD_RATIO * 100)}%–${Math.round(FIDELITY_MAX_WORD_RATIO * 100)}%、原稿阿拉伯数字事实不增不减、原稿中出现的设定卡人物名/别名不丢失、facts 指定事实逐字保留、章末钩子（最后一段末尾至多 160 字）逐字不变。全部通过才替换当前章正文，替换前自动留快照并可回滚；任一项失败则不写正文（原稿保持不变、不留快照）并返回失败清单。content 是整章纯正文，不要章节标题或 Markdown 标题。不要用它绕过普通写章；未通过时不要改用 write_chapter 静默覆盖原稿。`,
       inputSchema: z.object({
         chapterNo: z.number().int().min(1).max(9999).describe('要改写的章节号（当前正文已保存）'),
         content: z.string().max(200_000).describe('去 AI 味后的整章修订正文全文（纯正文，不含章节标题）'),
@@ -717,6 +739,8 @@ export function createWritingTools(
         if (current === undefined) {
           return `无法改写：当前作品找不到第 ${chapterNo} 章的正文文档（chapters/NNN-*.md）；请先用 write_chapter 保存原稿。`;
         }
+        const gate = await checkDocumentWrite(repo, workId, observations, current.path);
+        if (!gate.ok) return gate.message;
         const title = current.title.replace(/^第\s*\d+\s*章\s*/, '');
         const revised = normalizeChapterBody(content, title);
         if (revised === '') return '改写未应用：修订正文为空（原稿保持不变，未写正文、未留快照）。';
@@ -759,7 +783,12 @@ export function createWritingTools(
           reason: '去 AI 味改写前自动快照',
           at: now,
         });
-        await repo.putDocument({ ...current, content: revised, updatedAt: now });
+        const written = await writeDocumentGuarded(repo, workId, observations, {
+          ...current,
+          content: revised,
+          updatedAt: now,
+        });
+        if (!written.ok) return written.message;
         await appendWorkEvent(repo, {
           workId,
           type: 'deai_rewrite_applied',
@@ -783,7 +812,7 @@ export function createWritingTools(
 
     write_document: tool({
       description:
-        '新建或整篇重写当前绑定作品的一份 Markdown 文档，用于保存脑洞、框架、大纲、人物/世界观设定、文风样本、章节摘要、连续性笔记、短篇正文等。只是小改动时优先用 edit_document（按原文精确替换，不用重写全文）；改前先用 read_document 读原文；整篇重写或新建才用本工具；确属废弃文档才用 delete_document 删除。',
+        '新建或整篇重写当前绑定作品的一份 Markdown 文档，用于保存脑洞、框架、大纲、人物/世界观设定、文风样本、章节摘要、连续性笔记、短篇正文等。只是小改动时优先用 edit_document（按原文精确替换，不用重写全文）；覆盖已有文档前本轮必须先用 read_document 读过原文（其他会话改过会拒绝并提示重读）；整篇重写或新建才用本工具；确属废弃文档才用 delete_document 删除。',
       inputSchema: z.object({
         path: z.string().describe('相对路径且以 .md 结尾，例如 ideas.md、framework.md、bible/characters.md、memory/summary-001.md、stories/标题.md'),
         content: z.string().describe('完整的 Markdown 文本内容（会整篇覆盖原文件）'),
@@ -794,32 +823,37 @@ export function createWritingTools(
           const normalizedPath = normalizeDocumentPathOrRefuse(path);
           const chapterNo = chapterNumberFromPath(normalizedPath);
           if (chapterNo !== null) {
+            // 先看闸门再看账本：未读的已有章节要优先拿到“先 read_document”的提示。
+            const gate = await checkDocumentWrite(repo, await workspaceId(), observations, normalizedPath);
+            if (!gate.ok) return gate.message;
             const ledgerRefusal = await newChapterLedgerRefusal(await workspaceId(), chapterNo);
             if (ledgerRefusal !== null) return ledgerRefusal;
           }
           const saved = await saveDocument(path, content);
-          const savedChapterNo = chapterNumberFromPath(saved.path);
-          const summaryChapterNo = chapterNumberOfSummaryDoc(saved.path);
+          if (!saved.ok || saved.document === undefined) return saved.message;
+          const savedDoc = saved.document;
+          const savedChapterNo = chapterNumberFromPath(savedDoc.path);
+          const summaryChapterNo = chapterNumberOfSummaryDoc(savedDoc.path);
           const workId = await workspaceId();
           if (savedChapterNo !== null) {
             await appendWorkEvent(repo, {
               workId,
               type: 'chapter_saved',
-              summary: `通过文档写入保存章节 ${saved.path}（${countChars(saved.content)} 字）`,
-              data: { path: saved.path, chapterNo: savedChapterNo, chars: countChars(saved.content) },
+              summary: `通过文档写入保存章节 ${savedDoc.path}（${countChars(savedDoc.content)} 字）`,
+              data: { path: savedDoc.path, chapterNo: savedChapterNo, chars: countChars(savedDoc.content) },
             });
-            return `已保存 ${saved.path}（${countChars(saved.content)} 字，整篇覆盖）。${await chapterDuplicateNote(repo, workId, savedChapterNo, vector)}`;
+            return `已保存 ${savedDoc.path}（${countChars(savedDoc.content)} 字，整篇覆盖）。${await chapterDuplicateNote(repo, workId, savedChapterNo, vector)}`;
           }
           if (summaryChapterNo !== null) {
-            return `已保存 ${saved.path}（${countChars(saved.content)} 字，整篇覆盖）。${await chapterDuplicateNote(repo, workId, summaryChapterNo, vector)}`;
+            return `已保存 ${savedDoc.path}（${countChars(savedDoc.content)} 字，整篇覆盖）。${await chapterDuplicateNote(repo, workId, summaryChapterNo, vector)}`;
           }
-          return `已保存 ${saved.path}（${countChars(saved.content)} 字，整篇覆盖）。${await syncVectorToolIndex(repo, workId, vector)}`;
+          return `已保存 ${savedDoc.path}（${countChars(savedDoc.content)} 字，整篇覆盖）。${await syncVectorToolIndex(repo, workId, vector)}`;
       },
     }),
 
     edit_document: tool({
       description:
-        '对当前绑定作品的一份 Markdown 文档做精确局部编辑：把恰好出现一次的 oldText 原样替换为 newText（支持多行，newText 可为空串表示删除该片段）。oldText 必须非空且在当前正文中恰好出现一次；找不到或出现多次都会拒绝且不改文档，此时先用 read_document 读清楚，再提供更长、唯一的上下文。替换后整篇为空会被拒绝，应改用 delete_document。修改章节正文前会自动留快照可回滚；非章节文档会记录作品事件。小改动优先用本工具，不要动辄整篇覆盖。',
+        '对当前绑定作品的一份 Markdown 文档做精确局部编辑：把恰好出现一次的 oldText 原样替换为 newText（支持多行，newText 可为空串表示删除该片段）。编辑已有文档前本轮必须先用 read_document 读过原文（其他会话改过会拒绝并提示重读）。oldText 必须非空且在当前正文中恰好出现一次；找不到或出现多次都会拒绝且不改文档，此时先用 read_document 读清楚，再提供更长、唯一的上下文。替换后整篇为空会被拒绝，应改用 delete_document。修改章节正文前会自动留快照可回滚；非章节文档会记录作品事件。小改动优先用本工具，不要动辄整篇覆盖。',
       inputSchema: z.object({
         path: z.string().max(160).describe('文档路径，例如 outline.md、chapters/001-启程.md'),
         oldText: z.string().describe('要替换的原文，必须非空且在文档中恰好出现一次（包括空白与换行逐字匹配）'),
@@ -829,7 +863,7 @@ export function createWritingTools(
         const refusal = planModeRefusal();
         if (refusal !== null) return refusal;
         const workId = await workspaceId();
-        const result = await editDocumentText(repo, workId, { path, oldText, newText });
+        const result = await editDocumentText(repo, workId, { path, oldText, newText }, observations);
         if (!result.ok) return result.message;
         const normalizedPath = normalizeDocumentPathOrRefuse(path);
         const chapterNo = chapterNumberFromPath(normalizedPath);
@@ -861,7 +895,7 @@ export function createWritingTools(
 
     save_chapter_outline: tool({
       description:
-        '写正文前保存/更新第 N 章的章纲契约到 outlines/NNN-标题.md（同章旧章纲文件会被替换）。核心事件 coreEvent 必填；POV、冲突/阻碍、反转/转折、爽点/回报、章末钩子、目标字数、关联伏笔均为可选——不需要的字段不要传（例如非爽文可不传 coolPoint），缺失即不进入契约。notes 可写场景节拍等补充 Markdown（不是正文）。保存后 get_story_context 准备该章时会自动带出本章契约；正文仍用 write_chapter 保存。',
+        '写正文前保存/更新第 N 章的章纲契约到 outlines/NNN-标题.md（同章旧章纲文件会被替换）。覆盖已有章纲前本轮必须先用 read_document 读过；新建章纲不需要。核心事件 coreEvent 必填；POV、冲突/阻碍、反转/转折、爽点/回报、章末钩子、目标字数、关联伏笔均为可选——不需要的字段不要传（例如非爽文可不传 coolPoint），缺失即不进入契约。notes 可写场景节拍等补充 Markdown（不是正文）。保存后 get_story_context 准备该章时会自动带出本章契约；正文仍用 write_chapter 保存。',
       inputSchema: z.object({
         chapterNo: z.number().int().min(1).max(9999).describe('章号，从 1 开始'),
         title: z.string().min(1).max(60).describe('章标题（不含“第 N 章”）'),
@@ -906,6 +940,9 @@ export function createWritingTools(
         if (!checked.ok) return `无法保存章纲：${checked.message}`;
         const id = await workspaceId();
         const path = chapterOutlinePath(chapterNo, checked.value.title ?? title);
+        // 归档旧章纲之前先过闸门：目标章纲本轮没读过就直接拒绝，不做半截归档。
+        const gate = await checkDocumentWrite(repo, id, observations, path);
+        if (!gate.ok) return gate.message;
         const docs = await listDocumentsOf(id);
         const archivedOutlines: string[] = [];
         const archivedAt = Date.now();
@@ -913,18 +950,21 @@ export function createWritingTools(
           if (outlineChapterNumberFromPath(doc.path) === chapterNo && doc.path !== path) {
             const baseName = doc.path.split('/').pop() ?? `outline-${chapterNo}.md`;
             const archivePath = `outlines/archive/${archivedAt}-${baseName}`;
-            await repo.putDocument({
+            const archived = await writeDocumentGuarded(repo, id, observations, {
               ...doc,
               path: archivePath,
               title: `旧章纲归档 · ${doc.title}`,
               updatedAt: archivedAt,
             });
+            if (!archived.ok) return `无法归档旧章纲 ${doc.path}：${archived.message}`;
             await repo.deleteDocument(id, doc.path);
             archivedOutlines.push(archivePath);
           }
         }
         const content = renderChapterOutlineMarkdown(checked.value, checked.notes);
         const saved = await saveDocument(path, content, `第 ${chapterNo} 章 章纲：${checked.value.title ?? title}`);
+        if (!saved.ok || saved.document === undefined) return saved.message;
+        const savedOutline = saved.document;
         const fields: string[] = ['核心事件'];
         if (checked.value.pov !== undefined) fields.push('POV');
         if (checked.value.conflict !== undefined) fields.push('冲突/阻碍');
@@ -936,17 +976,17 @@ export function createWritingTools(
         await appendWorkEvent(repo, {
           workId: id,
           type: 'chapter_outline_saved',
-          summary: `保存第 ${chapterNo} 章章纲到 ${saved.path}（核心事件：${checked.value.coreEvent}）`,
-          data: { path: saved.path, chapterNo, title: checked.value.title ?? title },
+          summary: `保存第 ${chapterNo} 章章纲到 ${savedOutline.path}（核心事件：${checked.value.coreEvent}）`,
+          data: { path: savedOutline.path, chapterNo, title: checked.value.title ?? title },
         });
         const archiveNote = archivedOutlines.length === 0 ? '' : `；旧章纲已归档到 ${archivedOutlines.join('、')}，不会丢失`;
-        return `已保存第 ${chapterNo} 章章纲到 ${saved.path}（契约字段：${fields.join('、')}${checked.notes === '' ? '' : `；补充备注 ${countChars(checked.notes)} 字`}）${archiveNote}。准备写该章时 get_story_context 会自动带出本章契约；正文仍用 write_chapter 保存。`;
+        return `已保存第 ${chapterNo} 章章纲到 ${savedOutline.path}（契约字段：${fields.join('、')}${checked.notes === '' ? '' : `；补充备注 ${countChars(checked.notes)} 字`}）${archiveNote}。准备写该章时 get_story_context 会自动带出本章契约；正文仍用 write_chapter 保存。`;
       },
     }),
 
     write_chapter: tool({
       description:
-        '写入或覆盖当前绑定作品中长篇的某一章正文。写新章、续写或改章前先用 get_story_context，并按需核对相关设定卡、长期记忆、伏笔、章纲与前文；正文出现新事实或变化时同步更新对应长期记录。保存为 chapters/NNN-标题.md；同章号旧章节文件会被新文件替换，覆盖前如旧稿内容不同会自动留正文快照（可用 list_chapter_snapshots / diff_chapter_snapshot / rollback_chapter）。content 只放本章纯正文，不要章节标题或 Markdown 标题；标题单独传 title，开头重复的标题会自动去掉。可选 memoryUpdates：本章写完后要写入分区长期记忆的事实/状态/未决冲突（section/subject/key?/content，最多 10 条；来源章自动取本章章号），与正文一并保存，不改动正文和旧记忆块；旧记录写错时改用 update_story_memory / delete_story_memory 修正，不要重复追加。',
+        '写入或覆盖当前绑定作品中长篇的某一章正文。写新章、续写或改章前先用 get_story_context，并按需核对相关设定卡、长期记忆、伏笔、章纲与前文；覆盖已有章节前本轮必须先用 read_document 读过该章正文，其他会话改过会拒绝并提示重读。正文出现新事实或变化时同步更新对应长期记录。保存为 chapters/NNN-标题.md；同章号旧章节文件会被新文件替换，覆盖前如旧稿内容不同会自动留正文快照（可用 list_chapter_snapshots / diff_chapter_snapshot / rollback_chapter）。content 只放本章纯正文，不要章节标题或 Markdown 标题；标题单独传 title，开头重复的标题会自动去掉。可选 memoryUpdates：本章写完后要写入分区长期记忆的事实/状态/未决冲突（section/subject/key?/content，最多 10 条；来源章自动取本章章号），与正文一并保存，不改动正文和旧记忆块；旧记录写错时改用 update_story_memory / delete_story_memory 修正，不要重复追加。',
       inputSchema: z.object({
         chapterNo: z.number().int().min(1).max(9999).describe('章节序号，从 1 开始'),
         title: z.string().min(1).max(60).describe('章节标题（不含“第 N 章”）'),
@@ -981,8 +1021,17 @@ export function createWritingTools(
           );
         }
         const path = chapterPath(chapterNo, cleanTitle);
+        const gate = await checkDocumentWrite(repo, id, observations, path);
+        if (!gate.ok) return gate.message;
         const docs = await listDocumentsOf(id);
         const existingChapter = listChapterDocs(docs).filter((item) => item.no === chapterNo);
+        // 同章号换了标题时旧稿也会被替换（归档快照后删除）：旧稿同样是“要改的已有文档”，
+        // 本轮没读过或读后被改过就不许顶着旧章节写新标题，否则会静默吞掉别的会话的修改。
+        for (const old of existingChapter) {
+          if (old.doc.path === path) continue;
+          const oldGate = await checkDocumentWrite(repo, id, observations, old.doc.path);
+          if (!oldGate.ok) return oldGate.message;
+        }
         const ledgerRefusal = await newChapterLedgerRefusal(id, chapterNo, docs);
         if (ledgerRefusal !== null) return ledgerRefusal;
         const now = Date.now();
@@ -999,9 +1048,6 @@ export function createWritingTools(
             );
           }
         }
-        for (const old of existingChapter) {
-          if (old.doc.path !== path) await repo.deleteDocument(id, old.doc.path);
-        }
         const existing = await repo.getDocument(id, path);
         const doc: StoredDocument = {
           workspaceId: id,
@@ -1011,7 +1057,11 @@ export function createWritingTools(
           createdAt: existing?.createdAt ?? existingChapter[0]?.doc.createdAt ?? now,
           updatedAt: now,
         };
-        await repo.putDocument(doc);
+        const written = await writeDocumentGuarded(repo, id, observations, doc);
+        if (!written.ok) return written.message;
+        for (const old of existingChapter) {
+          if (old.doc.path !== path) await repo.deleteDocument(id, old.doc.path);
+        }
         const savedMemories: MemoryBlock[] = [];
         let duplicateMemories = 0;
         for (const update of memoryChecked.values) {

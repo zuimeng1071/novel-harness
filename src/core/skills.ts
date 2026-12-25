@@ -6,6 +6,12 @@ import {
   skillAppliesToSessionMode,
 } from './session-mode.js';
 import type { Skill, SkillResource } from './types.js';
+import { DE_AI_FLAVOR_SKILL_CONTENT } from './skill-content/de-ai-flavor.js';
+import { LONG_FORM_SKILL_CONTENT } from './skill-content/long-form.js';
+import { OUTLINE_SKILL_CONTENT } from './skill-content/outline.js';
+import { REVIEW_SKILL_CONTENT } from './skill-content/review.js';
+import { REVISE_SKILL_CONTENT } from './skill-content/revise.js';
+import { SHORT_FORM_SKILL_CONTENT } from './skill-content/short-form.js';
 
 export const SKILL_NAME_MAX_CHARS = 40;
 export const SKILL_TITLE_MAX_CHARS = 40;
@@ -41,6 +47,8 @@ interface BuiltinSeed {
   title: string;
   description: string;
   content: string;
+  /** 该预设默认适用的模式；不写时沿用文风预设的短篇＋长篇。 */
+  modes?: readonly SessionMode[];
 }
 
 const BUILTIN_SEEDS: readonly BuiltinSeed[] = [
@@ -192,10 +200,53 @@ const BUILTIN_SEEDS: readonly BuiltinSeed[] = [
 母亲很快回了一个“好”，紧接着又是一条：“锅里给你留了汤。”
 她看了两秒，把手机塞回口袋，转身走进亮着灯的那条街。`,
   },
+  {
+    name: 'long-form',
+    title: '长篇规范',
+    description: '适用于长篇连载章节写作：章节目标与钩子、视角与信息边界、字数节奏、连续性同步与伏笔推进。',
+    modes: [SessionMode.Long],
+    content: LONG_FORM_SKILL_CONTENT,
+  },
+  {
+    name: 'short-form',
+    title: '短篇规范',
+    description: '适用于短篇一次写完：开篇钩子、结构比例、冲突升级、伏笔回收与结尾收束，不分卷。',
+    modes: [SessionMode.Short],
+    content: SHORT_FORM_SKILL_CONTENT,
+  },
+  {
+    name: 'review',
+    title: '审查',
+    description: '适用于短篇与长篇审稿：只报有原文证据的客观问题，用结构化批注提交，不改正文。',
+    modes: [SessionMode.Short, SessionMode.Long],
+    content: REVIEW_SKILL_CONTENT,
+  },
+  {
+    name: 'de-ai-flavor',
+    title: '去 AI 味',
+    description: '适用于短篇与长篇成稿检查：清理词句层 AI 味与短句碎片化，以减法改写为主，不新增情节。',
+    modes: [SessionMode.Short, SessionMode.Long],
+    content: DE_AI_FLAVOR_SKILL_CONTENT,
+  },
+  {
+    name: 'outline',
+    title: '大纲规范',
+    description: '适用于框架与长篇的大纲搭建：全书大纲、卷纲、章纲与设定文档的结构、硬约束与落库位置。',
+    modes: [SessionMode.Framework, SessionMode.Long],
+    content: OUTLINE_SKILL_CONTENT,
+  },
+  {
+    name: 'revise',
+    title: '修稿',
+    description: '适用于短篇与长篇改稿：先读原文与作者意见，只改指定范围，保留事实与钩子并自检连续性。',
+    modes: [SessionMode.Short, SessionMode.Long],
+    content: REVISE_SKILL_CONTENT,
+  },
 ];
 
 /**
- * 预设通用 Skills（现内置 6 个文风预设）：默认启用、适用于短篇/长篇；
+ * 内置预设 Skills（6 个文风预设 + 6 个规范 Skill）：默认启用，各自按 seed.modes 适用
+ *（文风预设为短篇/长篇）；
  * 可在设置的轻量 Markdown 编辑器里改正文/模式/说明，删除只允许自定义 Skill。
  */
 export const BUILTIN_SKILLS: readonly Skill[] = BUILTIN_SEEDS.map((seed, index) => ({
@@ -207,7 +258,7 @@ export const BUILTIN_SKILLS: readonly Skill[] = BUILTIN_SEEDS.map((seed, index) 
   enabled: true,
   builtin: true,
   resources: [],
-  modes: [...DEFAULT_STYLE_SKILL_MODES],
+  modes: [...(seed.modes ?? DEFAULT_STYLE_SKILL_MODES)],
   createdAt: BUILTIN_SKILL_CREATED_BASE + index,
   updatedAt: BUILTIN_SKILL_CREATED_BASE + index,
 }));
@@ -372,10 +423,14 @@ export function uniqueSkillName(base: string, fallbackSeed: string, taken: Set<s
 
 /** 把仓库里的旧 Skill 记录规范为当前结构：补齐 modes、清理非法模式；保留作者编辑内容。 */
 export function normalizeStoredSkill(raw: Skill): Skill {
+  const builtinPreset = raw.builtin
+    ? BUILTIN_SKILLS.find((preset) => preset.id === raw.id || preset.name === raw.name)
+    : undefined;
+  const fallbackModes = builtinPreset?.modes ?? (raw.builtin ? DEFAULT_STYLE_SKILL_MODES : SESSION_MODES);
   return {
     ...raw,
     resources: normalizeSkillResources(raw.resources),
-    modes: normalizeSkillModes(raw.modes, raw.builtin ? DEFAULT_STYLE_SKILL_MODES : SESSION_MODES),
+    modes: normalizeSkillModes(raw.modes, fallbackModes),
   };
 }
 
@@ -417,6 +472,10 @@ export function validateSkillInput(
   }
   if (isReservedSkillCommand(name)) {
     return { ok: false, field: 'name', message: `/${name} 是系统命令，请换一个 Skill 命令` };
+  }
+  const builtinPreset = BUILTIN_SKILLS.find((skill) => skill.name === name);
+  if (builtinPreset !== undefined && builtinPreset.id !== context.editingId) {
+    return { ok: false, field: 'name', message: `/${name} 是内置 Skill 的保留命令，请换一个 Skill 命令` };
   }
   if (context.existing.some((skill) => skill.id !== context.editingId && skill.name === name)) {
     return { ok: false, field: 'name', message: `命令 /${name} 已被其他 Skill 使用` };

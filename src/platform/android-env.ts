@@ -1,7 +1,8 @@
 export interface AndroidFileBridge {
+  /** 保存导出文件；新版本返回 JSON（含展示路径与可交给其他应用的 URI），旧版 `ok:path` 也兼容。 */
   saveFile(name: string, mimeType: string, base64: string): string;
-  /** 打开系统文件管理器的下载目录；返回 `ok` 或 `error:原因`。 */
-  openDownloadFolder?: () => string;
+  /** 用系统“选择应用打开”选择器打开刚导出的文件；返回 `ok` 或 `error:原因`。 */
+  openFile?: (uri: string, mimeType: string) => string;
 }
 
 interface AndroidHostInsets {
@@ -9,6 +10,11 @@ interface AndroidHostInsets {
   getInsets?: () => string;
   /** 由 JS 告知原生当前是否有菜单/弹层可消费返回键。 */
   setBackIntercept?: (active: boolean) => void;
+  /**
+   * 冷启动时用户点按了完成通知：返回通知 extra 里的 sessionId 并清空原生暂存；
+   * 没有待处理的通知时返回空串。仅 Android 壳提供。
+   */
+  consumeNotificationLaunchSessionId?: () => string;
 }
 
 declare global {

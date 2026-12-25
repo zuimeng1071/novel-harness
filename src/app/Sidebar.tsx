@@ -22,6 +22,7 @@ import {
 } from './icons.js';
 import { BACK_PRIORITY_SIDEBAR, useBackLayer } from './back-navigation.js';
 import type { ThemeMode } from './theme.js';
+import type { SessionIndicator } from './session-run-coordinator.js';
 
 interface SidebarProps {
   sessions: Session[];
@@ -40,7 +41,14 @@ interface SidebarProps {
   onRename: (session: Session) => void;
   onDelete: (session: Session) => void;
   onOpenSettings: () => void;
+  indicators?: Readonly<Record<string, SessionIndicator | null>>;
 }
+
+const INDICATOR_LABELS: Record<SessionIndicator, string> = {
+  running: '运行中',
+  'done-unread': '已完成，未读',
+  'failed-unread': '运行失败，未读',
+};
 
 export function Sidebar({
   sessions,
@@ -59,6 +67,7 @@ export function Sidebar({
   onRename,
   onDelete,
   onOpenSettings,
+  indicators = {},
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(new Set());
@@ -103,6 +112,7 @@ export function Sidebar({
     extra?: { snippet?: string | null; workLabel?: string | null },
   ): ReactNode {
     const active = session.id === currentId;
+    const indicator = indicators[session.id] ?? null;
     return (
       <div
         key={session.id}
@@ -115,6 +125,14 @@ export function Sidebar({
         }}
       >
         <span className="session-item__mode">{sessionModeTitle(session.mode)}</span>
+        {indicator !== null && (
+          <span
+            className={`session-item__status session-item__status--${indicator}`}
+            role="img"
+            aria-label={INDICATOR_LABELS[indicator]}
+            title={INDICATOR_LABELS[indicator]}
+          />
+        )}
         <span className="session-item__body">
           <span className="session-item__title" title={session.title}>
             {session.title}

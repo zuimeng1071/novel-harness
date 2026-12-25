@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BASE_PROMPT,
   buildSystemPrompt,
   buildTurnContext,
   TURN_REQUIREMENTS_MAX_CHARS,
@@ -25,19 +26,44 @@ describe('prompt priority and contract', () => {
     expect(system).toContain('当前技能：长篇');
   });
 
-  it('teaches the default webnovel paragraph rhythm in every mode', () => {
+  it('teaches the default sentence length and paragraph rhythm in every mode', () => {
     const modes = [null, 'idea', 'framework', 'short', 'long'] as const;
     for (const mode of modes) {
       const system = buildSystemPrompt(mode);
       expect(system).toContain('## 分段');
-      expect(system).toContain('20–40 字');
-      expect(system).toContain('约 90% 的段落');
+      expect(system).toContain('叙述句以 20–40 字为主');
+      expect(system).toContain('段落按一个动作、一个信息或一次发言切');
+      expect(system).toContain('通常 1–3 句（约 40–120 字）');
       expect(system).toContain('对白独立成段');
       expect(system).toContain('不同说话人的发言各自成段');
-      expect(system).toContain('超过 60 字的长段只留给');
+      expect(system).toContain('对白本身可以短，不受 20–40 字限制');
+      expect(system).toContain('不为了凑字数硬拉长句子，也不为了短段把完整句子拆碎');
+      expect(system).toContain('确有必要的连续动作、场景铺陈、长镜头');
       expect(system).toContain('“你来了。”');
       expect(system).toContain('“路上没出事吧？”');
+      expect(system).toContain('写章节、审稿、改稿前先加载对应规范 Skill');
+      expect(system).not.toContain('约 90% 的段落');
+      expect(system).not.toContain('超过 60 字的长段只留给');
+      expect(system).not.toContain('大多数段落控制在 20–40 字');
     }
+  });
+
+  it('keeps BASE_PROMPT from growing while replacing the old paragraph rule', () => {
+    // 改前为 6703 字符；新口径与 Skill 加载提醒都必须从删掉旧规则里腾出预算。
+    expect(BASE_PROMPT.length).toBeLessThanOrEqual(6703);
+    expect(BASE_PROMPT).not.toContain('约 90% 的段落是这种短段');
+  });
+
+  it('keeps the four mode prompts and keeps author prompt overrides authoritative', () => {
+    expect(buildSystemPrompt('idea')).toContain('保持像编辑和朋友聊选题，不要用商业术语堆砌。');
+    expect(buildSystemPrompt('framework')).toContain('完成后调用 write_document 写入 framework.md');
+    expect(buildSystemPrompt('short')).toContain('一次完成整篇，不要拆成多轮自动流水线');
+    expect(buildSystemPrompt('long')).toContain('默认一次写一章');
+    const overridden = buildSystemPrompt('long', undefined, {
+      promptOverrides: { base: '作者自定义的基础提示词：只写对话，不写旁白。' },
+    });
+    expect(overridden).toContain('作者自定义的基础提示词：只写对话，不写旁白。');
+    expect(overridden).not.toContain('叙述句以 20–40 字为主');
   });
 
   it('keeps the compacted summary as reference and defers to the current author request', () => {

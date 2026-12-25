@@ -13,6 +13,7 @@ import { createGuideController, isBlankHomeSession, replayGuide } from './guide-
 import { useHarness } from './useHarness.js';
 import { themeController } from './theme.js';
 import { IconMenu } from './icons.js';
+import { AndroidBackgroundSettings } from './AndroidBackgroundSettings.js';
 import './guide.css';
 
 export function App() {
@@ -74,6 +75,7 @@ export function App() {
         onRename={(item) => void h.renameSession(item)}
         onDelete={(item) => void h.deleteSession(item)}
         onOpenSettings={() => h.setSettingsOpen(true)}
+        indicators={h.sessionIndicators}
       />
 
       <div className="app-main">
@@ -156,6 +158,8 @@ export function App() {
               loadingOlder={h.loadingOlder}
               olderLoadError={h.olderLoadError}
               onLoadOlder={h.loadOlderMessages}
+              interrupted={h.interrupted}
+              onContinue={() => void h.continueInterrupted()}
               emptyContent={<Welcome onPickMode={(mode) => void h.chooseMode(mode)} />}
             />
 
@@ -189,6 +193,17 @@ export function App() {
         onSave={h.saveSettings}
         onStartGuide={handleStartGuide}
         pluginSettings={h.pluginSettings}
+        androidBackground={
+          h.background.supported ? (
+            <AndroidBackgroundSettings
+              status={h.background.status}
+              onRefresh={h.background.refresh}
+              onRequestNotifications={h.background.requestNotifications}
+              onRequestBatteryExemption={h.background.requestBatteryExemption}
+              onOpenBatterySettings={h.background.openBatterySettings}
+            />
+          ) : undefined
+        }
       />
       {guideState.phase === 'active' && (
         <FirstRunGuide

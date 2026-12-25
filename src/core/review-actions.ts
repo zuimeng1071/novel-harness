@@ -9,7 +9,14 @@ import {
 import { createChapterSnapshot } from './snapshots.js';
 import { appendWorkEvent } from './events.js';
 import { countChars } from './workspace.js';
-import type { ReviewAnnotation } from './types.js';
+import type { ReviewAnnotation, StoredDocument } from './types.js';
+import {
+  observedDocumentUpdatedAt,
+  staleDocumentRefusal,
+  unreadDocumentRefusal,
+  writeDocumentGuarded,
+  type DocumentObservations,
+} from './document-actions.js';
 
 function shortPreview(text: string, maxChars: number): string {
   const chars = Array.from(text.replace(/\s+/g, ' ').trim());
@@ -23,12 +30,17 @@ export interface ReviewActionOutcome {
   snapshotId?: string;
 }
 
-/** 接受一条待处理审稿批注：重新定位原文证据、必要时快照、替换正文并平移同文档其他批注。工具与作者面板共用。 */
+/**
+ * 接受一条待处理审稿批注：重新定位原文证据、必要时快照、替换正文并平移同文档其他批注。工具与作者面板共用。
+ * 传入 observations 表示代理路径：改写正文前必须过本轮“先读后写 + 陈旧拒写”闸门；
+ * 作者在面板手动接受（不传 observations）不走该闸门，保持原有行为。
+ */
 export async function acceptReviewAnnotation(
   repo: HarnessRepository,
   workId: string,
   annotationId: string,
   now = Date.now(),
+  observations?: DocumentObservations,
 ): Promise<ReviewActionOutcome> {
   const id = annotationId.trim();
   const annotation = await repo.getReviewAnnotation(workId, id);
@@ -40,19 +52,39 @@ export async function acceptReviewAnnotation(
   }
   const current = await repo.getDocument(workId, annotation.path);
   if (current === null) return { ok: false, message: `无法接受：批注所在文档 ${annotation.path} 已不存在` };
+  if (observations !== undefined) {
+    const observed = observedDocumentUpdatedAt(observations, workId, annotation.path);
+    if (observed === undefined) return { ok: false, message: unreadDocumentRefusal(annotation.path) };
+    if (observed !== current.updatedAt) return { ok: false, message: staleDocumentRefusal(annotation.path) };
+  }
   const located = locateQuoteForAcceptance(current.content, annotation);
   if (!located.ok) return { ok: false, message: `无法接受批注 ${annotation.id}：${located.message}` };
   const newContent = `${current.content.slice(0, located.start)}${annotation.replacement}${current.content.slice(located.end)}`;
   let snapshotId: string | undefined;
   if (newContent !== current.content) {
-    const snapshot = await createChapterSnapshot(repo, {
-      workId,
-      doc: current,
-      reason: `接受审稿批注 ${annotation.id} 前自动快照`,
-      at: now,
-    });
-    snapshotId = snapshot.id;
-    await repo.putDocument({ ...current, content: newContent, updatedAt: now });
+    const snapshotBefore = async (existing: StoredDocument | null): Promise<void> => {
+      if (existing === null) return;
+      const snapshot = await createChapterSnapshot(repo, {
+        workId,
+        doc: existing,
+        reason: `接受审稿批注 ${annotation.id} 前自动快照`,
+        at: now,
+      });
+      snapshotId = snapshot.id;
+    };
+    if (observations === undefined) {
+      await snapshotBefore(current);
+      await repo.putDocument({ ...current, content: newContent, updatedAt: now });
+    } else {
+      const written = await writeDocumentGuarded(
+        repo,
+        workId,
+        observations,
+        { ...current, content: newContent, updatedAt: now },
+        snapshotBefore,
+      );
+      if (!written.ok) return { ok: false, message: written.message };
+    }
   }
   const accepted: ReviewAnnotation = {
     ...annotation,

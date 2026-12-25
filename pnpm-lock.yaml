@@ -17,6 +17,15 @@ importers:
       '@capacitor/core':
         specifier: 7.6.9
         version: 7.6.9
+      '@capacitor/local-notifications':
+        specifier: ^7.0.7
+        version: 7.0.7(@capacitor/core@7.6.9)
+      '@capawesome-team/capacitor-android-battery-optimization':
+        specifier: ^7.0.0
+        version: 7.0.0(@capacitor/core@7.6.9)
+      '@capawesome-team/capacitor-android-foreground-service':
+        specifier: ^7.0.1
+        version: 7.0.1(@capacitor/core@7.6.9)
       ai:
         specifier: ^7.1.7
         version: 7.1.7(zod@4.6.7)
@@ -109,6 +118,21 @@ packages:
 
   '@capacitor/core@7.6.9':
     resolution: {integrity: sha512-4DOh/xySC9S5ryhUIqpOppasIyi2WiTdF0JuZ/2DEs+vf5eunRzHDdNYBp1snA3faHciTw/3SVGXfR+WkYxsMA==}
+
+  '@capacitor/local-notifications@7.0.7':
+    resolution: {integrity: sha512-3qSpa8PpVMONHqBOaJ4RbA/lB5vOdEngtep0myGmP3S56gShPScDCotbw7dwmQy3NCdY4Up9nH3ySrGvUh2jZg==}
+    peerDependencies:
+      '@capacitor/core': '>=7.0.0'
+
+  '@capawesome-team/capacitor-android-battery-optimization@7.0.0':
+    resolution: {integrity: sha512-an60fr+GxoT4+azWn9NGQOTmVuOB1J1NpzSAJ6CZ5kdJjG65T/gZyKIPIzLAHikMcXD4F+5ZLZ8MCCaWhWe4Dg==}
+    peerDependencies:
+      '@capacitor/core': '>=7.0.0'
+
+  '@capawesome-team/capacitor-android-foreground-service@7.0.1':
+    resolution: {integrity: sha512-JjeINYZ5SL81TV1D2WYIE2fmd1MlxHbIzB2gsNKINt9Ge3gkbdh7P/Urb3gSPPz4UWJoUFiCLFaHBRJvu+EP6Q==}
+    peerDependencies:
+      '@capacitor/core': '>=7.0.0'
 
   '@electron-internal/extract-zip@1.0.11':
     resolution: {integrity: sha512-CJnEAEpghOV29cBCQCLUptZOwW4ttzFuSvGsRHwSbbSb03C/mo5crmt8Q3dpS1AC2L/KtYS3I1R+DSAHaUzZjA==}
@@ -1142,6 +1166,18 @@ snapshots:
   '@capacitor/core@7.6.9':
     dependencies:
       tslib: 2.9.1
+
+  '@capacitor/local-notifications@7.0.7(@capacitor/core@7.6.9)':
+    dependencies:
+      '@capacitor/core': 7.6.9
+
+  '@capawesome-team/capacitor-android-battery-optimization@7.0.0(@capacitor/core@7.6.9)':
+    dependencies:
+      '@capacitor/core': 7.6.9
+
+  '@capawesome-team/capacitor-android-foreground-service@7.0.1(@capacitor/core@7.6.9)':
+    dependencies:
+      '@capacitor/core': 7.6.9
 
   '@electron-internal/extract-zip@1.0.11': {}
 

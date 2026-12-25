@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { HarnessRepository } from '../core/repository.js';
+import type { AndroidFileBridge } from '../platform/android-env.js';
 import type {
   ChapterSnapshot,
   ContextPins,
@@ -21,7 +22,7 @@ import { normalizeContextPins } from '../core/context-pins.js';
 import {
   buildExportFile,
   EXPORT_FORMATS,
-  exportableChapterCount,
+  formatDocxExportHint,
   resolveExportTitle,
   type ExportFormat,
 } from '../core/export.js';
@@ -42,7 +43,8 @@ import {
   REVIEW_STATUS_LABELS,
   REVIEW_TYPE_LABELS,
 } from '../core/review.js';
-import { IconChevronDown, IconClose, IconPlus, IconRefresh, IconTrash } from './icons.js';
+import { IconCheck, IconChevronDown, IconClose, IconCopy, IconPlus, IconRefresh, IconTrash } from './icons.js';
+import { copyText } from './clipboard.js';
 import { BACK_PRIORITY_WORKSPACE, useBackLayer } from './back-navigation.js';
 import { InfoTip } from './InfoTip.js';
 import { Pager } from './Pager.js';
@@ -116,17 +118,74 @@ function base64Of(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-type DownloadResult = { ok: true; location: string | null } | { ok: false; message: string };
+type DownloadResult =
+  | { ok: true; location: string | null; uri: string | null }
+  | { ok: false; message: string };
+
+/** 解析原生保存结果：新格式 JSON，兼容旧版 `ok:path` / `error:原因`。 */
+export function parseNativeSaveResult(raw: string): DownloadResult {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        ok?: unknown;
+        path?: unknown;
+        uri?: unknown;
+        message?: unknown;
+      };
+      if (parsed.ok === true) {
+        return {
+          ok: true,
+          location: typeof parsed.path === 'string' && parsed.path !== '' ? parsed.path : null,
+          uri: typeof parsed.uri === 'string' && parsed.uri !== '' ? parsed.uri : null,
+        };
+      }
+      return {
+        ok: false,
+        message:
+          typeof parsed.message === 'string' && parsed.message !== '' ? parsed.message : '导出失败',
+      };
+    } catch {
+      // 不是合法 JSON：继续按旧格式解析
+    }
+  }
+  if (trimmed.startsWith('ok:')) return { ok: true, location: trimmed.slice(3), uri: null };
+  return { ok: false, message: trimmed.replace(/^error:/, '') || '导出失败' };
+}
+
+/** 「打开」时给系统查看器用的 MIME：md / json 用 text/plain 以尽量匹配到文本查看器。 */
+export function viewMimeForExport(format: ExportFormat): string {
+  if (format === 'docx') {
+    return (
+      EXPORT_FORMATS.find((option) => option.id === 'docx')?.mime.split(';')[0] ??
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    );
+  }
+  return 'text/plain';
+}
+
+/** 调原生「打开文件」桥：成功返回 null，失败返回可读原因。 */
+export function openExportedFile(
+  nativeFiles: AndroidFileBridge | undefined,
+  uri: string,
+  mime: string,
+): string | null {
+  if (nativeFiles?.openFile === undefined) return '当前设备不支持打开文件';
+  try {
+    const result = nativeFiles.openFile(uri, mime);
+    if (result.startsWith('error:')) return result.slice(6) || '无法打开文件';
+    return result === 'ok' ? null : '无法打开文件';
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
 
 function downloadBytes(filename: string, bytes: Uint8Array, mime: string): DownloadResult {
   const nativeFiles = window.__novelFiles;
   if (nativeFiles !== undefined) {
     try {
       const result = nativeFiles.saveFile(filename, mime.split(';')[0] ?? mime, base64Of(bytes));
-      if (result.startsWith('ok:')) {
-        return { ok: true, location: result.slice(3) };
-      }
-      return { ok: false, message: result.replace(/^error:/, '') };
+      return parseNativeSaveResult(result);
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
@@ -140,7 +199,7 @@ function downloadBytes(filename: string, bytes: Uint8Array, mime: string): Downl
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return { ok: true, location: null };
+  return { ok: true, location: null, uri: null };
 }
 
 function clipChars(text: string, maxChars: number): string {
@@ -187,6 +246,87 @@ function FeedbackBanner({ kind, text, closeLabel, onClose, action }: FeedbackBan
   );
 }
 
+const DOC_COPY_FEEDBACK_MS = 2000;
+const DOC_COPY_LABEL = '复制文档内容';
+
+type DocumentCopyState = 'idle' | 'copied' | 'failed';
+
+const DOCUMENT_COPY_STATUS_LABELS: Record<Exclude<DocumentCopyState, 'idle'>, string> = {
+  copied: '已复制',
+  failed: '复制失败',
+};
+
+/**
+ * 文档编辑区 meta 栏的纯图标复制按钮：复制编辑器当前的 draft 全文（未保存改动、Markdown 源文本，
+ * 不含标题与路径）。成功时图标换成对勾约 2 秒并在文档状态位显示「已复制」，失败显示「复制失败」。
+ */
+export function DocumentCopyButton({ text }: { text: string }) {
+  const [state, setState] = useState<DocumentCopyState>('idle');
+  const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const attemptRef = useRef(0);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current === null) return;
+    window.clearTimeout(timerRef.current);
+    timerRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimer();
+    };
+  }, [clearTimer]);
+
+  // 草稿变化后旧的复制结果已不对应当前内容：取消在途结果并收起提示。
+  useEffect(() => {
+    attemptRef.current += 1;
+    clearTimer();
+    setState('idle');
+  }, [text, clearTimer]);
+
+  const isEmpty = text.trim() === '';
+
+  async function handleCopy(): Promise<void> {
+    if (isEmpty) return;
+    clearTimer();
+    attemptRef.current += 1;
+    const attempt = attemptRef.current;
+    // copyText 必须同步进入点击事件栈，旧 WebView 的 execCommand 兜底才拿得到用户手势。
+    const ok = await copyText(text);
+    if (!mountedRef.current || attempt !== attemptRef.current) return;
+    setState(ok ? 'copied' : 'failed');
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      if (mountedRef.current) setState('idle');
+    }, DOC_COPY_FEEDBACK_MS);
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`icon-button icon-button--light doc-copy-button${state === 'copied' ? ' doc-copy-button--copied' : ''}${state === 'failed' ? ' doc-copy-button--failed' : ''}`}
+        aria-label={DOC_COPY_LABEL}
+        title={DOC_COPY_LABEL}
+        disabled={isEmpty}
+        onClick={() => {
+          void handleCopy();
+        }}
+      >
+        {state === 'copied' ? <IconCheck size={15} /> : <IconCopy size={15} />}
+      </button>
+      {state !== 'idle' && (
+        <span className="doc-flag" role="status" aria-live="polite">
+          {DOCUMENT_COPY_STATUS_LABELS[state]}
+        </span>
+      )}
+    </>
+  );
+}
+
 export function WorkspacePanel({
   open,
   workspaceId,
@@ -214,6 +354,8 @@ export function WorkspacePanel({
     kind: 'success' | 'error';
     text: string;
     location?: string;
+    openUri?: string;
+    openMime?: string;
   } | null>(null);
   const [entityMarkdown, setEntityMarkdown] = useState(true);
   const [tab, setTab] = useState<WorkspaceTab>('docs');
@@ -796,6 +938,7 @@ export function WorkspacePanel({
         kind: 'success',
         text: result.location === null ? `已开始下载：${file.fileName}` : `已导出到：${result.location}`,
         ...(result.location === null ? {} : { location: result.location }),
+        ...(result.uri === null ? {} : { openUri: result.uri, openMime: viewMimeForExport(format) }),
       });
     } catch (error) {
       setExportFeedback({
@@ -805,21 +948,16 @@ export function WorkspacePanel({
     }
   }
 
-  function openExportFolder(): void {
+  function openExported(): void {
     const nativeFiles = window.__novelFiles;
-    if (nativeFiles?.openDownloadFolder === undefined) return;
-    try {
-      const result = nativeFiles.openDownloadFolder();
-      if (result.startsWith('error:')) {
-        setExportFeedback({
-          kind: 'error',
-          text: `无法打开文件管理器：${result.slice(6)}`,
-        });
-      }
-    } catch (error) {
+    const uri = exportFeedback?.openUri;
+    const mime = exportFeedback?.openMime;
+    if (uri === undefined || mime === undefined) return;
+    const failure = openExportedFile(nativeFiles, uri, mime);
+    if (failure !== null) {
       setExportFeedback({
         kind: 'error',
-        text: `无法打开文件管理器：${error instanceof Error ? error.message : String(error)}`,
+        text: `无法打开文件：${failure}`,
       });
     }
   }
@@ -896,7 +1034,6 @@ export function WorkspacePanel({
   const pinCount = pins.chapters.length + pins.entityIds.length + pins.foreshadowIds.length;
   const manifest = session?.contextManifest ?? null;
   const chapterDocs = listChapterDocs(documents);
-  const exportableChapters = exportableChapterCount(documents);
   const documentGroups = groupDocumentsByCategory(documents);
   const activeDocCategoryId =
     activeDocCategory !== null && documentGroups.some((group) => group.category.id === activeDocCategory)
@@ -967,10 +1104,7 @@ export function WorkspacePanel({
                       <small>.{option.extension}</small>
                     </button>
                   ))}
-                  <p className="workspace-export__hint">
-                    DOCX 只导出 chapters/ 正文并按章编号
-                    {exportableChapters > 0 ? `（当前 ${exportableChapters} 章）` : '（当前还没有章节正文）'}。
-                  </p>
+                  <p className="workspace-export__hint">{formatDocxExportHint(documents)}</p>
                 </div>
               )}
             </div>
@@ -997,14 +1131,15 @@ export function WorkspacePanel({
             onClose={() => setExportFeedback(null)}
             action={
               exportFeedback.kind === 'success' &&
-              exportFeedback.location !== undefined &&
-              window.__novelFiles?.openDownloadFolder !== undefined ? (
+              exportFeedback.openUri !== undefined &&
+              exportFeedback.openMime !== undefined &&
+              window.__novelFiles?.openFile !== undefined ? (
                 <button
                   type="button"
                   className="workspace__export-feedback-action"
-                  onClick={openExportFolder}
+                  onClick={openExported}
                 >
-                  打开所在文件夹
+                  打开
                 </button>
               ) : undefined
             }
@@ -1198,6 +1333,7 @@ export function WorkspacePanel({
                       <div className="doc-editor__path">{selected.path}</div>
                     </div>
                     <div className="doc-editor__status">
+                      <DocumentCopyButton text={draft} />
                       <button
                         type="button"
                         className={`doc-flag doc-preview-toggle${docPreview ? ' doc-preview-toggle--active' : ''}`}

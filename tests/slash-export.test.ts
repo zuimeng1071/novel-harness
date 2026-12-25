@@ -21,8 +21,13 @@ import {
   buildTxtExport,
   crc32,
   docxChapters,
+  docxSections,
+  docxStories,
   exportableChapterCount,
+  exportableDocumentCounts,
+  exportStoryDocuments,
   exportFileStem,
+  formatDocxExportHint,
   formatDocxChapterHeading,
   resolveExportTitle,
 } from '../src/core/export.js';
@@ -41,6 +46,14 @@ function readDocxEntry(bytes: Uint8Array, wanted: string): string | null {
     offset = dataStart + size;
   }
   return null;
+}
+
+/** 按文档顺序取出所有 Heading1 段落的文字。 */
+function docxHeadingTexts(document: string): string[] {
+  return Array.from(
+    document.matchAll(/<w:pStyle w:val="Heading1"\/><\/w:pPr><w:r><w:t xml:space="preserve">(.*?)<\/w:t><\/w:r><\/w:p>/g),
+    (match) => match[1] ?? '',
+  );
 }
 
 function skill(
@@ -333,6 +346,140 @@ describe('export formats: txt / md / docx / json', () => {
     expect(() => buildDocxExport('长夜行', outlineOnly)).toThrow(DOCX_NO_CHAPTERS_MESSAGE);
     expect(() => buildExportFile('docx', '长夜行', outlineOnly)).toThrow(DOCX_NO_CHAPTERS_MESSAGE);
     expect(buildExportFile('txt', '长夜行', outlineOnly).bytes.length).toBeGreaterThan(0);
+  });
+
+  it('exports stories-only works with story titles, Normal body lines and skipped empty stories', () => {
+    const storyDocuments: StoredDocument[] = [
+      { workspaceId: 'work-1', path: 'stories/002-归途.md', title: '归途', content: '  第一行。\r\n\r\n  第二行。  \r\n', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'stories/001-夜行.md', title: '夜行', content: '夜色很深。\n\n灯亮了。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'stories/003-空篇.md', title: '空篇', content: '  \n\t', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'chapters/001-空章.md', title: '空章', content: '   ', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'outline.md', title: '大纲', content: '大纲不应进 docx', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'stories/图片.png', title: '非正文', content: '不是 md', createdAt: 1, updatedAt: 1 },
+    ];
+    expect(exportableDocumentCounts(storyDocuments)).toEqual({ chapterCount: 0, storyCount: 2, totalCount: 2 });
+    expect(exportableChapterCount(storyDocuments)).toBe(2);
+    expect(docxChapters(storyDocuments)).toEqual([]);
+    expect(docxStories(storyDocuments).map((story) => story.heading)).toEqual(['夜行', '归途']);
+
+    const bytes = buildDocxExport('短篇集', storyDocuments, Date.UTC(2026, 11, 17, 13, 0, 0));
+    const document = readDocxEntry(bytes, 'word/document.xml');
+    expect(document).not.toBeNull();
+    // 故事标题就是 Heading1，不加“第N章”；正文逐行 Normal，空行丢弃，非正文路径不导出。
+    expect(document?.match(/<w:pStyle w:val="Heading1"\/>/g)).toHaveLength(2);
+    expect(document?.match(/<w:pStyle w:val="Normal"\/>/g)).toHaveLength(4);
+    expect(document).toContain('<w:t xml:space="preserve">夜行</w:t>');
+    expect(document).toContain('<w:t xml:space="preserve">归途</w:t>');
+    expect(document).not.toContain('第1章');
+    expect(document).not.toContain('第2章');
+    expect(document).not.toContain('空篇');
+    expect(document).not.toContain('空章');
+    expect(document).not.toContain('大纲');
+    expect(document).not.toContain('非正文');
+    const content = document ?? '';
+    expect(content.indexOf('夜行')).toBeLessThan(content.indexOf('归途'));
+    expect(content).toContain('第一行。');
+    expect(content).not.toContain('  第一行');
+    expect(content).toContain('第二行。');
+  });
+
+  it('puts chapters before stories with continuous chapter numbers and path-sorted unnumbered stories', () => {
+    const mixed: StoredDocument[] = [
+      { workspaceId: 'work-1', path: 'stories/002-番外二.md', title: '番外二', content: '短篇二。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'chapters/010-终章.md', title: '第 10 章 终章', content: '终章正文。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'stories/001-番外一.md', title: '', content: '短篇一。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'chapters/003-启程.md', title: '003-启程', content: '启程正文。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'stories/010-空短篇.md', title: '空短篇', content: '\n \n', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'outline.md', title: '大纲', content: '大纲', createdAt: 1, updatedAt: 1 },
+    ];
+    expect(exportStoryDocuments(mixed).map((doc) => doc.path)).toEqual([
+      'stories/001-番外一.md',
+      'stories/002-番外二.md',
+    ]);
+    expect(docxSections(mixed).map((section) => ({ chapterNo: section.chapterNo, heading: section.heading }))).toEqual([
+      { chapterNo: 1, heading: '第1章 启程' },
+      { chapterNo: 2, heading: '第2章 终章' },
+      { chapterNo: null, heading: '番外一' },
+      { chapterNo: null, heading: '番外二' },
+    ]);
+    // 两类都计入可导出数量，但 chapters 的 1..N 只数 chapters。
+    expect(exportableDocumentCounts(mixed)).toEqual({ chapterCount: 2, storyCount: 2, totalCount: 4 });
+    expect(exportableChapterCount(mixed)).toBe(4);
+
+    const document = readDocxEntry(buildDocxExport('长夜行', mixed, Date.UTC(2026, 11, 17, 13, 0, 0)), 'word/document.xml') ?? '';
+    expect(document.match(/<w:pStyle w:val="Heading1"\/>/g)).toHaveLength(4);
+    expect(document.match(/<w:pStyle w:val="Normal"\/>/g)).toHaveLength(4);
+    expect(docxHeadingTexts(document)).toEqual(['第1章 启程', '第2章 终章', '番外一', '番外二']);
+    expect(document).not.toContain('第3章');
+    expect(document).not.toContain('第4章');
+    expect(document).not.toContain('空短篇');
+    expect(document).not.toContain('大纲');
+  });
+
+  it('falls back to the story file name without extension or leading number when the title is empty or still the file name', () => {
+    const docs: StoredDocument[] = [
+      { workspaceId: 'work-1', path: 'stories/007-无名故事.md', title: '', content: '正文一。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'stories/008-文件名.md', title: '008-文件名', content: '正文二。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'stories/000-零号.md', title: '   ', content: '正文三。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'stories/009-有题.md', title: '真正的题目', content: '正文四。', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'stories/010-多行.md', title: '第一行\n第二行', content: '正文五。', createdAt: 1, updatedAt: 1 },
+    ];
+    expect(docxStories(docs).map((story) => story.heading)).toEqual([
+      '零号',
+      '无名故事',
+      '文件名',
+      '真正的题目',
+      '第一行 第二行',
+    ]);
+    const document = readDocxEntry(buildDocxExport('短篇集', docs, Date.UTC(2026, 11, 17, 13, 0, 0)), 'word/document.xml') ?? '';
+    // 空标题用文件名兜底，绝不把正文首行当标题（标题只有文件名回退结果，正文仍在 Normal 段落）。
+    expect(docxHeadingTexts(document)).toEqual(['零号', '无名故事', '文件名', '真正的题目', '第一行 第二行']);
+    expect(document).toContain('正文一。');
+    // 文件名回退时去掉了扩展名与前导编号。
+    expect(document).not.toContain('007-无名故事');
+    expect(document).not.toContain('008-文件名');
+    expect(document).not.toContain('.md');
+  });
+
+  it('describes DOCX export hints and the empty-book error in terms of both chapters/ and stories/', () => {
+    const chaptersOnly: StoredDocument[] = [
+      { workspaceId: 'work-1', path: 'chapters/001-夜雨.md', title: '夜雨', content: '正文。', createdAt: 1, updatedAt: 1 },
+    ];
+    const storiesOnly: StoredDocument[] = [
+      { workspaceId: 'work-1', path: 'stories/001-短篇.md', title: '短篇', content: '正文。', createdAt: 1, updatedAt: 1 },
+    ];
+    const emptyBook: StoredDocument[] = [
+      { workspaceId: 'work-1', path: 'outline.md', title: '大纲', content: '只有大纲', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'chapters/001-空章.md', title: '空章', content: '   ', createdAt: 1, updatedAt: 1 },
+      { workspaceId: 'work-1', path: 'stories/001-空短篇.md', title: '空短篇', content: '\n\n', createdAt: 1, updatedAt: 1 },
+    ];
+
+    // 错误文案覆盖 chapters/ 与 stories/，常量与抛出点一致。
+    expect(DOCX_NO_CHAPTERS_MESSAGE).toContain('chapters/');
+    expect(DOCX_NO_CHAPTERS_MESSAGE).toContain('stories/');
+    expect(DOCX_NO_CHAPTERS_MESSAGE).not.toContain('只导出 chapters/ 目录下的章节正文');
+    expect(exportableChapterCount(emptyBook)).toBe(0);
+    expect(() => buildDocxExport('长夜行', emptyBook)).toThrow(DOCX_NO_CHAPTERS_MESSAGE);
+    expect(() => buildExportFile('docx', '长夜行', emptyBook)).toThrow(DOCX_NO_CHAPTERS_MESSAGE);
+    // 只有 stories 时不再误报“没有章节正文”。
+    expect(() => buildDocxExport('短篇集', storiesOnly)).not.toThrow();
+
+    const chaptersHint = formatDocxExportHint(chaptersOnly);
+    expect(chaptersHint).toContain('chapters/');
+    expect(chaptersHint).toContain('stories/');
+    expect(chaptersHint).toContain('1 章正文');
+    expect(chaptersHint).toContain('stories/ 暂无短篇');
+    expect(chaptersHint).not.toContain('当前还没有');
+    const storiesHint = formatDocxExportHint(storiesOnly);
+    expect(storiesHint).toContain('1 篇短篇');
+    expect(storiesHint).toContain('chapters/ 暂无章节');
+    expect(storiesHint).not.toContain('当前还没有');
+    expect(storiesHint).not.toContain('只导出 chapters/');
+    const mixedHint = formatDocxExportHint([...chaptersOnly, ...storiesOnly]);
+    expect(mixedHint).toContain('1 章正文、1 篇短篇');
+    expect(formatDocxExportHint(emptyBook)).toContain('当前还没有可导出的正文');
+    // txt 导出不受 DOCX 正文限制影响。
+    expect(buildExportFile('txt', '长夜行', emptyBook).bytes.length).toBeGreaterThan(0);
   });
 
   it('computes standard CRC-32 for ZIP integrity', () => {

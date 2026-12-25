@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ModelCatalog, ModelConnection, ModelProfile } from '../core/model-catalog.js';
 import {
   CONTEXT_WINDOW_MAX_TOKENS,
@@ -115,6 +115,8 @@ interface SettingsDialogProps {
   pluginSettings?: PluginSettingsMap;
   /** 「关于软件」里的使用引导入口；由 App 注入。 */
   onStartGuide?: () => void;
+  /** Android 专属的「后台运行」区块（放在“参数”Tab）；桌面与浏览器不传。 */
+  androidBackground?: ReactNode;
 }
 
 type TestState = { status: 'idle' | 'running' | 'success' | 'error'; message: string };
@@ -744,6 +746,7 @@ export function SettingsDialog({
   onSave,
   pluginSettings,
   onStartGuide,
+  androidBackground,
 }: SettingsDialogProps) {
   const [draft, setDraft] = useState<ModelCatalog>(catalog);
   const [draftPreferences, setDraftPreferences] = useState<GenerationPreferences>(preferences);
@@ -1306,6 +1309,7 @@ export function SettingsDialog({
                   resolveActiveModel(draft)?.model.contextWindowTokens,
                 )}
                 onChange={setDraftPreferences}
+                androidBackground={androidBackground}
               />
           </div>
         ) : activeTab === 'prompts' ? (

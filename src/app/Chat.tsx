@@ -53,6 +53,8 @@ interface ChatProps {
     onAccepted?: () => void,
   ) => Promise<boolean>;
   onStop: () => void;
+  interrupted?: boolean;
+  onContinue?: () => void;
   focusSignal: number;
   emptyContent?: ReactNode;
   runStatus?: string | null;
@@ -93,6 +95,8 @@ export function Chat({
   error,
   onSend,
   onStop,
+  interrupted = false,
+  onContinue,
   focusSignal,
   emptyContent,
   runStatus = null,
@@ -529,6 +533,18 @@ export function Chat({
                   onClick={() => void requestOlderMessages(true)}
                 >
                   加载更早的消息
+                </button>
+              )}
+            </div>
+          )}
+          {interrupted && !running && (
+            <div className="chat__interrupted" role="status">
+              <IconAlert size={16} />
+              <span>上次运行中断</span>
+              {onContinue !== undefined && (
+                <button type="button" className="chat__retry" onClick={onContinue} disabled={sending}>
+                  <IconRefresh size={14} />
+                  继续
                 </button>
               )}
             </div>

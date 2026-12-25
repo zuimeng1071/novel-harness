@@ -460,6 +460,7 @@ describe('vector plugin tools integration', () => {
     expect(written).toContain('chapters/001-雨夜.md');
 
     await repo.putDocument(docOf(work.id, 'memory/summary-002.md', '第 2 章摘要', '这炉丹药炼了整整一夜。'));
+    await runTool(writing.read_document, { path: 'memory/summary-002.md' });
     const edited = await runTool(writing.edit_document, {
       path: 'memory/summary-002.md',
       oldText: '这炉丹药炼了整整一夜。',

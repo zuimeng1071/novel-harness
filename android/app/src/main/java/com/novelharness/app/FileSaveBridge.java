@@ -2,6 +2,7 @@ package com.novelharness.app;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -17,10 +18,16 @@ import android.util.Base64;
 import android.util.Log;
 import android.webkit.JavascriptInterface;
 
+import androidx.core.content.FileProvider;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.List;
 
 /**
  * 导出文件保存的原生桥（`window.__novelAiFiles`）。
@@ -61,69 +68,68 @@ public final class FileSaveBridge {
     public String saveFile(String name, String mimeType, String base64) {
         String safeName = sanitizeFileName(name);
         if (safeName.isEmpty()) {
-            return "error:文件名不能为空或包含非法路径";
+            return errorJson("文件名不能为空或包含非法路径");
         }
         if (base64 == null) {
-            return "error:缺少文件内容";
+            return errorJson("缺少文件内容");
         }
         byte[] bytes;
         try {
             bytes = Base64.decode(base64, Base64.DEFAULT);
         } catch (IllegalArgumentException error) {
-            return "error:base64 数据无效";
+            return errorJson("base64 数据无效");
         }
         String safeMimeType = sanitizeMimeType(mimeType);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             return saveToDownloads(safeName, safeMimeType, bytes);
         }
-        return saveToAppFiles(safeName, bytes);
+        return saveToAppFiles(safeName, safeMimeType, bytes);
     }
 
     /**
-     * 打开系统文件管理器并定位到导出目录。
+     * 用系统“选择应用打开”选择器打开刚导出的文件。
      *
-     * <p>API 29+ 的导出写在 MediaStore Downloads（外部存储的 Download/），用 DocumentsUI 的
-     * externalstorage 文档 URI 打开该目录；API 23-28 的导出写在应用专属外部下载目录，
-     * 换算成同一 authority 下的相对路径。没有可用文件管理器时返回错误，由网页提示作者。
+     * <p>新版本导出桥返回 MediaStore（API 29+）或 FileProvider（API 23-28）的 content URI；
+     * 这里只发 ACTION_VIEW + FLAG_GRANT_READ_URI_PERMISSION + Intent.createChooser，
+     * 由系统列出能打开该文件的应用。没有应用能处理时返回可读错误，由网页提示作者。
      *
      * @return "ok" 或 "error:原因"
      */
     @JavascriptInterface
-    public String openDownloadFolder() {
+    public String openFile(String uriText, String mimeType) {
+        if (uriText == null || uriText.trim().isEmpty()) {
+            return "error:缺少文件地址";
+        }
+        Uri uri;
         try {
-            String relativePath = "Download";
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                File downloads = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-                if (downloads == null) {
-                    return "error:找不到导出目录";
-                }
-                String root = Environment.getExternalStorageDirectory().getAbsolutePath();
-                String absolute = downloads.getAbsolutePath();
-                if (!absolute.startsWith(root)) {
-                    return "error:找不到导出目录";
-                }
-                relativePath = absolute.substring(root.length()).replace('\\', '/');
-                while (relativePath.startsWith("/")) {
-                    relativePath = relativePath.substring(1);
-                }
+            uri = Uri.parse(uriText.trim());
+        } catch (RuntimeException error) {
+            return "error:文件地址无效";
+        }
+        if (!"content".equals(uri.getScheme())) {
+            return "error:文件地址无效";
+        }
+        String safeMime = sanitizeMimeType(mimeType).split(";")[0].trim();
+        if (safeMime.isEmpty()) {
+            safeMime = DEFAULT_MIME_TYPE;
+        }
+        try {
+            Intent view = new Intent(Intent.ACTION_VIEW);
+            view.setDataAndType(uri, safeMime);
+            view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            view.setClipData(ClipData.newRawUri("", uri));
+            List<ResolveInfo> handlers = activity.getPackageManager()
+                .queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY);
+            if (handlers == null || handlers.isEmpty()) {
+                return "error:没有可用于打开该文件的应用";
             }
-            Uri uri = DocumentsContract.buildDocumentUri(
-                    "com.android.externalstorage.documents",
-                    "primary:" + relativePath
-            );
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR);
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            ResolveInfo handler = activity.getPackageManager()
-                    .resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY);
-            if (handler == null) {
-                return "error:没有可用的文件管理器";
-            }
+            Intent chooser = Intent.createChooser(view, "选择应用打开");
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             activity.runOnUiThread(() -> {
                 try {
-                    activity.startActivity(intent);
+                    activity.startActivity(chooser);
                 } catch (ActivityNotFoundException error) {
-                    Log.w(TAG, "打开文件管理器失败", error);
+                    Log.w(TAG, "打开文件失败", error);
                 }
             });
             return "ok";
@@ -132,11 +138,34 @@ public final class FileSaveBridge {
         }
     }
 
+    /** 保存成功 / 失败的 JSON 结果；网页兼容旧版 `ok:path` / `error:原因` 字符串。 */
+    private static String successJson(String path, String uri) {
+        try {
+            JSONObject result = new JSONObject();
+            result.put("ok", true);
+            result.put("path", path);
+            result.put("uri", uri == null ? "" : uri);
+            return result.toString();
+        } catch (JSONException error) {
+            return "ok:" + path;
+        }
+    }
+
+    private static String errorJson(String message) {
+        try {
+            JSONObject result = new JSONObject();
+            result.put("ok", false);
+            result.put("message", message);
+            return result.toString();
+        } catch (JSONException error) {
+            return "error:" + message;
+        }
+    }
     /** API 29+：MediaStore Downloads，写入期间标记 IS_PENDING，失败清理挂起项。 */
     private String saveToDownloads(String safeName, String mimeType, byte[] bytes) {
         ContentResolver resolver = activity.getContentResolver();
         if (resolver == null) {
-            return "error:无法访问系统存储";
+            return errorJson("无法访问系统存储");
         }
         ContentValues values = new ContentValues();
         values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
@@ -149,7 +178,7 @@ public final class FileSaveBridge {
             Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
             target = resolver.insert(collection, values);
             if (target == null) {
-                return "error:无法在下载目录创建文件";
+                return errorJson("无法在下载目录创建文件");
             }
             try (OutputStream output = resolver.openOutputStream(target, "w")) {
                 if (output == null) {
@@ -163,7 +192,8 @@ public final class FileSaveBridge {
             resolver.update(target, completed, null, null);
             // 给作者完整的落盘路径，方便在文件管理器里找到产物（不是只给相对目录）。
             File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-            return "ok:" + new File(downloads, readDisplayName(resolver, target, safeName)).getAbsolutePath();
+            String path = new File(downloads, readDisplayName(resolver, target, safeName)).getAbsolutePath();
+            return successJson(path, target.toString());
         } catch (Exception error) {
             if (target != null) {
                 try {
@@ -172,7 +202,7 @@ public final class FileSaveBridge {
                     // 清理失败的挂起项不应掩盖原始写入错误
                 }
             }
-            return "error:" + describe(error);
+            return errorJson(describe(error));
         }
     }
 
@@ -198,7 +228,7 @@ public final class FileSaveBridge {
     }
 
     /** API 23-28：应用专属外部下载目录（无需权限）；不可用时回落内部目录。 */
-    private String saveToAppFiles(String safeName, byte[] bytes) {
+    private String saveToAppFiles(String safeName, String mimeType, byte[] bytes) {
         File directory = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         String locationLabel = "应用外部文件/Download/";
         if (directory == null) {
@@ -206,7 +236,7 @@ public final class FileSaveBridge {
             locationLabel = "应用内部文件/exports/";
         }
         if (!directory.exists() && !directory.mkdirs()) {
-            return "error:无法创建保存目录";
+            return errorJson("无法创建保存目录");
         }
         File target = uniqueTarget(directory, safeName);
         try (FileOutputStream output = new FileOutputStream(target)) {
@@ -216,9 +246,19 @@ public final class FileSaveBridge {
             if (!target.delete()) {
                 // 删除半截文件失败不覆盖原始写入错误，目录中的残留可由后续同名保存覆盖
             }
-            return "error:" + describe(error);
+            return errorJson(describe(error));
         }
-        return "ok:" + target.getAbsolutePath();
+        String uri = "";
+        try {
+            uri = FileProvider.getUriForFile(
+                activity,
+                activity.getPackageName() + ".fileprovider",
+                target
+            ).toString();
+        } catch (RuntimeException error) {
+            Log.w(TAG, "生成导出文件 URI 失败", error);
+        }
+        return successJson(target.getAbsolutePath(), uri);
     }
 
     /** 旧系统没有 MediaStore 自动改名：与已有文件重名时追加 ` (n)`。 */

@@ -1,4 +1,4 @@
-﻿import 'fake-indexeddb/auto';
+import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import {
   findQuoteRange,
@@ -264,6 +264,7 @@ describe('review annotation tools', () => {
     );
     expect(await call(tools.list_review_annotations as never, { status: 'ignored' })).toContain('没有符合条件');
 
+    await call(tools.read_document as never, { path: 'chapters/001-一只碗.md' });
     const acceptedFirst = await call(tools.accept_review_annotation as never, { annotationId: first.id });
     expect(acceptedFirst).toContain(`已接受批注 ${first.id}`);
     expect(acceptedFirst).toContain('修改前已自动留快照');
@@ -410,6 +411,7 @@ describe('review annotation tools', () => {
     expect(target.start).toBe(5);
     expect(target.quote).toBe('林青');
 
+    await call(tools.read_document as never, { path: 'chapters/001-一只碗.md' });
     await call(tools.write_chapter as never, {
       chapterNo: 1,
       title: '一只碗',

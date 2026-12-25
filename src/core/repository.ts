@@ -72,6 +72,12 @@ export interface MessagePage {
   hasMore: boolean;
 }
 
+/** 文档条件写的结果：失败时 current 是冲突那一刻的文档（文档不存在为 null）。 */
+export interface DocumentConditionalWriteResult {
+  ok: boolean;
+  current: StoredDocument | null;
+}
+
 /** 把调用方传入的每页条数夹到 1..MESSAGE_PAGE_MAX_SIZE；非有限数回落默认 30。 */
 export function normalizeMessagePageLimit(limit: number): number {
   if (!Number.isFinite(limit)) return MESSAGE_PAGE_DEFAULT_SIZE;
@@ -117,7 +123,15 @@ export interface HarnessRepository {
 
   listDocuments(workspaceId: string): Promise<StoredDocument[]>;
   getDocument(workspaceId: string, path: string): Promise<StoredDocument | null>;
+  /** 非代理维护路径（用户手动保存、快照回滚）直接写入；代理写文档走两个条件写接口。 */
   putDocument(document: StoredDocument): Promise<void>;
+  /** 仅当该路径不存在时创建文档（比较与写入原子完成）；已存在时不覆盖并返回当前文档。 */
+  createDocumentIfAbsent(document: StoredDocument): Promise<DocumentConditionalWriteResult>;
+  /** 仅当当前 updatedAt 等于 expectedUpdatedAt 时整篇替换；文档不存在或版本已变时不写入并返回当前文档。 */
+  replaceDocumentIfUnchanged(
+    document: StoredDocument,
+    expectedUpdatedAt: number,
+  ): Promise<DocumentConditionalWriteResult>;
   deleteDocument(workspaceId: string, path: string): Promise<void>;
   /** 作品级向量索引：按 workId 隔离；整表替换时同时清理陈旧来源。 */
   listVectorRecords(workId: string): Promise<VectorRecord[]>;

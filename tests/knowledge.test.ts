@@ -23,16 +23,24 @@ import {
   validateForeshadowContent,
   validateForeshadowResolution,
 } from '../src/core/foreshadows.js';
-import { knowledgeAccessForMode } from '../src/core/knowledge-tools.js';
+import { createKnowledgeTools, knowledgeAccessForMode } from '../src/core/knowledge-tools.js';
 import {
   BUILTIN_SKILLS,
   parseSkillImport,
   renderSkillCatalog,
   renderSkillContent,
   seedBuiltinSkills,
+  SKILL_CONTENT_MAX_CHARS,
+  SKILL_DESCRIPTION_MAX_CHARS,
   slugifySkillName,
   validateSkillInput,
 } from '../src/core/skills.js';
+import {
+  buildSkillInvocationPrompt,
+  filterSlashItems,
+  parseSkillInvocation,
+  resolveSkillInvocation,
+} from '../src/core/slash-commands.js';
 import { SessionMode, SESSION_MODES } from '../src/core/session-mode.js';
 import { buildSystemPrompt, buildTurnContext } from '../src/core/prompts.js';
 import { createMemoryRepository } from '../src/store/memory.js';
@@ -235,7 +243,7 @@ describe('foreshadow validation and rendering', () => {
 });
 
 describe('skills: generalized DSH-style skills (not only style)', () => {
-  it('ships built-in presets including 末日、种田、修仙、古龙 with unique kebab names', () => {
+  it('ships six style presets and six norm skills with per-preset modes', () => {
     expect(BUILTIN_SKILLS.map((skill) => skill.name)).toEqual([
       'apocalypse',
       'farming',
@@ -243,6 +251,12 @@ describe('skills: generalized DSH-style skills (not only style)', () => {
       'gulong',
       'suspense',
       'slice-of-life',
+      'long-form',
+      'short-form',
+      'review',
+      'de-ai-flavor',
+      'outline',
+      'revise',
     ]);
     expect(BUILTIN_SKILLS.map((skill) => skill.title)).toEqual([
       '末日废土',
@@ -251,20 +265,101 @@ describe('skills: generalized DSH-style skills (not only style)', () => {
       '古龙风',
       '悬疑冷峻',
       '都市烟火',
+      '长篇规范',
+      '短篇规范',
+      '审查',
+      '去 AI 味',
+      '大纲规范',
+      '修稿',
     ]);
+    const styleNames = new Set(['apocalypse', 'farming', 'cultivation', 'gulong', 'suspense', 'slice-of-life']);
+    const normModes: Record<string, SessionMode[]> = {
+      'long-form': [SessionMode.Long],
+      'short-form': [SessionMode.Short],
+      review: [SessionMode.Short, SessionMode.Long],
+      'de-ai-flavor': [SessionMode.Short, SessionMode.Long],
+      outline: [SessionMode.Framework, SessionMode.Long],
+      revise: [SessionMode.Short, SessionMode.Long],
+    };
     for (const skill of BUILTIN_SKILLS) {
       expect(skill.builtin).toBe(true);
       expect(skill.enabled).toBe(true);
       expect(skill.id).toBe(`builtin-${skill.name}`);
       expect(skill.description.length).toBeGreaterThan(10);
-      expect(skill.content).toContain(`# 文风 Skill：${skill.title}`);
-      expect(skill.content).toContain('## 原创示例');
+      expect(skill.description.length).toBeLessThanOrEqual(SKILL_DESCRIPTION_MAX_CHARS);
       expect(skill.name).toMatch(/^[a-z][a-z0-9-]*$/);
-      expect(skill.modes).toEqual([SessionMode.Short, SessionMode.Long]);
+      expect(skill.content.length).toBeGreaterThan(0);
+      expect(skill.content.length).toBeLessThanOrEqual(SKILL_CONTENT_MAX_CHARS);
+      if (styleNames.has(skill.name)) {
+        expect(skill.modes).toEqual([SessionMode.Short, SessionMode.Long]);
+        expect(skill.content).toContain(`# 文风 Skill：${skill.title}`);
+        expect(skill.content).toContain('## 原创示例');
+      } else {
+        expect(skill.modes).toEqual(normModes[skill.name]);
+        expect(Array.from(skill.content).length).toBeGreaterThanOrEqual(2000);
+        expect(Array.from(skill.content).length).toBeLessThanOrEqual(5000);
+      }
     }
     expect(BUILTIN_SKILLS.find((skill) => skill.name === 'gulong')?.content).toContain('短句');
     expect(BUILTIN_SKILLS.find((skill) => skill.name === 'farming')?.content).toContain('烟火气');
     expect(BUILTIN_SKILLS.find((skill) => skill.name === 'apocalypse')?.content).toContain('资源');
+  });
+
+  it('keeps norm skill bodies free of legacy tools, protocols and the old short-sentence slogan', () => {
+    const normBodies = BUILTIN_SKILLS.filter((skill) => !['apocalypse', 'farming', 'cultivation', 'gulong', 'suspense', 'slice-of-life'].includes(skill.name));
+    expect(normBodies).toHaveLength(6);
+    const legacyToolNames = [
+      'writeShortStoryChapter',
+      'rewriteShortStoryChapter',
+      'rewriteShortStorySegment',
+      'saveShortStoryOutline',
+      'saveChapterPlan',
+      'finalizeShortStory',
+      'reviewShortStory',
+      'getShortStoryStatus',
+      'foreshadowOps',
+      '短句为主',
+      '8 字以内',
+      '多用短句',
+      'JSON',
+    ];
+    for (const skill of normBodies) {
+      for (const banned of legacyToolNames) expect(skill.content).not.toContain(banned);
+      expect(skill.content).toContain('20–40 字');
+      expect(skill.content).toContain('1–3 句');
+    }
+    const bodyOf = (name: string) => BUILTIN_SKILLS.find((skill) => skill.name === name)!.content;
+    expect(bodyOf('long-form')).toContain('write_chapter');
+    expect(bodyOf('long-form')).toContain('get_story_context');
+    expect(bodyOf('long-form')).toContain('save_entity');
+    expect(bodyOf('long-form')).toContain('record_entity_state');
+    expect(bodyOf('long-form')).toContain('save_foreshadow');
+    expect(bodyOf('long-form')).toContain('resolve_foreshadow');
+    expect(bodyOf('short-form')).toContain('write_document');
+    expect(bodyOf('short-form')).toContain('stories/<短篇标题>.md');
+    expect(bodyOf('review')).toContain('add_review_annotations');
+    for (const type of ['continuity', 'character', 'logic', 'pacing', 'style', 'typo', 'foreshadow', 'other']) {
+      expect(bodyOf('review')).toContain(type);
+    }
+    for (const severity of ['high', 'medium', 'low']) expect(bodyOf('review')).toContain(severity);
+    expect(bodyOf('review')).toContain('不改正文');
+    expect(bodyOf('review')).toContain('20 条');
+    expect(bodyOf('review')).toContain('30 条');
+    expect(bodyOf('de-ai-flavor')).toContain('apply_deai_rewrite');
+    expect(bodyOf('de-ai-flavor')).toContain('短句碎片化');
+    expect(bodyOf('de-ai-flavor')).toContain('不换近义词');
+    expect(bodyOf('de-ai-flavor')).toContain('97%–101%');
+    expect(bodyOf('outline')).toContain('framework.md');
+    expect(bodyOf('outline')).toContain('outlines/');
+    expect(bodyOf('outline')).toContain('bible/');
+    expect(bodyOf('outline')).toContain('save_chapter_outline');
+    expect(bodyOf('outline')).toContain('write_document');
+    expect(bodyOf('outline')).toContain('edit_document');
+    expect(bodyOf('revise')).toContain('edit_document');
+    expect(bodyOf('revise')).toContain('write_chapter');
+    expect(bodyOf('revise')).toContain('write_document');
+    expect(bodyOf('revise')).toContain('apply_deai_rewrite');
+    expect(bodyOf('revise')).toContain('read_document');
   });
 
   it('slugifies names and seeds builtins while preserving enable toggles and custom skills', async () => {
@@ -301,6 +396,151 @@ describe('skills: generalized DSH-style skills (not only style)', () => {
     expect(refreshed.content).toBe('作者改过的内容');
     expect(skills.some((skill) => skill.name === 'my-noir' && !skill.builtin)).toBe(true);
     expect(skills.find((skill) => skill.name === 'my-noir')?.modes).toEqual([SessionMode.Short]);
+  });
+
+  it('adds the six norm presets to existing installs without overwriting edited copies', async () => {
+    const repo = createMemoryRepository();
+    await seedBuiltinSkills(repo);
+    const seeded = await repo.listSkills();
+    const longForm = seeded.find((skill) => skill.id === 'builtin-long-form')!;
+    await repo.putSkill({
+      ...longForm,
+      name: 'my-long-form',
+      title: '作者改过的长篇规范',
+      content: '作者改过的正文',
+      modes: [SessionMode.Short],
+      enabled: false,
+    });
+    for (const name of ['short-form', 'review', 'de-ai-flavor', 'outline', 'revise']) {
+      await repo.deleteSkill(`builtin-${name}`);
+    }
+    await seedBuiltinSkills(repo);
+    await seedBuiltinSkills(repo);
+    const skills = await repo.listSkills();
+    expect(skills).toHaveLength(BUILTIN_SKILLS.length);
+    for (const name of ['short-form', 'review', 'de-ai-flavor', 'outline', 'revise']) {
+      expect(skills.find((skill) => skill.id === `builtin-${name}`)).toBeDefined();
+    }
+    const edited = skills.find((skill) => skill.id === 'builtin-long-form')!;
+    expect(edited).toMatchObject({
+      name: 'my-long-form',
+      title: '作者改过的长篇规范',
+      content: '作者改过的正文',
+      modes: [SessionMode.Short],
+      enabled: false,
+    });
+  });
+
+  it('reserves every builtin norm command for imports and editor-created skills', () => {
+    const reservedNames = ['long-form', 'short-form', 'review', 'de-ai-flavor', 'outline', 'revise'];
+    const imported = parseSkillImport(
+      JSON.stringify({ skills: reservedNames.map((name) => ({ name, title: `${name} 副本`, content: '# 副本正文' })) }),
+      { filename: 'skills.json' },
+    );
+    expect(imported.ok).toBe(true);
+    if (!imported.ok) return;
+    expect(imported.skills.map((skill) => skill.name)).toEqual(reservedNames.map((name) => `${name}-2`));
+    for (const name of reservedNames) {
+      const rejected = validateSkillInput(
+        { name, title: '自定义', description: '', content: '# 正文', enabled: true, modes: [SessionMode.Long] },
+        { existing: [] },
+      );
+      expect(rejected).toMatchObject({ ok: false, field: 'name' });
+      if (!rejected.ok) expect(rejected.message).toContain('保留命令');
+    }
+    const editingSelf = validateSkillInput(
+      { name: 'long-form', title: '长篇规范改', description: '', content: '# 正文', enabled: true, modes: [SessionMode.Long] },
+      { existing: [], editingId: 'builtin-long-form' },
+    );
+    expect(editingSelf.ok).toBe(true);
+  });
+
+  it('filters builtin norm skills by mode, loads their bodies and rejects wrong modes', async () => {
+    const catalogTokens = (mode: SessionMode | null) =>
+      filterSlashItems('/', BUILTIN_SKILLS, mode).map((item) => item.token);
+    const longTokens = catalogTokens(SessionMode.Long);
+    expect(longTokens).toEqual(
+      expect.arrayContaining(['/long-form', '/review', '/de-ai-flavor', '/outline', '/revise']),
+    );
+    expect(longTokens).not.toContain('/short-form');
+    const shortTokens = catalogTokens(SessionMode.Short);
+    expect(shortTokens).toEqual(
+      expect.arrayContaining(['/short-form', '/review', '/de-ai-flavor', '/revise']),
+    );
+    expect(shortTokens).not.toContain('/long-form');
+    expect(shortTokens).not.toContain('/outline');
+    const frameworkTokens = catalogTokens(SessionMode.Framework);
+    expect(frameworkTokens).toContain('/outline');
+    for (const token of ['/long-form', '/short-form', '/review', '/de-ai-flavor', '/revise']) {
+      expect(frameworkTokens).not.toContain(token);
+    }
+    const ideaTokens = catalogTokens(SessionMode.Idea);
+    for (const token of ['/long-form', '/short-form', '/review', '/de-ai-flavor', '/outline', '/revise']) {
+      expect(ideaTokens).not.toContain(token);
+    }
+    const generalTokens = catalogTokens(null);
+    for (const token of ['/long-form', '/short-form', '/review', '/de-ai-flavor', '/outline', '/revise']) {
+      expect(generalTokens).toContain(token);
+    }
+
+    const longCatalog = renderSkillCatalog(BUILTIN_SKILLS, { mode: SessionMode.Long });
+    expect(longCatalog).toContain('- long-form — 长篇规范：');
+    expect(longCatalog).not.toContain('- short-form — 短篇规范：');
+    expect(longCatalog).not.toContain('# 长篇规范');
+    const frameworkCatalog = renderSkillCatalog(BUILTIN_SKILLS, { mode: SessionMode.Framework });
+    expect(frameworkCatalog).toContain('- outline — 大纲规范：');
+    expect(frameworkCatalog).not.toContain('- long-form — 长篇规范：');
+
+    expect(parseSkillInvocation('/long-form 写第 12 章')).toEqual({ command: 'long-form', rest: '写第 12 章' });
+    expect(parseSkillInvocation('/outline 搭第 2 卷卷纲')).toEqual({ command: 'outline', rest: '搭第 2 卷卷纲' });
+    expect(resolveSkillInvocation(BUILTIN_SKILLS, 'long-form', SessionMode.Long).skill?.name).toBe('long-form');
+    expect(resolveSkillInvocation(BUILTIN_SKILLS, 'long-form', SessionMode.Short)).toMatchObject({
+      skill: null,
+      wrongMode: true,
+    });
+    expect(resolveSkillInvocation(BUILTIN_SKILLS, 'outline', SessionMode.Short).wrongMode).toBe(true);
+    const disabled = BUILTIN_SKILLS.map((skill) => (skill.name === 'revise' ? { ...skill, enabled: false } : skill));
+    expect(resolveSkillInvocation(disabled, 'revise', SessionMode.Long).disabled).toBe(true);
+    const longPrompt = buildSkillInvocationPrompt(
+      BUILTIN_SKILLS.find((skill) => skill.name === 'long-form')!,
+      '写第 12 章',
+    );
+    expect(longPrompt).toContain('通过 /long-form 显式加载了 Skill：长篇规范');
+    expect(longPrompt).toContain('<skill_content name="long-form" title="长篇规范">');
+    expect(longPrompt).toContain('# 长篇规范');
+    expect(longPrompt).toContain('写第 12 章');
+    const outlinePrompt = buildSkillInvocationPrompt(
+      BUILTIN_SKILLS.find((skill) => skill.name === 'outline')!,
+      '搭第 2 卷卷纲',
+    );
+    expect(outlinePrompt).toContain('<skill_content name="outline" title="大纲规范">');
+    expect(outlinePrompt).toContain('搭第 2 卷卷纲');
+
+    const repo = createMemoryRepository();
+    await seedBuiltinSkills(repo);
+    const session = await repo.createSession({ mode: 'long' });
+    const longTools = createKnowledgeTools({
+      repo,
+      sessionId: session.id,
+      binding: { workspaceId: null },
+      mode: SessionMode.Long,
+    }) as unknown as Record<string, { execute: (input: Record<string, unknown>) => Promise<string> }>;
+    const loaded = await longTools.load_skill!.execute({ name: 'long-form' });
+    expect(loaded).toContain('<skill_content name="long-form" title="长篇规范">');
+    expect(loaded).toContain('# 长篇规范');
+    expect(loaded).toContain('write_chapter');
+    const wrongMode = await longTools.load_skill!.execute({ name: 'short-form' });
+    expect(wrongMode).toContain('不适用于当前模式');
+    const shortSession = await repo.createSession({ mode: 'short' });
+    const shortTools = createKnowledgeTools({
+      repo,
+      sessionId: shortSession.id,
+      binding: { workspaceId: null },
+      mode: SessionMode.Short,
+    }) as unknown as Record<string, { execute: (input: Record<string, unknown>) => Promise<string> }>;
+    const shortLoaded = await shortTools.load_skill!.execute({ name: 'short-form' });
+    expect(shortLoaded).toContain('<skill_content name="short-form" title="短篇规范">');
+    expect(shortLoaded).toContain('stories/<短篇标题>.md');
   });
 
   it('imports new full Skill JSON, old sample JSON and Markdown/TXT samples as skills', () => {

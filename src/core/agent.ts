@@ -408,6 +408,9 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   const binding: WorkspaceBinding = {
     workspaceId: session.workspaceId,
     planModeActive: session.planMode === true,
+    // 每轮运行一张内存文档观察表：本轮 read_document 登记版本，轮末随本次运行丢弃，
+    // 下一轮 / 下一个 goal 轮必须重新读取。
+    documentObservations: new Map<string, number>(),
   };
   const recentUserText = latestAuthorQuestionText([...existingVisible, currentUserUi]);
   const webSearchSource = (): WebSearchSettings => resolveWebSearchSource(input.webSearch);

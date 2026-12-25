@@ -315,10 +315,31 @@ export function createMemoryRepository(seed?: {
     async getDocument(workspaceId, path) {
       return documents.get(docKey(workspaceId, path)) ?? null;
     },
+    /** 内存实现单线程内完成“比较 + 写入”，不会在两步之间插入别的提交。 */
     async putDocument(document) {
       documents.set(docKey(document.workspaceId, document.path), { ...document });
       const work = works.get(document.workspaceId);
       if (work !== undefined) work.updatedAt = Date.now();
+    },
+    async createDocumentIfAbsent(document) {
+      const key = docKey(document.workspaceId, document.path);
+      const current = documents.get(key);
+      if (current !== undefined) return { ok: false, current: { ...current } };
+      documents.set(key, { ...document });
+      const work = works.get(document.workspaceId);
+      if (work !== undefined) work.updatedAt = Date.now();
+      return { ok: true, current: null };
+    },
+    async replaceDocumentIfUnchanged(document, expectedUpdatedAt) {
+      const key = docKey(document.workspaceId, document.path);
+      const current = documents.get(key);
+      if (current === undefined || current.updatedAt !== expectedUpdatedAt) {
+        return { ok: false, current: current === undefined ? null : { ...current } };
+      }
+      documents.set(key, { ...document });
+      const work = works.get(document.workspaceId);
+      if (work !== undefined) work.updatedAt = Date.now();
+      return { ok: true, current: null };
     },
     async deleteDocument(workspaceId, path) {
       documents.delete(docKey(workspaceId, path));

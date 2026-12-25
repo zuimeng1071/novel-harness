@@ -477,6 +477,41 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       }
       await tx.done;
     },
+    /** 比较与写入在同一个读写事务里完成：事务未提交前别的会话读不到中间状态，也不会插进提交。 */
+    async createDocumentIfAbsent(document) {
+      const tx = db.transaction(['documents', 'works'], 'readwrite');
+      const documents = tx.objectStore('documents');
+      const current = await documents.get([document.workspaceId, document.path]);
+      if (current !== undefined) {
+        await tx.done;
+        return { ok: false, current };
+      }
+      await documents.put(document);
+      const work = await tx.objectStore('works').get(document.workspaceId);
+      if (work !== undefined) {
+        work.updatedAt = Date.now();
+        await tx.objectStore('works').put(work);
+      }
+      await tx.done;
+      return { ok: true, current: null };
+    },
+    async replaceDocumentIfUnchanged(document, expectedUpdatedAt) {
+      const tx = db.transaction(['documents', 'works'], 'readwrite');
+      const documents = tx.objectStore('documents');
+      const current = await documents.get([document.workspaceId, document.path]);
+      if (current === undefined || current.updatedAt !== expectedUpdatedAt) {
+        await tx.done;
+        return { ok: false, current: current ?? null };
+      }
+      await documents.put(document);
+      const work = await tx.objectStore('works').get(document.workspaceId);
+      if (work !== undefined) {
+        work.updatedAt = Date.now();
+        await tx.objectStore('works').put(work);
+      }
+      await tx.done;
+      return { ok: true, current: null };
+    },
     async deleteDocument(workspaceId, path) {
       await db.delete('documents', [workspaceId, path]);
     },

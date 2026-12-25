@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { GenerationPreferences } from '../core/preferences.js';
 import {
   AUTO_COMPACT_THRESHOLD_PERCENT_OPTIONS,
@@ -13,6 +14,8 @@ interface SettingsParametersProps {
   /** 当前使用模型的上下文窗口（tokens），用来在阈值说明里显示估算值。 */
   contextWindowTokens: number;
   onChange: (next: GenerationPreferences) => void;
+  /** Android 专属的「后台运行」区块；桌面与浏览器不传，不渲染。 */
+  androidBackground?: ReactNode;
 }
 
 const RETRY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
@@ -28,7 +31,12 @@ const THRESHOLD_OPTIONS: ReadonlyArray<{ value: string; label: string }> = AUTO_
 );
 
 /** 参数 Tab：自动压缩（按上下文窗口百分比）、重试次数；步骤不设上限。 */
-export function SettingsParameters({ value, contextWindowTokens, onChange }: SettingsParametersProps) {
+export function SettingsParameters({
+  value,
+  contextWindowTokens,
+  onChange,
+  androidBackground,
+}: SettingsParametersProps) {
   const thresholdTokens = autoCompactThresholdTokens(contextWindowTokens, value.autoCompactThresholdPercent);
   return (
     <div className="settings-params">
@@ -110,6 +118,7 @@ export function SettingsParameters({ value, contextWindowTokens, onChange }: Set
           </div>
         </div>
       </section>
+      {androidBackground}
     </div>
   );
 }

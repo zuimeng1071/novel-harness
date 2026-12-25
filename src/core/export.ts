@@ -77,8 +77,9 @@ function escapeXml(text: string): string {
     .replace(/'/g, '&apos;');
 }
 
-/** 没有可导出的章节正文时固定抛出这条提示，界面直接展示给作者。 */
-export const DOCX_NO_CHAPTERS_MESSAGE = '还没有章节正文，DOCX 只导出 chapters/ 目录下的章节正文。';
+/** 没有任何可导出的正文（chapters/ 或 stories/）时固定抛出这条提示，界面直接展示给作者。 */
+export const DOCX_NO_CHAPTERS_MESSAGE =
+  '还没有正文（chapters/ 或 stories/），DOCX 只导出这两类目录下的非空 .md 文档。';
 
 export class ExportError extends Error {
   constructor(message: string) {
@@ -93,11 +94,17 @@ const DOCX_HEADING_STYLE_ID = 'Heading1';
 const DOCX_NORMAL_STYLE_ID = 'Normal';
 const DOCX_CHAPTER_PREFIX = /^第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*章\s*[:：、.\-—]?\s*/;
 
-export interface DocxChapter {
-  /** 导出顺序的连续章号，从 1 开始（与旧 Java 版一致）。 */
-  chapterNo: number;
+/** 一个导出到 DOCX 的正文块；stories/ 短篇不参与章节编号，chapterNo 为 null。 */
+export interface DocxSection {
+  /** 导出顺序的连续章号，从 1 开始（与旧 Java 版一致）；stories/ 短篇为 null。 */
+  chapterNo: number | null;
   heading: string;
   lines: readonly string[];
+}
+
+export interface DocxChapter extends DocxSection {
+  /** chapters/ 章节按导出顺序连续重排的章号。 */
+  chapterNo: number;
 }
 
 /** chapters/ 下以数字开头的（含 000 序章）按章号排；无编号的番外等排在后面按路径排。 */
@@ -134,6 +141,39 @@ export function exportChapterDocuments(documents: readonly StoredDocument[]): St
     .map((item) => item.doc);
 }
 
+function normalizeExportPath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^\.?\//, '');
+}
+
+function isExportableStoryPath(path: string): boolean {
+  return /^stories\/.+\.md$/i.test(normalizeExportPath(path));
+}
+
+/** stories/ 下内容非空的 .md，按路径中文排序；短篇不参与 chapters/ 的章号重排。 */
+export function exportStoryDocuments(documents: readonly StoredDocument[]): StoredDocument[] {
+  return documents
+    .filter((doc) => isExportableStoryPath(doc.path) && doc.content.trim() !== '')
+    .sort((left, right) =>
+      normalizeExportPath(left.path).localeCompare(normalizeExportPath(right.path), 'zh-Hans-CN'),
+    );
+}
+
+/** 故事标题优先用文档 title；title 为空或仍是文件名时回退到文件名去扩展名、去前导编号。 */
+function storyDisplayTitle(doc: StoredDocument): string {
+  const title = doc.title.replace(/[\r\n\t]+/g, ' ').trim();
+  const fileStem = titleFromPath(normalizeExportPath(doc.path));
+  if (title !== '' && title !== fileStem) return title;
+  return fileStem.replace(/^\d+[-_ ]*/, '').trim() || fileStem || '未命名短篇';
+}
+
+function docxContentLines(content: string): string[] {
+  return content
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+}
+
 /** 取可导出的 chapters/ 正文，按导出顺序重排为 1..N，并准备好每章标题与正文行。 */
 export function docxChapters(documents: readonly StoredDocument[]): DocxChapter[] {
   return exportChapterDocuments(documents).map((doc, index) => {
@@ -141,18 +181,57 @@ export function docxChapters(documents: readonly StoredDocument[]): DocxChapter[
     return {
       chapterNo,
       heading: formatDocxChapterHeading(chapterNo, chapterDisplayTitle(doc)),
-      lines: doc.content
-        .replace(/\r\n?/g, '\n')
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line !== ''),
+      lines: docxContentLines(doc.content),
     };
   });
 }
 
-/** 章节式 DOCX 只有 chapters/ 下的非空正文，界面用这个数量提示当前能导出几章。 */
+/** 取可导出的 stories/ 短篇：故事标题直接作 Heading1（不加“第N章”），正文行作为 Normal 段落。 */
+export function docxStories(documents: readonly StoredDocument[]): DocxSection[] {
+  return exportStoryDocuments(documents).map((doc) => ({
+    chapterNo: null,
+    heading: storyDisplayTitle(doc),
+    lines: docxContentLines(doc.content),
+  }));
+}
+
+/** DOCX 的全部正文块：chapters/ 在前（连续编号 1..N），stories/ 在后（按路径排序、不编号）。 */
+export function docxSections(documents: readonly StoredDocument[]): DocxSection[] {
+  return [...docxChapters(documents), ...docxStories(documents)];
+}
+
+export interface ExportableDocumentCounts {
+  chapterCount: number;
+  storyCount: number;
+  totalCount: number;
+}
+
+/** 可导出 DOCX 的正文数量：chapters/ 章节与 stories/ 短篇都算，空内容不计。 */
+export function exportableDocumentCounts(documents: readonly StoredDocument[]): ExportableDocumentCounts {
+  const chapterCount = exportChapterDocuments(documents).length;
+  const storyCount = exportStoryDocuments(documents).length;
+  return { chapterCount, storyCount, totalCount: chapterCount + storyCount };
+}
+
+/** 可导出 DOCX 的正文块总数（chapters/ 章节数 + stories/ 短篇数），界面用它提示当前能导出多少正文。 */
 export function exportableChapterCount(documents: readonly StoredDocument[]): number {
-  return exportChapterDocuments(documents).length;
+  return exportableDocumentCounts(documents).totalCount;
+}
+
+/** 导出下拉里的 DOCX 提示：说明两类正文的标题规则，并按实际情况给出可导出计数。 */
+export function formatDocxExportHint(documents: readonly StoredDocument[]): string {
+  const { chapterCount, storyCount } = exportableDocumentCounts(documents);
+  const rules = 'chapters/ 章节（连续编号「第N章」）与 stories/ 短篇（故事标题，不编号）';
+  if (chapterCount > 0 && storyCount > 0) {
+    return `DOCX 导出：${rules}；当前可导出 ${chapterCount} 章正文、${storyCount} 篇短篇。`;
+  }
+  if (chapterCount > 0) {
+    return `DOCX 导出：${rules}；当前可导出 ${chapterCount} 章正文，stories/ 暂无短篇。`;
+  }
+  if (storyCount > 0) {
+    return `DOCX 导出：${rules}；当前可导出 ${storyCount} 篇短篇，chapters/ 暂无章节。`;
+  }
+  return `DOCX 导出：${rules}；当前还没有可导出的正文。`;
 }
 
 /** 章节标题「第N章 标题」：去掉文档标题里重复的“第N章”前缀与 Markdown # 修饰，单行化。 */
@@ -178,11 +257,11 @@ function docxParagraph(styleId: string, text: string): string {
   return `<w:p><w:pPr><w:pStyle w:val="${styleId}"/></w:pPr><w:r><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`;
 }
 
-function buildDocumentXml(chapters: readonly DocxChapter[]): string {
+function buildDocumentXml(sections: readonly DocxSection[]): string {
   const paragraphs: string[] = [];
-  for (const chapter of chapters) {
-    paragraphs.push(docxParagraph(DOCX_HEADING_STYLE_ID, chapter.heading));
-    for (const line of chapter.lines) paragraphs.push(docxParagraph(DOCX_NORMAL_STYLE_ID, line));
+  for (const section of sections) {
+    paragraphs.push(docxParagraph(DOCX_HEADING_STYLE_ID, section.heading));
+    for (const line of section.lines) paragraphs.push(docxParagraph(DOCX_NORMAL_STYLE_ID, line));
   }
   return [
     DOCX_XML_DECLARATION,
@@ -322,16 +401,17 @@ export function buildStoredZip(entries: readonly ZipEntryInput[], timestamp: num
 
 /**
  * 章节式 DOCX（OOXML）生成，格式对齐旧 Java 项目 `DocxChapterWriter`：
- * 书名只进文档属性；每章「第N章 标题」用 Heading1 样式，正文按非空行用 Normal 段落；
- * 只导出 chapters/ 下的非空正文，章号按导出顺序重排 1..N。没有章节正文时抛出提示，不生成伪章节。
+ * 书名只进文档属性；chapters/ 章节「第N章 标题」用 Heading1 并按导出顺序重排 1..N，
+ * stories/ 短篇用故事标题作 Heading1 且排在 chapters/ 之后、不参与编号；正文按非空行用 Normal 段落。
+ * 只导出这两类目录下的非空 .md；完全没有正文时抛出提示，不生成伪章节。
  */
 export function buildDocxExport(
   title: string,
   documents: readonly StoredDocument[],
   timestamp: number = Date.now(),
 ): Uint8Array {
-  const chapters = docxChapters(documents);
-  if (chapters.length === 0) throw new ExportError(DOCX_NO_CHAPTERS_MESSAGE);
+  const sections = docxSections(documents);
+  if (sections.length === 0) throw new ExportError(DOCX_NO_CHAPTERS_MESSAGE);
   const encoder = new TextEncoder();
   const stamp = isoTime(timestamp);
   const safeTitle = escapeXml(title.trim() || '未命名作品');
@@ -377,7 +457,7 @@ export function buildDocxExport(
       { name: '_rels/.rels', data: encoder.encode(rootRels) },
       { name: 'docProps/core.xml', data: encoder.encode(coreProps) },
       { name: 'docProps/app.xml', data: encoder.encode(appProps) },
-      { name: 'word/document.xml', data: encoder.encode(buildDocumentXml(chapters)) },
+      { name: 'word/document.xml', data: encoder.encode(buildDocumentXml(sections)) },
       { name: 'word/styles.xml', data: encoder.encode(buildDocxStylesXml()) },
       { name: 'word/_rels/document.xml.rels', data: encoder.encode(documentRels) },
     ],

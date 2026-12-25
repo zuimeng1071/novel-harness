@@ -189,6 +189,7 @@ describe('apply_deai_rewrite gate', () => {
 
   it('applies a valid rewrite only after checks pass, snapshots the original and logs the event', async () => {
     const { repo, work, tools } = await setup();
+    await call(tools.read_document as never, { path: 'chapters/001-井边.md' });
     const revised = sameLengthRevision(original);
     const result = await call(tools.apply_deai_rewrite as never, {
       chapterNo: 1,
@@ -228,6 +229,7 @@ describe('apply_deai_rewrite gate', () => {
 
   it('keeps the original untouched and logs a rejection when any fidelity check fails', async () => {
     const { repo, work, tools } = await setup();
+    await call(tools.read_document as never, { path: 'chapters/001-井边.md' });
     const bad = original
       .replace('10颗', '12颗')
       .replace('林青', '少年')

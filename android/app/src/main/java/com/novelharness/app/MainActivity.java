@@ -1,6 +1,7 @@
 package com.novelharness.app;
 
 import android.graphics.Color;
+import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -10,6 +11,9 @@ import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.Toast;
+
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
@@ -52,13 +56,45 @@ public class MainActivity extends BridgeActivity {
     private volatile boolean backInterceptActive = false;
     private long lastExitBackAtMs = 0L;
     private Toast exitToast;
+    /** 冷启动时若由点按完成通知拉起，暂存通知 extra 里的会话 id，等网页就绪后取走。 */
+    private volatile String pendingNotificationSessionId = null;
+    /** @capacitor/local-notifications 把整条通知的原始 JSON 放在这个 extra 里（key 的拼写是插件的既有拼写）。 */
+    private static final String NOTIFICATION_OBJECT_EXTRA = "LocalNotficationObject";
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        captureNotificationLaunch(getIntent());
         configureEdgeToEdge();
         installKeyboardInsetReporter();
         installBackNavigation();
+    }
+
+    /**
+     * 冷启动点按通知：插件的 PendingIntent 带着通知原始 JSON（含 extra.sessionId）。
+     * 旧版插件/非完成通知没有这个 extra 时静默跳过，不影响正常启动。
+     */
+    private void captureNotificationLaunch(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String raw = intent.getStringExtra(NOTIFICATION_OBJECT_EXTRA);
+        if (raw == null || raw.isEmpty()) {
+            return;
+        }
+        try {
+            JSONObject notification = new JSONObject(raw);
+            JSONObject extra = notification.optJSONObject("extra");
+            if (extra == null) {
+                return;
+            }
+            String sessionId = extra.optString("sessionId", "").trim();
+            if (!sessionId.isEmpty()) {
+                pendingNotificationSessionId = sessionId;
+            }
+        } catch (JSONException exception) {
+            // 不是本应用约定的完成通知结构：当作普通启动处理。
+        }
     }
 
     @Override
@@ -245,6 +281,14 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void setBackIntercept(boolean active) {
             backInterceptActive = active;
+        }
+
+        /** 网页就绪后取走冷启动通知的会话 id；只消费一次。 */
+        @JavascriptInterface
+        public String consumeNotificationLaunchSessionId() {
+            String sessionId = pendingNotificationSessionId;
+            pendingNotificationSessionId = null;
+            return sessionId == null ? "" : sessionId;
         }
     }
 }

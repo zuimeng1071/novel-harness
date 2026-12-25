@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { runAgentTurn } from '../core/agent.js';
 import { compactSessionContext } from '../core/compaction.js';
 import { newId } from '../core/ids.js';
@@ -7,7 +7,7 @@ import { goalClearConfirmRequest } from './goal-confirm.js';
 import { appDialogs } from './dialog-service.js';
 import { renameSessionPromptRequest } from './input-dialog-requests.js';
 import { shouldRestorePlanAfterApproval } from './plan-approval.js';
-import { applyGoalCommand, goalCanAutoContinue, goalRoundPrompt, parseGoalCommand } from '../core/goal.js';
+import { applyGoalCommand, parseGoalCommand } from '../core/goal.js';
 import { parsePlanCommand } from '../core/plan.js';
 import {
   buildSkillInvocationPrompt,
@@ -52,7 +52,6 @@ import { normalizePromptOverrides, type PromptOverrides } from '../core/prompt-s
 import type {
   AttachmentRef,
   ChatMessage,
-  GoalState,
   HarnessMessageMetadata,
   ModelSettings,
   Session,
@@ -60,7 +59,6 @@ import type {
   StoredAttachment,
   StoredDocument,
   StoredMessage,
-  TurnUsageTelemetry,
   Work,
 } from '../core/types.js';
 import { summarizeSessionUsage } from '../core/usage.js';
@@ -93,20 +91,37 @@ import {
   type PluginSettingsMap,
 } from './plugins/registry.js';
 import type { WorkCreateInput } from '../core/work-info.js';
+import {
+  EMPTY_RUN_SNAPSHOT,
+  SessionRunCoordinator,
+  type RunFinishedInfo,
+  type SessionIndicator,
+  type SessionRunConfig,
+  type SessionRunSnapshot,
+} from './session-run-coordinator.js';
+import { isInterruptedRunTail } from './interrupted-run.js';
+import { ForegroundService, Importance as ForegroundImportance } from '@capawesome-team/capacitor-android-foreground-service';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { BatteryOptimization } from '@capawesome-team/capacitor-android-battery-optimization';
+import {
+  createForegroundServiceSync,
+  isAndroidBackgroundPlatform,
+  type ForegroundServiceSync,
+} from '../platform/android-background.js';
+import {
+  AndroidCompletionNotifier,
+  subscribeCompletionNotificationTaps,
+} from '../platform/android-notifications.js';
+import {
+  createBackgroundPermissionController,
+  defaultBackgroundIntroStorage,
+  type BackgroundPermissionController,
+} from '../platform/android-background-permissions.js';
+import { BackgroundRunRuntime } from './background-runtime.js';
+import type { AndroidBackgroundStatusView } from './AndroidBackgroundSettings.js';
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function scheduleFrame(callback: () => void): number {
-  return typeof requestAnimationFrame === 'function'
-    ? requestAnimationFrame(callback)
-    : (setTimeout(callback, 16) as unknown as number);
-}
-
-function cancelFrame(id: number): void {
-  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
-  else clearTimeout(id);
 }
 
 function mergeMessageWindows(
@@ -136,25 +151,29 @@ async function fetchLatestMessagePage(
 
 export function useHarness() {
   const repoRef = useRef<HarnessRepository | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const runTokenRef = useRef(0);
+  const coordinatorRef = useRef<SessionRunCoordinator | null>(null);
+  const [coordinator, setCoordinator] = useState<SessionRunCoordinator | null>(null);
   const loadTokenRef = useRef(0);
-  const armedGoalIdsRef = useRef<Set<string>>(new Set());
-  const goalStartingRef = useRef<string | null>(null);
-  const liveFrameRef = useRef<number | null>(null);
-  const pendingLiveRef = useRef<ChatMessage | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   const messagesRef = useRef<StoredMessage[]>([]);
   const hasOlderRef = useRef(false);
   const loadingOlderRef = useRef(false);
-  const liveFinishedToolsRef = useRef<Set<string>>(new Set());
+  const liveFinishedToolsRef = useRef<Map<string, Set<string>>>(new Map());
   const liveWorkspaceQueueRef = useRef<Promise<void>>(Promise.resolve());
   /** 当前内存草稿（尚未落库）；落库或切换会话后置空。 */
   const draftSessionRef = useRef<Session | null>(null);
   const currentSessionRef = useRef<Session | null>(null);
   const workspaceDataVersionRef = useRef(0);
+  const runtimeRef = useRef<BackgroundRunRuntime | null>(null);
+  const foregroundRef = useRef<ForegroundServiceSync | null>(null);
+  const permissionsRef = useRef<BackgroundPermissionController | null>(null);
+  /** 通知点按后要切过去的会话；冷启动时等会话加载完再消费。 */
+  const pendingNotificationSessionRef = useRef<string | null>(null);
+  const openingNotificationSessionRef = useRef<string | null>(null);
+  const readyRef = useRef(false);
 
   const [ready, setReady] = useState(false);
+  readyRef.current = ready;
   const [sessions, setSessions] = useState<Session[]>([]);
   const [works, setWorks] = useState<Work[]>([]);
   const [currentSession, setCurrentSession] = useState<Session | null>(null);
@@ -174,13 +193,7 @@ export function useHarness() {
   mcpSettingsRef.current = mcpSettings;
   const [preferences, setPreferences] = useState<GenerationPreferences>(DEFAULT_GENERATION_PREFERENCES);
   const [promptOverrides, setPromptOverrides] = useState<PromptOverrides>({});
-  const [running, setRunning] = useState(false);
-  const [liveMessage, setLiveMessage] = useState<ChatMessage | null>(null);
-  const [liveUsage, setLiveUsage] = useState<TurnUsageTelemetry | null>(null);
-  const [liveUserTurn, setLiveUserTurn] = useState(false);
-  const [runStatus, setRunStatus] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [canRetry, setCanRetry] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [messageCount, setMessageCount] = useState(0);
   const [workspaceRefreshTick, setWorkspaceRefreshTick] = useState(0);
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
@@ -190,56 +203,143 @@ export function useHarness() {
   hasOlderRef.current = hasOlderMessages;
   currentSessionRef.current = currentSession;
 
-  const cancelPendingLiveFrame = useCallback((): void => {
-    if (liveFrameRef.current !== null) {
-      cancelFrame(liveFrameRef.current);
-      liveFrameRef.current = null;
-    }
-    pendingLiveRef.current = null;
-  }, []);
-
-  const clearLiveMessage = useCallback((): void => {
-    cancelPendingLiveFrame();
-    setLiveMessage(null);
-    setLiveUsage(null);
-    setLiveUserTurn(false);
-    liveFinishedToolsRef.current.clear();
-  }, [cancelPendingLiveFrame]);
-
-  const publishLiveMessage = useCallback((runToken: number, message: ChatMessage | null): void => {
-    if (runToken !== runTokenRef.current) return;
-    pendingLiveRef.current = message;
-    if (liveFrameRef.current !== null) return;
-    liveFrameRef.current = scheduleFrame(() => {
-      liveFrameRef.current = null;
-      const pending = pendingLiveRef.current;
-      pendingLiveRef.current = null;
-      if (pending !== null && runToken === runTokenRef.current) setLiveMessage(pending);
-    });
-  }, []);
-
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
+  const isAndroidBackground = useMemo(
+    () => (typeof window === 'undefined' ? false : isAndroidBackgroundPlatform()),
+    [],
+  );
+  const [backgroundStatus, setBackgroundStatus] = useState<AndroidBackgroundStatusView>({
+    notification: 'unknown',
+    batteryOptimization: 'unknown',
+    foregroundError: null,
+  });
   const modelConfigured = isActiveModelConfigured(catalog);
   const activeContextWindowTokens = normalizeContextWindowTokens(
     resolveActiveModel(catalog)?.model.contextWindowTokens,
   );
-  const currentSessionIdRef = useRef<string | null>(null);
+  const runConfigRef = useRef<SessionRunConfig | null>(null);
+  runConfigRef.current =
+    modelConfigured && settings !== null
+      ? {
+          settings,
+          contextWindowTokens: activeContextWindowTokens,
+          preferences,
+          promptOverrides,
+          webSearch: webSearchRef.current,
+          vectorSearch: vectorSearchRef.current,
+          mcpSettings: mcpSettingsRef.current,
+          fetchImpl: resolvePlatformFetch(),
+          requestFetchImpl: resolvePlatformRequestFetch(),
+        }
+      : null;
+  const runSnapshot: SessionRunSnapshot = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) => {
+        const active = coordinatorRef.current;
+        return active === null ? () => {} : active.subscribe(listener);
+      },
+      [coordinator],
+    ),
+    () => coordinatorRef.current?.getSnapshot(currentSession?.id ?? '') ?? EMPTY_RUN_SNAPSHOT,
+    () => EMPTY_RUN_SNAPSHOT,
+  );
+  const running = runSnapshot.running;
+  const liveMessage = runSnapshot.liveMessage;
+  const liveUsage = runSnapshot.liveUsage;
+  const liveUserTurn = runSnapshot.liveUserTurn;
+  const runStatus = runSnapshot.runStatus;
+  const canRetry = runSnapshot.canRetry;
+  const error = runSnapshot.error ?? localError;
+  const [, setRunTick] = useState(0);
   useEffect(() => {
-    currentSessionIdRef.current = currentSession?.id ?? null;
-  }, [currentSession?.id]);
+    const instance = coordinator;
+    if (instance === null) return;
+    return instance.subscribe(() => setRunTick((value) => value + 1));
+  }, [coordinator]);
+  useEffect(() => {
+    const instance = coordinator;
+    if (instance === null) return;
+    const syncVisibleState = (): void => {
+      instance.setVisibleState({
+        activeSessionId: activeSessionIdRef.current,
+        appVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+        focused: typeof document === 'undefined' ? true : document.hasFocus(),
+      });
+    };
+    syncVisibleState();
+    document.addEventListener('visibilitychange', syncVisibleState);
+    window.addEventListener('focus', syncVisibleState);
+    window.addEventListener('blur', syncVisibleState);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibleState);
+      window.removeEventListener('focus', syncVisibleState);
+      window.removeEventListener('blur', syncVisibleState);
+    };
+  }, [coordinator, currentSession?.id]);
+
+  const refreshBackgroundStatus = useCallback(async (): Promise<void> => {
+    const permissions = permissionsRef.current;
+    if (permissions === null) return;
+    const snapshot = await permissions.getSnapshot();
+    setBackgroundStatus({
+      notification: snapshot.notification,
+      batteryOptimization: snapshot.batteryOptimization,
+      foregroundError: foregroundRef.current?.getSnapshot().lastError ?? null,
+    });
+  }, []);
+
+  const requestBackgroundNotificationPermission = useCallback(async (): Promise<void> => {
+    const permissions = permissionsRef.current;
+    if (permissions === null) return;
+    await permissions.requestNotificationPermission();
+    await refreshBackgroundStatus();
+  }, [refreshBackgroundStatus]);
+
+  const requestBackgroundBatteryExemption = useCallback(async (): Promise<void> => {
+    const permissions = permissionsRef.current;
+    if (permissions === null) return;
+    await permissions.requestBatteryExemption();
+    await refreshBackgroundStatus();
+  }, [refreshBackgroundStatus]);
+
+  const openBackgroundBatterySettings = useCallback(async (): Promise<void> => {
+    const permissions = permissionsRef.current;
+    if (permissions === null) return;
+    await permissions.openBatterySettings();
+    await refreshBackgroundStatus();
+  }, [refreshBackgroundStatus]);
+
+  // 打开设置或从系统设置页回来时，重新从系统读取通知 / 电池优化的真实状态。
+  useEffect(() => {
+    if (!settingsOpen) return;
+    void refreshBackgroundStatus();
+  }, [settingsOpen, refreshBackgroundStatus]);
+  useEffect(() => {
+    if (!isAndroidBackground) return;
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') void refreshBackgroundStatus();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [isAndroidBackground, refreshBackgroundStatus]);
+
+  const sessionIndicators: Record<string, SessionIndicator | null> = {};
+  for (const item of sessions) {
+    sessionIndicators[item.id] = coordinator?.getSnapshot(item.id).indicator ?? null;
+  }
+  const interrupted = currentSession !== null && isInterruptedRunTail(messages, running);
 
   const mergeLatestForSession = useCallback(
     async (
       repo: HarnessRepository,
       sessionId: string,
-      options: { dropOptimistic?: boolean; runToken?: number } = {},
+      options: { dropOptimistic?: boolean } = {},
     ): Promise<void> => {
       const latest = await fetchLatestMessagePage(repo, sessionId);
       if (activeSessionIdRef.current !== sessionId) return;
-      if (options.runToken !== undefined && options.runToken !== runTokenRef.current) return;
       setMessages((previous) => mergeMessageWindows(previous, latest.messages, options.dropOptimistic === true));
       setMessageCount(latest.total);
     },
@@ -271,13 +371,25 @@ export function useHarness() {
     return { workspaceId: current.workspaceId, documents: [], applied: false };
   }, []);
 
-  const queueLiveWorkspaceRefresh = useCallback(
-    (runToken: number): void => {
+  const handleLiveMessage = useCallback(
+    (sessionId: string, message: ChatMessage): void => {
+      if (activeSessionIdRef.current !== sessionId) return;
+      let finished = liveFinishedToolsRef.current.get(sessionId);
+      if (finished === undefined) {
+        finished = new Set<string>();
+        liveFinishedToolsRef.current.set(sessionId, finished);
+      }
+      let hasNewCompletion = false;
+      for (const toolCallId of finishedToolCallIds(message.parts)) {
+        if (finished.has(toolCallId)) continue;
+        finished.add(toolCallId);
+        hasNewCompletion = true;
+      }
+      if (!hasNewCompletion) return;
       liveWorkspaceQueueRef.current = liveWorkspaceQueueRef.current
         .then(async () => {
-          if (runToken !== runTokenRef.current) return;
+          if (activeSessionIdRef.current !== sessionId) return;
           const result = await refreshWorkspaceData();
-          if (runToken !== runTokenRef.current) return;
           if (result.applied !== false) setWorkspaceRefreshTick((value) => value + 1);
         })
         .catch(() => {
@@ -287,20 +399,42 @@ export function useHarness() {
     [refreshWorkspaceData],
   );
 
-  const handleLiveMessage = useCallback(
-    (runToken: number, message: ChatMessage): void => {
-      publishLiveMessage(runToken, message);
-      if (runToken !== runTokenRef.current) return;
-      let hasNewCompletion = false;
-      for (const toolCallId of finishedToolCallIds(message.parts)) {
-        if (liveFinishedToolsRef.current.has(toolCallId)) continue;
-        liveFinishedToolsRef.current.add(toolCallId);
-        hasNewCompletion = true;
+  const handleRunFinished = useCallback(
+    async (info: RunFinishedInfo): Promise<void> => {
+      const repo = repoRef.current;
+      if (repo === null) return;
+      try {
+        const list = await repo.listSessions();
+        setSessions(list);
+        if (activeSessionIdRef.current !== info.sessionId) return;
+        const fresh = list.find((item) => item.id === info.sessionId) ?? null;
+        if (fresh === null || draftSessionRef.current?.id === fresh.id) return;
+        currentSessionRef.current = fresh;
+        setCurrentSession((previous) => (previous?.id === fresh.id ? fresh : previous));
+        workspaceDataVersionRef.current += 1;
+        const [docs, works] = await Promise.all([
+          fresh.workspaceId === null
+            ? Promise.resolve([] as StoredDocument[])
+            : repo.listDocuments(fresh.workspaceId),
+          repo.listWorks(),
+        ]);
+        if (activeSessionIdRef.current !== info.sessionId) return;
+        setDocuments(docs);
+        setWorks(works);
+        setWorkspaceRefreshTick((value) => value + 1);
+        await mergeLatestForSession(repo, info.sessionId, {
+          dropOptimistic: info.kind !== 'compact',
+        });
+      } catch {
+        // 界面刷新失败不改变已经产生的运行结果。
       }
-      if (hasNewCompletion) queueLiveWorkspaceRefresh(runToken);
     },
-    [publishLiveMessage, queueLiveWorkspaceRefresh],
+    [mergeLatestForSession],
   );
+  const handleLiveMessageRef = useRef(handleLiveMessage);
+  handleLiveMessageRef.current = handleLiveMessage;
+  const handleRunFinishedRef = useRef(handleRunFinished);
+  handleRunFinishedRef.current = handleRunFinished;
 
   const patchDraftSession = useCallback((sessionId: string, patch: UpdateSessionPatch): void => {
     const draft = draftSessionRef.current;
@@ -334,17 +468,8 @@ export function useHarness() {
   );
 
   const activateNewDraft = useCallback((): void => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    runTokenRef.current += 1;
     loadTokenRef.current += 1;
-    setRunning(false);
-    clearLiveMessage();
-    setRunStatus(null);
-    setError(null);
-    setCanRetry(false);
-    armedGoalIdsRef.current = new Set();
-    goalStartingRef.current = null;
+    setLocalError(null);
     loadingOlderRef.current = false;
     hasOlderRef.current = false;
     const draft = createDraftSession(newId('session'), Date.now());
@@ -358,7 +483,7 @@ export function useHarness() {
     setCurrentSession(draft);
     setMessages([]);
     setDocuments([]);
-  }, [clearLiveMessage]);
+  }, []);
 
   const appendCommandNotice = useCallback(async (sessionId: string, text: string): Promise<void> => {
     const repo = repoRef.current;
@@ -406,34 +531,14 @@ export function useHarness() {
     },
     [],
   );
-
-  const syncGoalArming = useCallback((previous: GoalState | null | undefined, next: GoalState | null | undefined): void => {
-    const armed = armedGoalIdsRef.current;
-    const prevActive = previous !== null && previous !== undefined && previous.phase === 'active';
-    const nextActive = next !== null && next !== undefined && next.phase === 'active';
-    if (nextActive) {
-      if (!(prevActive && previous!.id === next!.id)) armed.add(next!.id);
-      if (previous !== null && previous !== undefined && previous.id !== next!.id) armed.delete(previous.id);
-    } else {
-      if (previous?.id !== undefined) armed.delete(previous.id);
-      if (next?.id !== undefined) armed.delete(next.id);
-    }
-  }, []);
+  const appendCommandNoticeRef = useRef(appendCommandNotice);
+  appendCommandNoticeRef.current = appendCommandNotice;
 
   const loadSession = useCallback(async (id: string): Promise<void> => {
     const repo = repoRef.current;
     if (repo === null) return;
     const token = ++loadTokenRef.current;
-    armedGoalIdsRef.current = new Set();
-    goalStartingRef.current = null;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    runTokenRef.current += 1;
-    setRunning(false);
-    clearLiveMessage();
-    setRunStatus(null);
-    setError(null);
-    setCanRetry(false);
+    setLocalError(null);
     const session = await repo.getSession(id);
     if (session === null || token !== loadTokenRef.current) return;
     const [latest, docs] = await Promise.all([
@@ -452,7 +557,33 @@ export function useHarness() {
     setCurrentSession(session);
     setMessages(latest.messages);
     setDocuments(docs);
+    // 打开会话（侧栏或点按完成通知）后撤掉它的完成通知；未读由协调器的可见状态清除。
+    runtimeRef.current?.handleSessionOpened(id);
   }, []);
+
+  /** 消费通知点按带来的待打开会话：冷启动时等 ready 后再切过去。 */
+  const flushPendingNotificationSession = useCallback(async (): Promise<void> => {
+    const pending = pendingNotificationSessionRef.current;
+    if (pending === null) return;
+    pendingNotificationSessionRef.current = null;
+    if (activeSessionIdRef.current === pending || openingNotificationSessionRef.current === pending) return;
+    const repo = repoRef.current;
+    if (repo === null) return;
+    openingNotificationSessionRef.current = pending;
+    try {
+      const session = await repo.getSession(pending).catch(() => null);
+      if (session === null) return;
+      await loadSession(pending);
+    } finally {
+      if (openingNotificationSessionRef.current === pending) openingNotificationSessionRef.current = null;
+    }
+  }, [loadSession]);
+  const openSessionFromNotificationRef = useRef<((sessionId: string) => void) | null>(null);
+  openSessionFromNotificationRef.current = (sessionId) => {
+    pendingNotificationSessionRef.current = sessionId;
+    if (!readyRef.current) return;
+    void flushPendingNotificationSession();
+  };
 
   const loadOlderMessages = useCallback(async (): Promise<void> => {
     const repo = repoRef.current;
@@ -489,13 +620,78 @@ export function useHarness() {
 
   useEffect(() => {
     let disposed = false;
+    let stopNotificationTaps: (() => void) | null = null;
     void (async () => {
       try {
         const db = await openHarnessDatabase();
         if (disposed) return;
         const repo = createIdbRepository(db);
         repoRef.current = repo;
-      await seedBuiltinSkills(repo);
+        const runCoordinator = new SessionRunCoordinator({
+          repo,
+          runAgentTurn,
+          compactSessionContext,
+          getConfig: () => runConfigRef.current,
+          appendNotice: (sessionId, text) => appendCommandNoticeRef.current(sessionId, text),
+          onRunFinished: (info) => {
+            void handleRunFinishedRef.current(info);
+          },
+          onLiveMessage: (sessionId, message) => handleLiveMessageRef.current(sessionId, message),
+          onSettled: (settlement) => {
+            runtimeRef.current?.handleSettled(settlement);
+          },
+        });
+        coordinatorRef.current = runCoordinator;
+        setCoordinator(runCoordinator);
+        if (isAndroidBackgroundPlatform()) {
+          const foreground = createForegroundServiceSync(ForegroundService, {
+            channelImportance: ForegroundImportance.Low,
+          });
+          foregroundRef.current = foreground;
+          const notifier = new AndroidCompletionNotifier(LocalNotifications, 3);
+          const permissions = createBackgroundPermissionController({
+            localNotifications: LocalNotifications,
+            batteryOptimization: BatteryOptimization,
+            explain: () =>
+              appDialogs.confirm({
+                title: '让写作在后台继续',
+                message:
+                  '切到后台或锁屏时，Novel Harness 会尽量让正在生成的会话继续跑完，并在整段运行停下时通知你。',
+                details: [
+                  '需要通知权限：显示一条只写会话数的常驻运行通知，以及完成 / 失败提醒。拒绝也能用，只是收不到这些提醒。',
+                  '建议忽略电池优化：否则系统可能在锁屏后限制网络或挂起应用。之后可在系统设置里随时改回。',
+                ],
+                confirmLabel: '继续设置',
+                cancelLabel: '暂不设置',
+              }),
+            storage: defaultBackgroundIntroStorage(),
+          });
+          permissionsRef.current = permissions;
+          const runtime = new BackgroundRunRuntime({
+            coordinator: runCoordinator,
+            foreground,
+            notifier,
+            permissions,
+            isAndroid: true,
+            readSessionTitle: async (sessionId) => (await repo.getSession(sessionId))?.title ?? null,
+            openSession: (sessionId) => {
+              openSessionFromNotificationRef.current?.(sessionId);
+            },
+          });
+          runtimeRef.current = runtime;
+          runtime.start();
+          void subscribeCompletionNotificationTaps(LocalNotifications, (sessionId) => {
+            void runtimeRef.current?.handleNotificationTap(sessionId);
+          }).then((stop) => {
+            stopNotificationTaps = stop;
+          });
+          // 冷启动时由原生壳从启动 intent 的 extra 里取出会话 id；与插件的保留事件互为兜底。
+          const launchSessionId = window.__novelHost?.consumeNotificationLaunchSessionId?.() ?? '';
+          if (launchSessionId.trim() !== '') {
+            void runtime.handleNotificationTap(launchSessionId.trim());
+          }
+        }
+        await seedBuiltinSkills(repo);
         if (disposed) return;
         const [list, storedSettings, storedWorks, storedCatalog, storedPreferences, storedPromptOverrides, storedPlugins, storedMcp] = await Promise.all([
           repo.listSessions(),
@@ -533,18 +729,29 @@ export function useHarness() {
         setReady(true);
         if (list.length === 0) {
           activateNewDraft();
+          await flushPendingNotificationSession();
           return;
         }
         await loadSession(list[0]!.id);
+        if (!disposed) await flushPendingNotificationSession();
       } catch (caught) {
-        if (!disposed) setError(`本地存储打开失败：${messageOf(caught)}`);
+        if (!disposed) setLocalError(`本地存储打开失败：${messageOf(caught)}`);
       }
     })();
     return () => {
       disposed = true;
-      abortRef.current?.abort();
+      stopNotificationTaps?.();
+      runtimeRef.current?.stop();
+      runtimeRef.current = null;
+      permissionsRef.current = null;
+      foregroundRef.current = null;
+      const active = coordinatorRef.current;
+      if (active !== null) {
+        active.dispose();
+        if (coordinatorRef.current === active) coordinatorRef.current = null;
+      }
     };
-  }, [activateNewDraft, loadSession]);
+  }, [activateNewDraft, flushPendingNotificationSession, loadSession]);
 
   const refreshSessions = useCallback(async (): Promise<void> => {
     const repo = repoRef.current;
@@ -594,6 +801,17 @@ export function useHarness() {
     async (session: Session): Promise<void> => {
       const repo = repoRef.current;
       if (repo === null) return;
+      const active = coordinatorRef.current;
+      if (active !== null && active.isRunning(session.id)) {
+        const stopConfirmed = await appDialogs.confirm({
+          title: `「${session.title}」正在运行`,
+          message: '删除前会先停止这个会话的运行；其他会话不受影响。',
+          details: ['已经生成的内容会按中断状态保留。'],
+          confirmLabel: '继续删除',
+          tone: 'danger',
+        });
+        if (!stopConfirmed) return;
+      }
       const confirmed = await appDialogs.confirm({
         title: `删除会话「${session.title}」？`,
         message: '这场对话的全部聊天记录会被永久删除，作品文档不会受影响。',
@@ -602,9 +820,7 @@ export function useHarness() {
         tone: 'danger',
       });
       if (!confirmed) return;
-      if (session.id === currentSession?.id) {
-        abortRef.current?.abort();
-      }
+      active?.clearSession(session.id);
       await repo.deleteSession(session.id);
       const remaining = await repo.listSessions();
       if (session.id !== currentSession?.id) {
@@ -720,274 +936,21 @@ export function useHarness() {
    * @returns 已开始压缩为 true（之后失败、被停止或被新一轮取代仍为 true）；未开始（未配置模型、正在运行等）为 false。
    */
   const compactContext = useCallback(async (onAccepted?: () => void): Promise<boolean> => {
-    const repo = repoRef.current;
+    const coordinatorInstance = coordinatorRef.current;
     const session = currentSessionRef.current;
-    if (repo === null || session === null || running) return false;
+    if (coordinatorInstance === null || session === null) return false;
+    if (coordinatorInstance.isRunning(session.id)) return false;
     if (draftSessionRef.current?.id === session.id) {
-      setError('当前没有可压缩的对话上下文。');
+      setLocalError('当前没有可压缩的对话上下文。');
       return false;
     }
-    if (!modelConfigured || settings === null) {
-      setError(null);
+    if (runConfigRef.current === null) {
+      setLocalError(null);
       setSettingsOpen(true);
       return false;
     }
-    const runToken = ++runTokenRef.current;
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setRunning(true);
-    clearLiveMessage();
-    setRunStatus('正在压缩上下文…');
-    setError(null);
-    setCanRetry(false);
-    onAccepted?.();
-    try {
-      const result = await compactSessionContext({
-        repo,
-        session,
-        settings,
-        mode: 'manual',
-        contextWindowTokens: activeContextWindowTokens,
-        thresholdPercent: preferences.autoCompactThresholdPercent,
-        fetchImpl: resolvePlatformFetch(),
-        signal: controller.signal,
-        retryAttempts: preferences.maxRetries + 1,
-      });
-      if (runToken !== runTokenRef.current) return true;
-      const list = await repo.listSessions();
-      if (runToken !== runTokenRef.current) return true;
-      setSessions(list);
-      setCurrentSession(list.find((item) => item.id === session.id) ?? null);
-      await mergeLatestForSession(repo, session.id, { runToken });
-      if (!result.compacted) {
-        if (result.reason === 'empty') setError('当前没有可压缩的对话上下文。');
-        else if (result.error !== undefined) setError(`上下文压缩失败：${result.error}`);
-      }
-    } catch (caught) {
-      if (runToken === runTokenRef.current && !(caught instanceof Error && caught.name === 'AbortError')) {
-        setError(messageOf(caught));
-      }
-    } finally {
-      if (runToken === runTokenRef.current) {
-        abortRef.current = null;
-        setRunning(false);
-        clearLiveMessage();
-        setRunStatus(null);
-      }
-    }
-    return true;
-  }, [
-    activeContextWindowTokens,
-    currentSession,
-    mergeLatestForSession,
-    modelConfigured,
-    preferences.autoCompactThresholdPercent,
-    preferences.maxRetries,
-    running,
-    settings,
-  ]);
-
-  const stopGoalAtLimit = useCallback(
-    async (sessionId: string, goal: GoalState): Promise<void> => {
-      const repo = repoRef.current;
-      if (repo === null) return;
-      const fresh = await repo.getSession(sessionId);
-      const currentGoal = fresh?.goal;
-      if (
-        fresh === null ||
-        currentGoal === null ||
-        currentGoal === undefined ||
-        currentGoal.id !== goal.id ||
-        currentGoal.phase !== 'active' ||
-        currentGoal.roundsStarted < currentGoal.maxGoalRounds
-      ) {
-        goalStartingRef.current = null;
-        return;
-      }
-      const blocked: GoalState = {
-        ...currentGoal,
-        phase: 'blocked',
-        blockedReason: 'round-limit',
-        revision: currentGoal.revision + 1,
-        updatedAt: Date.now(),
-      };
-      await repo.updateSession(sessionId, { goal: blocked });
-      armedGoalIdsRef.current.delete(currentGoal.id);
-      goalStartingRef.current = null;
-      await appendCommandNotice(
-        sessionId,
-        `已达到最大自动续行轮数（${blocked.maxGoalRounds}）；长期目标已停止自动续行。可用 /goal 查看，/goal clear 后新建。`,
-      );
-      const list = await repo.listSessions();
-      const updated = list.find((item) => item.id === sessionId) ?? null;
-      setSessions(list);
-      if (currentSessionIdRef.current === sessionId) {
-        setCurrentSession(updated);
-        await mergeLatestForSession(repo, sessionId);
-      }
-    },
-    [appendCommandNotice, mergeLatestForSession],
-  );
-
-  const startGoalRound = useCallback(
-    async (sessionId: string, goal: GoalState, roundNo: number): Promise<void> => {
-      const repo = repoRef.current;
-      if (repo === null || !modelConfigured || settings === null) {
-        goalStartingRef.current = null;
-        return;
-      }
-      const base = await repo.getSession(sessionId);
-      if (
-        base === null ||
-        base.planMode === true ||
-        base.goal === null ||
-        base.goal === undefined ||
-        base.goal.id !== goal.id ||
-        base.goal.phase !== 'active' ||
-        base.goal.roundsStarted >= base.goal.maxGoalRounds ||
-        roundNo !== base.goal.roundsStarted + 1
-      ) {
-        goalStartingRef.current = null;
-        return;
-      }
-      const currentGoal = base.goal;
-      const updatedGoal: GoalState = {
-        ...currentGoal,
-        roundsStarted: roundNo,
-        revision: currentGoal.revision + 1,
-        updatedAt: Date.now(),
-      };
-      await repo.updateSession(sessionId, { goal: updatedGoal });
-      const session: Session = { ...base, goal: updatedGoal };
-      const runToken = ++runTokenRef.current;
-      const controller = new AbortController();
-      abortRef.current = controller;
-      setRunning(true);
-      clearLiveMessage();
-      setLiveUserTurn(true);
-      setRunStatus(null);
-      setError(null);
-      setCanRetry(false);
-      if (currentSessionIdRef.current === sessionId) setCurrentSession(session);
-
-      try {
-        const result = await runAgentTurn({
-          repo,
-          session,
-          userText: goalRoundPrompt(updatedGoal, roundNo),
-          settings,
-          webSearch: () => webSearchRef.current,
-          vectorSearch: () => vectorSearchRef.current,
-          mcpSettings: () => mcpSettingsRef.current,
-          contextWindowTokens: activeContextWindowTokens,
-          preferences,
-          promptOverrides,
-          fetchImpl: resolvePlatformFetch(),
-          requestFetchImpl: resolvePlatformRequestFetch(),
-          signal: controller.signal,
-          userMetadata: { goalRound: roundNo, goalRoundMax: updatedGoal.maxGoalRounds },
-          onUpdate: (message) => {
-            if (message !== null) handleLiveMessage(runToken, message);
-          },
-          onStatus: (text) => {
-            if (runToken === runTokenRef.current) setRunStatus(text);
-          },
-          onUsage: (usage) => {
-            if (runToken === runTokenRef.current) setLiveUsage(usage);
-          },
-        });
-        if (runToken !== runTokenRef.current) return;
-        const list = await repo.listSessions();
-        let fresh = list.find((item) => item.id === sessionId) ?? null;
-        if (fresh === null) return;
-
-        if (result.error !== null || result.aborted) {
-          const latestGoal = fresh.goal;
-          if (latestGoal !== null && latestGoal !== undefined && latestGoal.phase === 'active') {
-            const { blockedReason: _old, ...rest } = latestGoal;
-            const paused: GoalState = {
-              ...rest,
-              phase: 'paused',
-              revision: latestGoal.revision + 1,
-              updatedAt: Date.now(),
-            };
-            await repo.updateSession(sessionId, { goal: paused });
-            armedGoalIdsRef.current.delete(latestGoal.id);
-            fresh = { ...fresh, goal: paused };
-            const index = list.findIndex((item) => item.id === sessionId);
-            if (index >= 0) list[index] = fresh;
-            await appendCommandNotice(
-              sessionId,
-              result.aborted
-                ? '长期目标自动续行已中断并暂停；用「继续」或 /goal resume 恢复。'
-                : `长期目标自动续行暂停：${result.error ?? '模型请求失败'}`,
-            );
-          }
-          if (result.error !== null) {
-            setError(result.error);
-            setCanRetry(false);
-          }
-        }
-
-        const [docs, nextWorks] = await Promise.all([
-          fresh.workspaceId === null
-            ? Promise.resolve([] as StoredDocument[])
-            : repo.listDocuments(fresh.workspaceId),
-          repo.listWorks(),
-        ]);
-        if (runToken !== runTokenRef.current) return;
-        syncGoalArming(base.goal, fresh.goal);
-        setSessions(list);
-        setCurrentSession(fresh);
-        workspaceDataVersionRef.current += 1;
-        setDocuments(docs);
-        setWorks(nextWorks);
-        setWorkspaceRefreshTick((value) => value + 1);
-        await mergeLatestForSession(repo, sessionId, { dropOptimistic: true, runToken });
-      } catch (caught) {
-        if (runToken === runTokenRef.current) {
-          armedGoalIdsRef.current.delete(goal.id);
-          setError(messageOf(caught));
-          setCanRetry(false);
-          try {
-            const latest = await repo.getSession(sessionId);
-            const latestGoal = latest?.goal;
-            if (
-              latest !== null &&
-              latest !== undefined &&
-              latestGoal !== null &&
-              latestGoal !== undefined &&
-              latestGoal.id === goal.id &&
-              latestGoal.phase === 'active'
-            ) {
-              const paused: GoalState = {
-                ...latestGoal,
-                phase: 'paused',
-                revision: latestGoal.revision + 1,
-                updatedAt: Date.now(),
-              };
-              await repo.updateSession(sessionId, { goal: paused });
-              const list = await repo.listSessions();
-              setSessions(list);
-              setCurrentSession(list.find((item) => item.id === sessionId) ?? null);
-              await mergeLatestForSession(repo, sessionId, { dropOptimistic: true });
-            }
-          } catch {
-            // 兜底暂停失败不覆盖原始错误；已解除自动续行，不会继续循环。
-          }
-        }
-      } finally {
-        if (runToken === runTokenRef.current) {
-          abortRef.current = null;
-          goalStartingRef.current = null;
-          setRunning(false);
-          clearLiveMessage();
-          setRunStatus(null);
-        }
-      }
-    },
-    [activeContextWindowTokens, appendCommandNotice, mergeLatestForSession, modelConfigured, preferences, promptOverrides, settings, syncGoalArming],
-  );
+    return coordinatorInstance.compact(session.id, onAccepted);
+  }, []);
 
   const executeTurn = useCallback(
     async (
@@ -1003,12 +966,14 @@ export function useHarness() {
       } = {},
     ): Promise<boolean> => {
       const repo = repoRef.current;
+      const coordinatorInstance = coordinatorRef.current;
       const current = currentSessionRef.current;
-      if (repo === null || current === null || running) return false;
+      if (repo === null || coordinatorInstance === null || current === null) return false;
+      if (coordinatorInstance.isRunning(current.id)) return false;
       const storedSession = await repo.getSession(current.id);
       let session = storedSession ?? current;
-      if (!modelConfigured || settings === null) {
-        setError(null);
+      if (runConfigRef.current === null) {
+        setLocalError(null);
         setSettingsOpen(true);
         return false;
       }
@@ -1019,7 +984,7 @@ export function useHarness() {
         const checked = validateAttachmentInput(input);
         if (!checked.ok) {
           const notice = `附件无法发送：${checked.message}`;
-          if (isDraft) setError(notice);
+          if (isDraft) setLocalError(notice);
           else await appendCommandNotice(session.id, notice);
           return false;
         }
@@ -1029,7 +994,7 @@ export function useHarness() {
         messageText = '请查看我上传的附件。';
       }
       if (!retryLastUser && messageText === '') {
-        if (isDraft) setError('消息不能为空。');
+        if (isDraft) setLocalError('消息不能为空。');
         else await appendCommandNotice(session.id, '消息不能为空。');
         return false;
       }
@@ -1051,15 +1016,7 @@ export function useHarness() {
             }
           : undefined;
 
-      const runToken = ++runTokenRef.current;
-      const controller = new AbortController();
-      abortRef.current = controller;
-      setRunning(true);
-      clearLiveMessage();
-      setRunStatus(null);
-      setError(null);
-      setCanRetry(false);
-
+      let optimisticId: string | null = null;
       if (!retryLastUser) {
         const optimistic: StoredMessage = {
           id: newId('local'),
@@ -1069,89 +1026,31 @@ export function useHarness() {
           ...(metadata === undefined ? {} : { metadata }),
           createdAt: Date.now(),
         };
-        setMessages((previous) => [...previous, optimistic]);
+        optimisticId = optimistic.id;
+        if (activeSessionIdRef.current === session.id) {
+          setMessages((previous) => [...previous, optimistic]);
+        }
       }
-      options.onAccepted?.();
 
-      try {
-        const result = await runAgentTurn({
-          repo,
-          session,
-          userText: messageText,
-          retryLastUser,
-          settings,
-          webSearch: () => webSearchRef.current,
-          vectorSearch: () => vectorSearchRef.current,
-          mcpSettings: () => mcpSettingsRef.current,
-          contextWindowTokens: activeContextWindowTokens,
-          preferences,
-          promptOverrides,
-          ...(metadata === undefined ? {} : { userMetadata: metadata }),
-          fetchImpl: resolvePlatformFetch(),
-          requestFetchImpl: resolvePlatformRequestFetch(),
-          signal: controller.signal,
-          onUpdate: (message) => {
-            if (message !== null) handleLiveMessage(runToken, message);
-          },
-          onStatus: (text) => {
-            if (runToken === runTokenRef.current) setRunStatus(text);
-          },
-          onUsage: (usage) => {
-            if (runToken === runTokenRef.current) setLiveUsage(usage);
-          },
-        });
-        if (runToken !== runTokenRef.current) return false;
-        const list = await repo.listSessions();
-        const fresh = list.find((item) => item.id === session.id) ?? null;
-        const [docs, nextWorks] = await Promise.all([
-          fresh?.workspaceId === null || fresh?.workspaceId === undefined
-            ? Promise.resolve([] as StoredDocument[])
-            : repo.listDocuments(fresh.workspaceId),
-          repo.listWorks(),
-        ]);
-        if (runToken !== runTokenRef.current) return false;
-        if (result.aborted && fresh?.goal?.phase === 'active') {
-          // 作者主动停止普通轮次：只解除自动续行，不擅自暂停目标（与 DSH 一致）。
-          armedGoalIdsRef.current.delete(fresh.goal.id);
+      const outcome = await coordinatorInstance.startTurn({
+        sessionId: session.id,
+        userText: messageText,
+        ...(retryLastUser ? { retryLastUser: true } : {}),
+        ...(metadata === undefined ? {} : { userMetadata: metadata }),
+        ...(options.onAccepted === undefined ? {} : { onAccepted: options.onAccepted }),
+      });
+      if (!outcome.accepted) {
+        // 没被接受（运行中 / 没有可用模型）：撤回乐观消息，保留草稿让作者重试。
+        if (optimisticId !== null && activeSessionIdRef.current === session.id) {
+          setMessages((previous) => previous.filter((message) => message.id !== optimisticId));
         }
-        syncGoalArming(session.goal, fresh?.goal);
-        workspaceDataVersionRef.current += 1;
-        setDocuments(docs);
-        setSessions(list);
-        setCurrentSession(fresh);
-        setWorks(nextWorks);
-        setWorkspaceRefreshTick((value) => value + 1);
-        await mergeLatestForSession(repo, session.id, { dropOptimistic: true, runToken });
-        if (result.error !== null) {
-          setError(result.error);
-          setCanRetry(true);
-        }
-        options.onTurnFinished?.(result.error !== null);
-        return true;
-      } catch (caught) {
-        if (runToken === runTokenRef.current) {
-          setError(messageOf(caught));
-          setCanRetry(false);
-          options.onTurnFinished?.(true);
-          try {
-            await mergeLatestForSession(repo, session.id, { dropOptimistic: true, runToken });
-          } catch {
-            setMessages((previous) => mergeMessageWindows(previous, [], true));
-          }
-        }
-        return true;
-      } finally {
-        if (runToken === runTokenRef.current) {
-          abortRef.current = null;
-          setRunning(false);
-          clearLiveMessage();
-          setRunStatus(null);
-        }
+        return false;
       }
+      options.onTurnFinished?.(outcome.error !== null);
+      return true;
     },
-    [activeContextWindowTokens, appendCommandNotice, materializeDraftSession, mergeLatestForSession, modelConfigured, persistAttachments, preferences, promptOverrides, running, settings, syncGoalArming],
+    [appendCommandNotice, materializeDraftSession, persistAttachments],
   );
-
   const sendMessage = useCallback(
     async (
       text: string,
@@ -1159,16 +1058,18 @@ export function useHarness() {
       onAccepted?: () => void,
     ): Promise<boolean> => {
       const repo = repoRef.current;
+      const coordinatorInstance = coordinatorRef.current;
       const current = currentSessionRef.current;
-      if (repo === null || current === null || running) return false;
+      if (repo === null || coordinatorInstance === null || current === null) return false;
+      if (coordinatorInstance.isRunning(current.id)) return false;
       const isDraft = draftSessionRef.current?.id === current.id;
       const trimmed = text.trim();
       const goalCommand = parseGoalCommand(trimmed);
       const planCommand = parsePlanCommand(trimmed);
       const isCompact = trimmed === '/compact';
       if (goalCommand !== null || planCommand !== null || isCompact) {
-        setError(null);
-        setCanRetry(false);
+        setLocalError(null);
+        coordinatorInstance.clearError(current.id);
       }
       const commandRejectsAttachments =
         goalCommand !== null ||
@@ -1190,26 +1091,26 @@ export function useHarness() {
         }
         const result = applyGoalCommand(currentGoal, goalCommand, {
           now: Date.now(),
-          armed: currentGoal !== null && armedGoalIdsRef.current.has(currentGoal.id),
+          armed:
+            currentGoal !== null && coordinatorInstance.getArmedGoalId(current.id) === currentGoal.id,
           newGoalId: () => newId('goal'),
         });
         if (result.changed) {
           if (isDraft) patchDraftSession(current.id, { goal: result.goal });
           else await repo.updateSession(current.id, { goal: result.goal });
         }
-        if (result.ok) {
-          if (result.goal !== null) {
-            if (result.arm) armedGoalIdsRef.current.add(result.goal.id);
-            else armedGoalIdsRef.current.delete(result.goal.id);
-          } else {
-            armedGoalIdsRef.current = new Set();
-          }
-        }
         await appendCommandNotice(current.id, result.notice);
         const fresh = await repo.getSession(current.id);
         setSessions(await repo.listSessions());
         setCurrentSession(fresh);
-        if (result.ok) onAccepted?.();
+        if (result.ok) {
+          if (result.goal !== null) {
+            coordinatorInstance.setGoalArm(current.id, result.goal.id, result.arm);
+          } else {
+            coordinatorInstance.setGoalArm(current.id, null, false);
+          }
+          onAccepted?.();
+        }
         return result.ok;
       }
       if (planCommand !== null) {
@@ -1224,8 +1125,8 @@ export function useHarness() {
           return true;
         }
         const needsModel = planCommand.kind === 'activate_and_send' || attachments.length > 0;
-        if (needsModel && (!modelConfigured || settings === null)) {
-          setError(null);
+        if (needsModel && runConfigRef.current === null) {
+          setLocalError(null);
           setSettingsOpen(true);
           return false;
         }
@@ -1270,8 +1171,8 @@ export function useHarness() {
           await appendCommandNotice(current.id, describeSkillInvocationRejection(invocation.command, resolution, current.mode));
           return false;
         }
-        setError(null);
-        setCanRetry(false);
+        setLocalError(null);
+        coordinatorInstance.clearError(current.id);
         return executeTurn(buildSkillInvocationPrompt(resolution.skill, invocation.rest), false, {
           pendingAttachments: attachments,
           userMetadata: { displayText: trimmed, invokedSkill: resolution.skill.name },
@@ -1283,26 +1184,45 @@ export function useHarness() {
         onAccepted,
       });
     },
-    [appendCommandNotice, compactContext, executeTurn, modelConfigured, patchDraftSession, running, settings],
+    [appendCommandNotice, compactContext, executeTurn, modelConfigured, patchDraftSession, settings],
   );
-
   const retryLast = useCallback(async (): Promise<void> => {
-    if (!canRetry || running || currentSession === null) return;
+    const coordinatorInstance = coordinatorRef.current;
+    const current = currentSessionRef.current;
+    if (coordinatorInstance === null || current === null) return;
+    if (!coordinatorInstance.getSnapshot(current.id).canRetry || coordinatorInstance.isRunning(current.id)) return;
     await executeTurn('', true);
-  }, [canRetry, currentSession, executeTurn, running]);
+  }, [executeTurn]);
+
+  const continueInterrupted = useCallback(async (): Promise<void> => {
+    const coordinatorInstance = coordinatorRef.current;
+    const repo = repoRef.current;
+    const current = currentSessionRef.current;
+    if (coordinatorInstance === null || repo === null || current === null) return;
+    if (coordinatorInstance.isRunning(current.id)) return;
+    const fresh = await repo.getSession(current.id);
+    if (fresh === null) return;
+    if (fresh.goal !== null && fresh.goal !== undefined && fresh.goal.phase === 'active') {
+      coordinatorInstance.armGoalForResume(current.id, fresh.goal.id);
+    }
+    await executeTurn('', true);
+  }, [executeTurn]);
 
   const stop = useCallback((): void => {
-    abortRef.current?.abort();
+    const current = currentSessionRef.current;
+    if (current !== null) coordinatorRef.current?.stop(current.id);
   }, []);
 
   const approvePlan = useCallback(async (): Promise<boolean> => {
     const repo = repoRef.current;
     const current = currentSession;
-    if (repo === null || current === null || running) return false;
+    const coordinatorInstance = coordinatorRef.current;
+    if (repo === null || current === null || coordinatorInstance === null) return false;
+    if (coordinatorInstance.isRunning(current.id)) return false;
     const fresh = await repo.getSession(current.id);
     if (fresh === null || fresh.planReview === null || fresh.planReview === undefined) return false;
-    if (!modelConfigured || settings === null) {
-      setError(null);
+    if (runConfigRef.current === null) {
+      setLocalError(null);
       setSettingsOpen(true);
       return false;
     }
@@ -1331,7 +1251,7 @@ export function useHarness() {
       setSessions(await repo.listSessions());
       setCurrentSession(restored);
       // 首轮失败已还原待审阅计划：清掉普通重试按钮，避免在计划模式未解除时重放批准指令；让作者重新批准。
-      setCanRetry(false);
+      coordinatorRef.current?.clearCanRetry(current.id);
       if (thrown !== null) throw thrown;
       return false;
     }
@@ -1344,30 +1264,11 @@ export function useHarness() {
       });
     }
     return true;
-  }, [currentSession, executeTurn, modelConfigured, running, settings]);
+  }, [currentSession, executeTurn]);
 
   const exitPlanMode = useCallback((): void => {
     void sendMessage('/plan off');
   }, [sendMessage]);
-
-  useEffect(() => {
-    if (!ready || running || currentSession === null || settings === null || !modelConfigured || error !== null) return;
-    if (currentSession.planMode === true) return;
-    const goal = currentSession.goal;
-    if (goal === null || goal === undefined || goal.phase !== 'active') return;
-    if (!armedGoalIdsRef.current.has(goal.id)) return;
-    if (!goalCanAutoContinue(goal)) {
-      const limitKey = `limit:${goal.id}:${goal.revision}`;
-      if (goalStartingRef.current === limitKey) return;
-      goalStartingRef.current = limitKey;
-      void stopGoalAtLimit(currentSession.id, goal);
-      return;
-    }
-    const key = `${goal.id}:${goal.revision}:${goal.roundsStarted}`;
-    if (goalStartingRef.current === key) return;
-    goalStartingRef.current = key;
-    void startGoalRound(currentSession.id, goal, goal.roundsStarted + 1);
-  }, [ready, running, currentSession, settings, modelConfigured, error, startGoalRound, stopGoalAtLimit]);
 
   const saveSettings = useCallback(
     async (
@@ -1478,10 +1379,13 @@ export function useHarness() {
     activeConnectionName:
       catalog.connections.find((connection) => connection.id === catalog.activeConnectionId)?.name ?? null,
     running,
+    sessionIndicators,
+    interrupted,
+    continueInterrupted,
     goalArmed:
       currentSession?.goal !== null &&
       currentSession?.goal !== undefined &&
-      armedGoalIdsRef.current.has(currentSession.goal.id),
+      coordinatorRef.current?.getArmedGoalId(currentSession.id) === currentSession.goal.id,
     liveMessage,
     workspaceRefreshTick,
     runStatus,
@@ -1514,5 +1418,21 @@ export function useHarness() {
     handleDocumentsChanged,
     refreshWorkspaceData,
     refreshCurrentSession,
+    background: {
+      supported: isAndroidBackground,
+      status: backgroundStatus,
+      refresh: () => {
+        void refreshBackgroundStatus();
+      },
+      requestNotifications: () => {
+        void requestBackgroundNotificationPermission();
+      },
+      requestBatteryExemption: () => {
+        void requestBackgroundBatteryExemption();
+      },
+      openBatterySettings: () => {
+        void openBackgroundBatterySettings();
+      },
+    },
   };
 }
