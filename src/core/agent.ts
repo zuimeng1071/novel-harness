@@ -1,4 +1,5 @@
 import {
+  InvalidToolInputError,
   convertToModelMessages,
   isLoopFinished,
   readUIMessageStream,
@@ -609,7 +610,10 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
         return undefined;
       },
       onError: (streamError) => {
-        if (!isAbort(streamError)) error = describeError(streamError);
+        // AI SDK 也会用这个回调格式化「工具参数校验失败」的展示文本；这类错误已经作为工具结果
+        // 回传给模型，模型可以自行修正并完成整轮，不能因此把已完成的回复标成失败并诱导重试。
+        if (InvalidToolInputError.isInstance(streamError)) return describeError(streamError);
+        if (!isAbort(streamError) && error === null) error = describeError(streamError);
         return error ?? '模型请求失败';
       },
     });

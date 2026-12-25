@@ -219,6 +219,40 @@ describe('tool execution error recovery', () => {
     expect(stored[1]?.metadata?.error ?? '').toContain('api:create_work_unknown');
   });
 
+  it('does not fail a completed reply when the model recovers from invalid tool arguments', async () => {
+    const repo = createMemoryRepository();
+    const session = await repo.createSession({ mode: null });
+    const { fetchImpl, bodies } = scriptedFetch([
+      toolCallStream('web_search', { query: '职业电竞选手 反应速度', maxResults: '5' }),
+      textStream('已根据已有资料写完正文。'),
+    ]);
+    const result = await runAgentTurn({
+      repo,
+      session,
+      userText: '写一个短篇，先联网确认资料',
+      settings,
+      fetchImpl,
+      webSearch: { apiKey: 'search-key-not-real', baseUrl: 'https://example.test', enabled: true },
+    });
+
+    expect(result.error).toBeNull();
+    expect(result.aborted).toBe(false);
+    expect(bodies).toHaveLength(2);
+    const modelToolError = toolMessagesOf(bodies[1]!);
+    expect(modelToolError).toContain('Invalid input for tool web_search');
+    expect(modelToolError).toContain('maxResults');
+    const stored = await repo.listMessages(session.id);
+    expect(stored.map((message) => message.role)).toEqual(['user', 'assistant']);
+    expect(stored[1]?.metadata?.status).toBe('done');
+    expect(stored[1]?.metadata?.error).toBeUndefined();
+    expect(JSON.stringify(stored[1]?.parts)).toContain('已根据已有资料写完正文');
+    const failedTool = stored[1]?.parts.find(
+      (part) => (part as { type?: string }).type === 'tool-web_search',
+    ) as { state?: string; errorText?: string } | undefined;
+    expect(failedTool?.state).toBe('output-error');
+    expect(failedTool?.errorText).toContain('maxResults');
+  });
+
   it('keeps unrecoverable model request failures as turn errors that can be retried', async () => {
     const repo = createMemoryRepository();
     const session = await repo.createSession({ mode: null });
