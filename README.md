@@ -187,7 +187,7 @@ Android 系统返回键：菜单/弹层/面板逐层收起，主页面第一次�
 - **短篇 DOCX**：DOCX 正文来源扩成 `chapters/` + `stories/`：chapters 仍“第N章 标题”连续编号；stories 每篇用故事标题作 Heading1（不加第N章）、正文行 Normal；chapters 在前、stories 在后按路径排；计数／下拉提示／空正文报错一起改。
 - **导出后「打开」**：Android 导出成功提示条的「打开所在文件夹」换成「打开」，弹系统“选择应用打开”（`ACTION_VIEW` + 查看 MIME + `FLAG_GRANT_READ_URI_PERMISSION` + `Intent.createChooser`）；保存桥改返回含 URI 的 JSON（MediaStore / FileProvider），新增 `openFile` 桥方法、`<queries>`、FileProvider `external-files-path`；无应用可开时给明确提示；去掉目录意图与 `openDownloadFolder`。
 - **文档复制图标**：文档编辑区 meta 栏加纯 SVG 图标按钮（`IconCopy`，无可见“复制”文字，`aria-label`/`title`「复制文档内容」），复制当前 `draft` 全文（含未保存改动、Markdown 源文本，不含标题／路径）；成功图标 2 秒变对勾 + 状态位「已复制」，失败「复制失败」，空文档禁用；编辑态与预览态都在。
-- **验证**：`pnpm test` 82 个文件 / 711 个用例通过；`typecheck`、`pnpm build`、`pnpm run android:build` 通过。Lenovo L71091（Android 12）真机验证了后台／熄屏续跑、完成／失败通知、热／冷启动点按直达、前台不弹、首次权限说明、设置「后台运行」区块；未验证：双会话计数真机、拒绝通知权限真机、10 分钟 soak、goal 多轮真机通知、Android 15 真机。详见 `.scratch/v013-multisession-background/verification.md`。
+- **验证**：`pnpm test` 82 个文件 / 712 个用例通过；`typecheck`、`pnpm build`、`pnpm run android:build` 通过。Lenovo L71091（Android 12）真机验证了后台／熄屏续跑、完成／失败通知、热／冷启动点按直达、前台不弹、首次权限说明、设置「后台运行」区块；未验证：双会话计数真机、拒绝通知权限真机、10 分钟 soak、goal 多轮真机通知、Android 15 真机。详见 `.scratch/v013-multisession-background/verification.md`。
 ## 快速开始
 
 要求：Node.js 22+、pnpm；桌面需要 Electron 二进制；Android 打包另需 JDK 21 + Android SDK。

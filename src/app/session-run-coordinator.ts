@@ -378,9 +378,20 @@ export class SessionRunCoordinator {
   /** 主动停止一个会话；只中止这个会话的当前运行，不影响其他会话。 */
   stop(sessionId: string): void {
     const state = this.states.get(sessionId);
-    if (state === undefined || !state.running) return;
-    state.stopRequested = true;
-    state.controller?.abort();
+    if (state === undefined) return;
+    if (state.running) {
+      state.stopRequested = true;
+      state.controller?.abort();
+      return;
+    }
+    if (state.startingGoal) {
+      // 两轮 goal 之间的等待（getSession / updateSession）也允许停止：解除该会话的自动续行，
+      // 让进行中的续行循环在下一个检查点退出。
+      state.startingGoal = false;
+      state.stopRequested = true;
+      state.armedGoalId = null;
+      this.notify();
+    }
   }
 
   /** 删除会话前清掉它的运行态、未读与 goal arming（先停止该会话）。 */
@@ -600,7 +611,12 @@ export class SessionRunCoordinator {
         error: null,
         reasonText: `已达到最大自动续行轮数（${fresh.goal?.maxGoalRounds ?? ''}）`,
       };
-    } else if (!willContinue && fresh.goal?.phase === 'blocked') {
+    } else if (
+      !willContinue &&
+      fresh.goal?.phase === 'blocked' &&
+      session.goal?.phase === 'active'
+    ) {
+      // 只有“这一轮把 active 目标带成 blocked”才算目标阻塞停下；目标早已 blocked 时普通轮次仍按完成结算。
       settlement = {
         sessionId,
         kind: 'blocked',
@@ -680,11 +696,12 @@ export class SessionRunCoordinator {
         const config = this.deps.getConfig();
         if (config === null) break;
         const base = await this.deps.repo.getSession(sessionId);
-        if (base === null) break;
+        if (base === null || this.deleted.has(sessionId)) break;
         const goal = base.goal;
         if (
           base.planMode === true ||
           state.running ||
+          !state.startingGoal ||
           goal === null ||
           goal === undefined ||
           goal.phase !== 'active' ||
@@ -712,6 +729,9 @@ export class SessionRunCoordinator {
           updatedAt: this.now(),
         };
         await this.deps.repo.updateSession(sessionId, { goal: updatedGoal });
+        if (this.deleted.has(sessionId) || !state.startingGoal || state.armedGoalId !== goal.id) {
+          break;
+        }
         const session: Session = { ...base, goal: updatedGoal };
         const result = await this.executeRun(
           {

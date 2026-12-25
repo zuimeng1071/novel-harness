@@ -955,10 +955,15 @@ export function WorkspacePanel({
     if (uri === undefined || mime === undefined) return;
     const failure = openExportedFile(nativeFiles, uri, mime);
     if (failure !== null) {
-      setExportFeedback({
-        kind: 'error',
-        text: `无法打开文件：${failure}`,
-      });
+      setExportFeedback((previous) =>
+        previous === null
+          ? { kind: 'error', text: `无法打开文件：${failure}` }
+          : {
+              ...previous,
+              kind: 'error',
+              text: `无法打开文件：${failure}；文件已保存到：${previous.location ?? '下载目录'}`,
+            },
+      );
     }
   }
 
@@ -1130,7 +1135,6 @@ export function WorkspacePanel({
             closeLabel="关闭导出提示"
             onClose={() => setExportFeedback(null)}
             action={
-              exportFeedback.kind === 'success' &&
               exportFeedback.openUri !== undefined &&
               exportFeedback.openMime !== undefined &&
               window.__novelFiles?.openFile !== undefined ? (

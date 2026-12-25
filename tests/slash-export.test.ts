@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+﻿import { describe, expect, it } from 'vitest';
 import type { StoredDocument, Skill } from '../src/core/types.js';
 import { SessionMode, SESSION_MODES } from '../src/core/session-mode.js';
 import { normalizeSkillModes, skillAppliesToSessionMode } from '../src/core/session-mode.js';
@@ -23,7 +23,7 @@ import {
   docxChapters,
   docxSections,
   docxStories,
-  exportableChapterCount,
+  exportableDocumentCount,
   exportableDocumentCounts,
   exportStoryDocuments,
   exportFileStem,
@@ -334,7 +334,7 @@ describe('export formats: txt / md / docx / json', () => {
       '第3章 归途',
       '第4章 番外',
     ]);
-    expect(exportableChapterCount(docs)).toBe(4);
+    expect(exportableDocumentCount(docs)).toBe(4);
     expect(formatDocxChapterHeading(3, '第 12 章 归途')).toBe('第3章 归途');
     expect(formatDocxChapterHeading(4, '  ')).toBe('第4章');
 
@@ -342,7 +342,7 @@ describe('export formats: txt / md / docx / json', () => {
       { workspaceId: 'work-1', path: 'outline.md', title: '大纲', content: '只有大纲', createdAt: 1, updatedAt: 1 },
       { workspaceId: 'work-1', path: 'chapters/001-空章.md', title: '空章', content: '   ', createdAt: 1, updatedAt: 1 },
     ];
-    expect(exportableChapterCount(outlineOnly)).toBe(0);
+    expect(exportableDocumentCount(outlineOnly)).toBe(0);
     expect(() => buildDocxExport('长夜行', outlineOnly)).toThrow(DOCX_NO_CHAPTERS_MESSAGE);
     expect(() => buildExportFile('docx', '长夜行', outlineOnly)).toThrow(DOCX_NO_CHAPTERS_MESSAGE);
     expect(buildExportFile('txt', '长夜行', outlineOnly).bytes.length).toBeGreaterThan(0);
@@ -358,7 +358,7 @@ describe('export formats: txt / md / docx / json', () => {
       { workspaceId: 'work-1', path: 'stories/图片.png', title: '非正文', content: '不是 md', createdAt: 1, updatedAt: 1 },
     ];
     expect(exportableDocumentCounts(storyDocuments)).toEqual({ chapterCount: 0, storyCount: 2, totalCount: 2 });
-    expect(exportableChapterCount(storyDocuments)).toBe(2);
+    expect(exportableDocumentCount(storyDocuments)).toBe(2);
     expect(docxChapters(storyDocuments)).toEqual([]);
     expect(docxStories(storyDocuments).map((story) => story.heading)).toEqual(['夜行', '归途']);
 
@@ -404,7 +404,7 @@ describe('export formats: txt / md / docx / json', () => {
     ]);
     // 两类都计入可导出数量，但 chapters 的 1..N 只数 chapters。
     expect(exportableDocumentCounts(mixed)).toEqual({ chapterCount: 2, storyCount: 2, totalCount: 4 });
-    expect(exportableChapterCount(mixed)).toBe(4);
+    expect(exportableDocumentCount(mixed)).toBe(4);
 
     const document = readDocxEntry(buildDocxExport('长夜行', mixed, Date.UTC(2026, 11, 17, 13, 0, 0)), 'word/document.xml') ?? '';
     expect(document.match(/<w:pStyle w:val="Heading1"\/>/g)).toHaveLength(4);
@@ -458,7 +458,7 @@ describe('export formats: txt / md / docx / json', () => {
     expect(DOCX_NO_CHAPTERS_MESSAGE).toContain('chapters/');
     expect(DOCX_NO_CHAPTERS_MESSAGE).toContain('stories/');
     expect(DOCX_NO_CHAPTERS_MESSAGE).not.toContain('只导出 chapters/ 目录下的章节正文');
-    expect(exportableChapterCount(emptyBook)).toBe(0);
+    expect(exportableDocumentCount(emptyBook)).toBe(0);
     expect(() => buildDocxExport('长夜行', emptyBook)).toThrow(DOCX_NO_CHAPTERS_MESSAGE);
     expect(() => buildExportFile('docx', '长夜行', emptyBook)).toThrow(DOCX_NO_CHAPTERS_MESSAGE);
     // 只有 stories 时不再误报“没有章节正文”。

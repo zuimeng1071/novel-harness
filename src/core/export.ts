@@ -1,4 +1,4 @@
-import type { StoredDocument } from './types.js';
+﻿import type { StoredDocument } from './types.js';
 import { titleFromPath } from './workspace.js';
 
 export type ExportFormat = 'txt' | 'md' | 'docx' | 'json';
@@ -214,7 +214,7 @@ export function exportableDocumentCounts(documents: readonly StoredDocument[]): 
 }
 
 /** 可导出 DOCX 的正文块总数（chapters/ 章节数 + stories/ 短篇数），界面用它提示当前能导出多少正文。 */
-export function exportableChapterCount(documents: readonly StoredDocument[]): number {
+export function exportableDocumentCount(documents: readonly StoredDocument[]): number {
   return exportableDocumentCounts(documents).totalCount;
 }
 

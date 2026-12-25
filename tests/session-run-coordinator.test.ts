@@ -380,4 +380,21 @@ describe('SessionRunCoordinator: goal continuation is per session', () => {
     expect(bed.notices.some((notice) => notice.text.includes('自动续行暂停'))).toBe(true);
     expect(bed.coordinator.getArmedGoalId(session.id)).toBeNull();
   });
+
+  it('settles an ordinary turn as done when the goal was already blocked before it', async () => {
+    const bed = createBed();
+    const session = await bed.repo.createSession({ mode: 'long' });
+    await bed.repo.updateSession(session.id, {
+      goal: goal({ phase: 'blocked', blockedReason: '等作者补设定' }),
+    });
+
+    const sending = bed.coordinator.startTurn({ sessionId: session.id, userText: '先写一段日常' });
+    await waitFor(() => bed.runs.length === 1);
+    bed.runs[0]!.resolve(success());
+    const outcome = await sending;
+
+    expect(outcome.settlement?.kind).toBe('done');
+    expect(bed.settlements).toHaveLength(1);
+    expect(bed.settlements[0]?.kind).toBe('done');
+  });
 });
