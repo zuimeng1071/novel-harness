@@ -376,11 +376,38 @@ export function createAndroidFetch(bridge: AndroidBridge): typeof fetch {
   });
 }
 
+/**
+ * 平台 fetch 单例：Android 的流式回调 `window.__novelStreamChunk/Done/Error` 是全局的，
+ * 每个 `createAndroidFetch()` 实例都会在第一次 fetch 时接管它们。如果每次取 fetch 都新建实例
+ * （以前每次渲染 / 设置页测试连接都会新建），并发会话中后发起的流会覆盖先发起流的回调，
+ * 先前的流就永远收不到 chunk/done。
+ *
+ * 所以同一个桥对象只创建一次 fetch；桥对象换了（测试 / 重载）才重建。
+ */
+let cachedDesktopFetch: { bridge: DesktopBridge; fetch: typeof fetch } | null = null;
+let cachedAndroidFetch: { bridge: AndroidBridge; fetch: typeof fetch } | null = null;
+
 /** 选择当前平台的 fetch：Electron 桌面桥 > Android 原生桥 > 浏览器 fetch。 */
 export function resolvePlatformFetch(): typeof fetch {
   if (typeof window === 'undefined') return globalThis.fetch.bind(globalThis);
-  if (window.novelDesktop !== undefined) return createDesktopFetch(window.novelDesktop);
-  if (window.__novelStream !== undefined) return createAndroidFetch(window.__novelStream);
+  if (window.novelDesktop !== undefined) {
+    if (cachedDesktopFetch === null || cachedDesktopFetch.bridge !== window.novelDesktop) {
+      cachedDesktopFetch = {
+        bridge: window.novelDesktop,
+        fetch: createDesktopFetch(window.novelDesktop),
+      };
+    }
+    return cachedDesktopFetch.fetch;
+  }
+  if (window.__novelStream !== undefined) {
+    if (cachedAndroidFetch === null || cachedAndroidFetch.bridge !== window.__novelStream) {
+      cachedAndroidFetch = {
+        bridge: window.__novelStream,
+        fetch: createAndroidFetch(window.__novelStream),
+      };
+    }
+    return cachedAndroidFetch.fetch;
+  }
   return window.fetch.bind(window);
 }
 

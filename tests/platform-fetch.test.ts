@@ -3,6 +3,7 @@ import {
   createAndroidRequestFetch,
   createDesktopFetch,
   createDesktopRequestFetch,
+  resolvePlatformFetch,
   type DesktopBridge,
   type DesktopRequest,
   type DesktopResponse,
@@ -145,6 +146,42 @@ describe('native stream fetch', () => {
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(harness.cancelled).toEqual([first.id]);
+  });
+});
+
+describe('resolvePlatformFetch caching', () => {
+  it('reuses one Android stream bridge reader so concurrent streams both receive chunks', async () => {
+    const started: Array<{ id: string; url: string }> = [];
+    const stubWindow: Record<string, unknown> = {
+      __novelStream: {
+        start: (id: string, url: string) => {
+          started.push({ id, url });
+        },
+        cancel: () => undefined,
+      },
+    };
+    vi.stubGlobal('window', stubWindow);
+    try {
+      const firstFetch = resolvePlatformFetch();
+      const secondFetch = resolvePlatformFetch();
+      expect(secondFetch).toBe(firstFetch);
+
+      const first = firstFetch('https://example.test/a', { method: 'POST', body: 'a' });
+      const second = secondFetch('https://example.test/b', { method: 'POST', body: 'b' });
+      expect(started).toHaveLength(2);
+
+      const chunk = stubWindow.__novelStreamChunk as (id: string, base64: string) => void;
+      const done = stubWindow.__novelStreamDone as (id: string) => void;
+      chunk(started[0]!.id, btoa('data: a\n\n'));
+      chunk(started[1]!.id, btoa('data: b\n\n'));
+      done(started[0]!.id);
+      done(started[1]!.id);
+
+      expect(await (await first).text()).toBe('data: a\n\n');
+      expect(await (await second).text()).toBe('data: b\n\n');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
