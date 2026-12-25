@@ -251,9 +251,8 @@ export function SkillsSettings({ repo, onModalChange }: SkillsSettingsProps) {
     }
   }
 
-  async function handleSaved(saved: Skill, created: boolean): Promise<void> {
-    setEditor(null);
-    setNotice(created ? `已创建 Skill /${saved.name}，即时生效。` : `已保存 Skill /${saved.name}。`);
+  async function handleSaved(saved: Skill): Promise<void> {
+    setEditor({ skill: saved });
     await refresh();
   }
 
@@ -533,8 +532,8 @@ export function SkillsSettings({ repo, onModalChange }: SkillsSettingsProps) {
           existingSkills={skills}
           skill={editor.skill}
           onClose={() => setEditor(null)}
-          onSaved={(saved, created) => {
-            void handleSaved(saved, created);
+          onSaved={(saved) => {
+            void handleSaved(saved);
           }}
         />
       )}

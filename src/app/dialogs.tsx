@@ -8,10 +8,15 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { appDialogs, type DialogController, type DialogView } from './dialog-service.js';
+import {
+  appDialogs,
+  type DialogController,
+  type DialogView,
+  type ToastView,
+} from './dialog-service.js';
 import { BACK_PRIORITY_DIALOG, useBackLayer } from './back-navigation.js';
 import { useModalFocus } from './modal-focus.js';
-import { IconAlert } from './icons.js';
+import { IconAlert, IconCheck } from './icons.js';
 import './dialogs.css';
 
 export interface DialogCardProps {
@@ -224,18 +229,39 @@ export interface DialogHostProps {
   controller?: DialogController;
 }
 
-/** 应用顶层弹窗宿主：订阅全局控制器，把当前请求通过 portal 渲染到 body。 */
+/** 保存成功等短暂反馈；由 DialogHost 以 aria-live 状态节点渲染。 */
+export function ToastNotice({ toast }: { toast: ToastView }) {
+  return (
+    <div className="app-toast" role="status" aria-live="polite" aria-atomic="true">
+      <span className="app-toast__icon" aria-hidden="true">
+        <IconCheck size={15} />
+      </span>
+      <span>{toast.message}</span>
+    </div>
+  );
+}
+
+/** 应用顶层弹层宿主：订阅全局控制器，把当前弹窗与 Toast 通过 portal 渲染到 body。 */
 export function DialogHost({ controller = appDialogs }: DialogHostProps) {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const request = snapshot.current;
-  if (request === null || typeof document === 'undefined') return null;
-  return createPortal(
-    <DialogCard
-      key={request.requestId}
-      request={request}
-      onAccept={(value) => controller.accept(value)}
-      onCancel={() => controller.cancel()}
-    />,
-    document.body,
+  const toast = snapshot.toast;
+  if (typeof document === 'undefined' || (request === null && toast === null)) return null;
+  return (
+    <>
+      {request !== null && createPortal(
+        <DialogCard
+          key={request.requestId}
+          request={request}
+          onAccept={(value) => controller.accept(value)}
+          onCancel={() => controller.cancel()}
+        />,
+        document.body,
+      )}
+      {toast !== null && createPortal(
+        <ToastNotice key={toast.id} toast={toast} />,
+        document.body,
+      )}
+    </>
   );
 }

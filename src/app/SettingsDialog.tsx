@@ -776,6 +776,7 @@ export function SettingsDialog({
   const fetchTokenRef = useRef(0);
   const skillModalOpenRef = useRef(false);
   const closingRef = useRef(false);
+  const skipPropsHydrationRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const handleSkillModalChange = useCallback((open: boolean): void => {
     skillModalOpenRef.current = open;
@@ -808,9 +809,15 @@ export function SettingsDialog({
   useBackLayer(open, requestClose, BACK_PRIORITY_SETTINGS);
   useModalFocus({ open, dialogRef, onClose: requestClose });
 
+  // 打开以及初始配置到位时刷新草稿；保存成功后父级会回传 props，只跳过那一次重置，保留页签与选择。
   useEffect(() => {
     if (!open) {
+      skipPropsHydrationRef.current = false;
       configVersionRef.current += 1;
+      return;
+    }
+    if (skipPropsHydrationRef.current) {
+      skipPropsHydrationRef.current = false;
       return;
     }
     const fresh = cloneModelCatalog(catalog);
@@ -1092,6 +1099,10 @@ export function SettingsDialog({
 
   async function handleSave(): Promise<void> {
     setSaveError(null);
+    if (repo === null) {
+      setSaveError('本地存储尚未就绪，请稍后再保存。');
+      return;
+    }
     const preferenceError = validateGenerationPreferences(draftPreferences);
     if (preferenceError !== null) {
       setActiveTab('parameters');
@@ -1135,17 +1146,37 @@ export function SettingsDialog({
     const normalizedPreferences = normalizeGenerationPreferences(draftPreferences);
     const normalizedPromptOverrides = normalizePromptOverrides(draftPromptOverrides);
     const normalizedMcpSettings = normalizeMcpSettings(draftMcpSettings);
+    const normalizedPlugins = pluginPreparation.settings ?? normalizePluginSettings(draftPlugins);
+    const submitted = {
+      catalog: draft,
+      preferences: draftPreferences,
+      plugins: draftPlugins,
+      promptOverrides: draftPromptOverrides,
+      mcpSettings: draftMcpSettings,
+    };
     setSaving(true);
+    skipPropsHydrationRef.current = true;
     try {
       await onSave(
         normalized,
         normalizedPreferences,
-        pluginPreparation.settings ?? undefined,
+        normalizedPlugins,
         normalizedPromptOverrides,
         normalizedMcpSettings,
       );
-      onClose();
+      // 保存期间可能继续编辑；仍指向提交时引用的草稿才回填规范化结果，其余保留并继续标脏。
+      setDraft((previous) => (previous === submitted.catalog ? cloneModelCatalog(normalized) : previous));
+      setDraftPreferences((previous) => (previous === submitted.preferences ? { ...normalizedPreferences } : previous));
+      setDraftPromptOverrides((previous) =>
+        (previous === submitted.promptOverrides ? { ...normalizedPromptOverrides } : previous),
+      );
+      setDraftPlugins((previous) => (previous === submitted.plugins ? normalizedPlugins : previous));
+      setDraftMcpSettings((previous) =>
+        (previous === submitted.mcpSettings ? normalizedMcpSettings : previous),
+      );
+      appDialogs.toast('设置已保存');
     } catch (error) {
+      skipPropsHydrationRef.current = false;
       setSaveError(messageOf(error));
     } finally {
       setSaving(false);

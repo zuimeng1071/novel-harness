@@ -193,6 +193,8 @@ export function SkillEditorModal({ repo, existingSkills, skill, onClose, onSaved
 
   async function save(): Promise<void> {
     if (saving) return;
+    const submitted = editor;
+    const created = editor.id === null;
     const checked = validateSkillInput(
       {
         name: editor.name,
@@ -221,7 +223,17 @@ export function SkillEditorModal({ repo, existingSkills, skill, onClose, onSaved
     setSaveError(null);
     try {
       await repo.putSkill(next);
-      onSaved(next, !editingExisting);
+      const savedEditor = editorOf(next);
+      baselineRef.current = savedEditor;
+      // 保存期间若又编辑了字段，保留新草稿并继续标脏；没有新编辑则回填空格等规范化结果。
+      setEditor((previous) =>
+        isSkillEditorDirty(previous, submitted)
+          ? { ...previous, id: next.id, builtin: next.builtin }
+          : savedEditor,
+      );
+      setProblem(null);
+      onSaved(next, created);
+      appDialogs.toast(created ? `已创建 Skill /${next.name}，即时生效` : `已保存 Skill /${next.name}`);
     } catch (caught) {
       setSaveError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -408,7 +420,7 @@ export function SkillEditorModal({ repo, existingSkills, skill, onClose, onSaved
         </div>
 
         <div className="modal__footer skill-modal__footer">
-          <button type="button" className="button button--ghost button--small" onClick={onClose} disabled={saving}>
+          <button type="button" className="button button--ghost button--small" onClick={requestClose} disabled={saving}>
             取消
           </button>
           <button

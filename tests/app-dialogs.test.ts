@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import { DialogCard } from '../src/app/dialogs.js';
+import { describe, expect, it, vi } from 'vitest';
+import { DialogCard, ToastNotice } from '../src/app/dialogs.js';
 import { createDialogController, type DialogView } from '../src/app/dialog-service.js';
 import {
   newDocumentPromptRequest,
@@ -73,6 +73,43 @@ describe('dialog controller', () => {
     expect(() => controller.accept()).not.toThrow();
     expect(() => controller.cancel()).not.toThrow();
     expect(controller.getSnapshot().current).toBeNull();
+  });
+
+  it('shows a toast, replaces it on re-notify, and clears it after the default duration', () => {
+    vi.useFakeTimers();
+    try {
+      const controller = createDialogController();
+      let notified = 0;
+      const unsubscribe = controller.subscribe(() => {
+        notified += 1;
+      });
+
+      controller.toast('设置已保存');
+      const firstId = controller.getSnapshot().toast?.id;
+      expect(controller.getSnapshot().toast?.message).toBe('设置已保存');
+      expect(controller.getSnapshot().current).toBeNull();
+      expect(notified).toBe(1);
+      vi.advanceTimersByTime(2599);
+      expect(controller.getSnapshot().toast).not.toBeNull();
+      vi.advanceTimersByTime(1);
+      expect(controller.getSnapshot().toast).toBeNull();
+
+      controller.toast('第一条');
+      vi.advanceTimersByTime(2000);
+      controller.toast('第二条');
+      expect(controller.getSnapshot().toast?.id).toBeGreaterThan(firstId!);
+      vi.advanceTimersByTime(2599);
+      expect(controller.getSnapshot().toast?.message).toBe('第二条');
+      vi.advanceTimersByTime(1);
+      expect(controller.getSnapshot().toast).toBeNull();
+
+      vi.advanceTimersByTime(5000);
+      expect(controller.getSnapshot().toast).toBeNull();
+      unsubscribe();
+      expect(notified).toBe(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -182,5 +219,18 @@ describe('DialogCard markup', () => {
     expect(html).toContain('知道了');
     expect(html).not.toContain('button--ghost');
     expect(buttonMarkup(html, '知道了')).toContain('data-modal-autofocus');
+  });
+});
+
+describe('ToastNotice markup', () => {
+  it('announces the save feedback as a polite status message', () => {
+    const html = renderToStaticMarkup(
+      createElement(ToastNotice, { toast: { id: 1, message: '设置已保存' } }),
+    );
+    expect(html).toContain('role="status"');
+    expect(html).toContain('aria-live="polite"');
+    expect(html).toContain('aria-atomic="true"');
+    expect(html).toContain('设置已保存');
+    expect(html).toContain('aria-hidden="true"');
   });
 });
