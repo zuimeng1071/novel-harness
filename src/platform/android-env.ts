@@ -10,6 +10,8 @@ interface AndroidHostInsets {
   getInsets?: () => string;
   /** 由 JS 告知原生当前是否有菜单/弹层可消费返回键。 */
   setBackIntercept?: (active: boolean) => void;
+  /** 有 / 没有正在运行的会话：原生据此在后台期间保持 WebView 被视为可见，避免长后台挂起 JS。 */
+  setBackgroundRunActive?: (active: boolean) => void;
   /**
    * 冷启动时用户点按了完成通知：返回通知 extra 里的 sessionId 并清空原生暂存；
    * 没有待处理的通知时返回空串。仅 Android 壳提供。

@@ -32,6 +32,8 @@ export interface BackgroundRuntimeDeps {
   openSession: (sessionId: string) => void;
   /** 仅 Android 为 true。 */
   isAndroid: boolean;
+  /** 仅 Android 注入：有活动运行时通知原生把 WebView 当作可见（防长时间后台挂起渲染进程）。 */
+  setWebViewRunActive?: (active: boolean) => void;
 }
 
 /**
@@ -67,7 +69,8 @@ export class BackgroundRunRuntime {
     this.unsubscribe = null;
     // 页面卸载时协调器会中止所有运行；主动把常驻通知收掉，避免留下孤儿通知。
     if (this.lastRunCount > 0) {
-      this.lastRunCount = 0;
+    this.lastRunCount = 0;
+    this.deps.setWebViewRunActive?.(false);
       void this.deps.foreground.sync(0).catch(() => {
         // 前台服务停止失败不影响页面卸载。
       });
@@ -79,6 +82,7 @@ export class BackgroundRunRuntime {
     const count = this.deps.coordinator.getRunningSessionIds().length;
     if (count === this.lastRunCount) return;
     this.lastRunCount = count;
+    this.deps.setWebViewRunActive?.(count > 0);
     void this.deps.foreground.sync(count).catch(() => {
       // 适配器本身已经降级；这里只防止未处理的 Promise 拒绝。
     });

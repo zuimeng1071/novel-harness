@@ -673,6 +673,9 @@ export function useHarness() {
             notifier,
             permissions,
             isAndroid: true,
+            setWebViewRunActive: (active) => {
+              window.__novelHost?.setBackgroundRunActive?.(active);
+            },
             readSessionTitle: async (sessionId) => (await repo.getSession(sessionId))?.title ?? null,
             openSession: (sessionId) => {
               openSessionFromNotificationRef.current?.(sessionId);

@@ -62,6 +62,7 @@ function createBed(options: TestBedOptions = {}) {
   const notices: NoticeRecord[] = [];
   const cancelled: string[] = [];
   const opened: string[] = [];
+  const webViewActive: boolean[] = [];
   let introCount = 0;
   const foreground = { fails: options.foregroundFails === true };
   const runtimeRef: { current: BackgroundRunRuntime | null } = { current: null };
@@ -121,6 +122,9 @@ function createBed(options: TestBedOptions = {}) {
       },
     },
     isAndroid: options.android !== false,
+    setWebViewRunActive: (active) => {
+      webViewActive.push(active);
+    },
     readSessionTitle: async (sessionId) => (await repo.getSession(sessionId))?.title ?? null,
     openSession: (sessionId) => {
       opened.push(sessionId);
@@ -139,6 +143,7 @@ function createBed(options: TestBedOptions = {}) {
     notices,
     cancelled,
     opened,
+    webViewActive,
     getIntroCount: () => introCount,
   };
 }
@@ -162,6 +167,18 @@ async function flush(rounds = 8): Promise<void> {
 }
 
 describe('后台运行胶水层：前台服务生命周期', () => {
+  it('有活动运行时通知原生保持 WebView 可见，归零后解除', async () => {
+    const bed = createBed();
+    const a = await bed.repo.createSession({ mode: null, title: '写第一章' });
+    const running = bed.coordinator.startTurn({ sessionId: a.id, userText: '写' });
+    await waitFor(() => bed.runs.length === 1);
+    expect(bed.webViewActive.at(-1)).toBe(true);
+    bed.runs[0]!.resolve(success());
+    await running;
+    await flush();
+    expect(bed.webViewActive.at(-1)).toBe(false);
+  });
+
   it('活动运行数 0→1→2→1→0 驱动前台服务；服务失败不拖垮运行', async () => {
     const bed = createBed({ foregroundFails: true });
     const a = await bed.repo.createSession({ mode: null, title: '写第一章' });

@@ -4,6 +4,8 @@ import android.graphics.Color;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.Window;
@@ -60,6 +62,11 @@ public class MainActivity extends BridgeActivity {
     private volatile String pendingNotificationSessionId = null;
     /** @capacitor/local-notifications 把整条通知的原始 JSON 放在这个 extra 里（key 的拼写是插件的既有拼写）。 */
     private static final String NOTIFICATION_OBJECT_EXTRA = "LocalNotficationObject";
+    /** 不可见超过数分钟后 Chromium 会挂起后台 WebView 页面；进入后台约 1 秒后把窗口可见性“扶正”。 */
+    private static final long BACKGROUND_VISIBILITY_KICK_DELAY_MS = 1000L;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    /** 是否有会话正在运行；由 JS 的 BackgroundRunRuntime 在活动运行数变化时同步。 */
+    private volatile boolean backgroundRunActive = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -101,6 +108,40 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         lastExitBackAtMs = 0L;
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        if (backgroundRunActive) {
+            mainHandler.postDelayed(this::keepWebViewVisibleForBackgroundRun, BACKGROUND_VISIBILITY_KICK_DELAY_MS);
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    /**
+     * 让 WebView 在后台运行期间仍按“窗口可见”处理。
+     *
+     * <p>前台服务与 PARTIAL_WAKE_LOCK 只保住进程；活动不可见约数分钟后，WebView 的渲染进程会被
+     * Chromium 当成后台页面挂起（evaluateJavascript 不再执行、流式回调收不到），长任务便停在那里。
+     * 这里与 cordova-plugin-force-webview-visibility 同一手法：进入后台约 1 秒后主动派发
+     * dispatchWindowVisibilityChanged(VISIBLE)，并 resumeTimers。只在有活动运行期间这样做。
+     */
+    private void keepWebViewVisibleForBackgroundRun() {
+        if (!backgroundRunActive) {
+            return;
+        }
+        WebView page = bridge == null ? null : bridge.getWebView();
+        if (page == null) {
+            return;
+        }
+        page.dispatchWindowVisibilityChanged(View.VISIBLE);
+        page.resumeTimers();
     }
 
     /**
@@ -281,6 +322,18 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void setBackIntercept(boolean active) {
             backInterceptActive = active;
+        }
+
+        /** 有 / 没有正在运行的会话：决定进入后台后是否把 WebView 视为窗口可见。 */
+        @JavascriptInterface
+        public void setBackgroundRunActive(boolean active) {
+            backgroundRunActive = active;
+            if (active) {
+                mainHandler.postDelayed(
+                    MainActivity.this::keepWebViewVisibleForBackgroundRun,
+                    BACKGROUND_VISIBILITY_KICK_DELAY_MS
+                );
+            }
         }
 
         /** 网页就绪后取走冷启动通知的会话 id；只消费一次。 */

@@ -537,18 +537,6 @@ export function Chat({
               )}
             </div>
           )}
-          {interrupted && !running && (
-            <div className="chat__interrupted" role="status">
-              <IconAlert size={16} />
-              <span>上次运行中断</span>
-              {onContinue !== undefined && (
-                <button type="button" className="chat__retry" onClick={onContinue} disabled={sending}>
-                  <IconRefresh size={14} />
-                  继续
-                </button>
-              )}
-            </div>
-          )}
           {messages.length === 0 && !running && liveMessage === null && emptyContent}
           {messages.map((message) => (
             <MessageView
@@ -603,6 +591,18 @@ export function Chat({
       </div>
 
       <div className="composer-wrap">
+        {interrupted && !running && (
+          <div className="chat__interrupted" role="status">
+            <IconAlert size={16} />
+            <span>上次运行中断</span>
+            {onContinue !== undefined && (
+              <button type="button" className="chat__retry" onClick={onContinue} disabled={sending}>
+                <IconRefresh size={14} />
+                继续
+              </button>
+            )}
+          </div>
+        )}
         {pendingPlanReview && planReview !== null && (
           <PlanReviewPanel
             review={planReview}
