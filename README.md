@@ -114,11 +114,11 @@ Android 系统返回键：菜单/弹层/面板逐层收起，主页面第一次�
 - **写作与文档工具**：`list_works`、`create_work`、`switch_work`、`list_documents`、`read_document`、`search_work`、`write_document`、`edit_document`、`delete_document`、`write_chapter`、`get_story_context`，以及章纲/快照/事件/审稿批注/去 AI 味改写等辅助工具；写工具在计划模式下返回不可执行并显示为「未执行」。
 - **8 个任务/协作工具**：`get_goal`、`create_goal`、`update_goal`、`exit_plan_mode`、`todo_write`、`subagent`、`list_attachments`、`read_attachment`；写工具在计划模式下返回不可执行并显示为「未执行」。
 - **故事知识工具**：`list_entities`、`get_entity`、`save_entity`、`record_entity_state`、`set_entity_lock`、`delete_entity`、`list_story_memory`、`record_story_memory`、`update_story_memory`、`delete_story_memory`、`check_chapter_plan`、`list_foreshadows`、`save_foreshadow`、`resolve_foreshadow`、`delete_foreshadow`、`load_skill`、`read_skill_file`，以及仅配置 DeepSeek 搜索 Key 后出现的 `web_search` / `web_fetch`（设定/伏笔按模式裁剪，`load_skill` 始终可用但只加载启用且适用当前模式的 Skill；计划模式下设定/伏笔写入被拒绝）。
-- **长任务状态**：GoalBar / 计划条 / 任务清单显示在输入区上方；自动 Goal Round 以紧凑的「长期目标续行 · 第 N/M 轮」分隔条显示（模型看到完整 `<goal_round>` 指令），会话标题取目标摘要而不是内部提示词。
+- **长任务状态**：GoalBar / 计划条 / 任务清单显示在输入区上方；自动 Goal Round 以默认收起的「继续执行目标 · 第 N/M 轮」触发行开启新一轮（展开可看原始 `<goal_round>` 指令，模型看到完整指令），会话标题取目标摘要而不是内部提示词。
 - **聊天斜杠命令与显式 Skill 调用**：系统命令 `/compact`、`/goal ...`、`/plan ...`；每个启用且适用当前模式的 Skill 以 `/xxx` 直接调用（DSH 式，不再使用 `/skill xxx`），例如 `/gulong 写一段雨夜长街`、`/outline-check 检查第一卷大纲`。输入 `/` 弹出命令与 Skills 滑选菜单（↑↓ / Enter / Tab / Esc / 点选）；发送 `/xxx <请求>` 时把 Skill 的 `<skill_content>` 显式加载内联进本轮 user 消息（模型无需再调 `load_skill`；气泡/复制/标题走 `metadata.displayText` 显示简洁的 `/xxx 请求`）。命令回执只在本会话界面显示（`commandNotice`），不进入模型上下文、不计入用量轮次。
-- **过程可视化**：assistant 的执行过程汇总成可折叠块（步骤数、自动重试次数）；思考单独折叠；工具步骤显示中文标签、状态图标、结果摘要，展开可看参数/结果；流式时自动展开。
+- **过程可视化（DSH 式轮／步／过程组）**：相邻的思考与工具执行归为过程组，组头实时显示正在读取资料／正在写入作品等当前动作，结束后显示「已读取资料并写入作品」这类汇总；阶段回复与最终正文在真实顺序位置直接以 Markdown 显示。组与组内每段思考、每个工具调用默认各自收起，可展开看推理全文、中文工具标签、状态图标、结果摘要与参数/结果。正常完成的轮次过程默认收进「已完成（· N 步）」控件（阶段回复与最终正文仍可见），点击可回看；停止或失败保持过程可见；流式时在消息末尾显示当前动作。
 - **消息复制**：每条 user/assistant 消息提供「复制」按钮；用户消息复制原文，助手只复制最终正文文本部件（`parts` 里的 `text`，Markdown 源码；不含推理、工具调用与结果、状态提示；压缩提示/空回复不显示按钮）。桌面在悬停或键盘聚焦时显示，手机常驻 32px 高的淡色按钮；点击后显示「已复制 / 复制失败」约 1.6 秒。实现走 `navigator.clipboard.writeText`，不可用或被拒时退回隐藏 textarea + `document.execCommand('copy')`；Electron 45 使用 renderer 的 `navigator.clipboard`，Android 真机已实测点按复制并粘贴核对内容。
-- **自动重试**：首包输出前遇到网络错误或 408/409/425/429/5xx，按「自动重试次数」（默认 2 次，可设 0–4 次；700ms → 1.4s）重试；界面实时显示「请求未成功，X 后自动重试（第 N/2 次）…」，成功后过程摘要显示「自动重试 1 次」。有输出后不重放。
+- **自动重试**：首包输出前遇到网络错误或 408/409/425/429/5xx，按「自动重试次数」（默认 2 次，可设 0–4 次；700ms → 1.4s）重试；界面实时显示「请求未成功，X 后自动重试（第 N/2 次）…」，结束后消息末尾显示「请求在输出前自动重试 N 次后成功／仍未成功」。有输出后不重放。
 - **手动重试**：失败卡片「重试这一步」重发上一条用户消息，不重复气泡、不改标题，并排除失败的残缺回复。取消保留已生成内容并标 interrupted。
 - **上下文管理**：
   - 自动压缩：可在参数 Tab 开启/关闭并设置阈值（默认 40,000 字符，可设 16,000–400,000）；超过时用当前模型压缩较老部分（保留最后至少一轮原文与约 14k 字符预算）；`/compact` 手动压缩全部可见历史；聊天记录仍保留可回看。

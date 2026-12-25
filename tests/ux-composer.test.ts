@@ -170,15 +170,17 @@ describe('unbound-work errors, goal clear confirmation and goal slash entry', ()
 });
 
 describe('MessageView defaults and unbound-work CTA', () => {
-  it('renders final body expanded by default', () => {
+  it('renders the final body directly without a collapsible body block', () => {
     const message: ChatMessage = {
       id: 'm1',
       role: 'assistant',
       parts: [{ type: 'text', text: '最终正文第一段。\n\n第二段。' }],
     };
     const html = renderToStaticMarkup(createElement(MessageView, { message }));
-    expect(html).toMatch(/<details[^>]*message-block--body[^>]*open/);
     expect(html).toContain('最终正文第一段');
+    expect(html).toContain('第二段');
+    expect(html).not.toContain('<details');
+    expect(html).not.toContain('message-block--body');
   });
 
   it('shows a friendly unbound-work message and binding button inside tool details', () => {
@@ -197,7 +199,7 @@ describe('MessageView defaults and unbound-work CTA', () => {
       ],
     };
     const html = renderToStaticMarkup(
-      createElement(MessageView, { message, onOpenWorkspace: () => undefined }),
+      createElement(MessageView, { message, streaming: true, onOpenWorkspace: () => undefined }),
     );
     expect(html).toContain('需要绑定作品');
     expect(html).toContain('去绑定作品');
@@ -220,7 +222,7 @@ describe('MessageView defaults and unbound-work CTA', () => {
         },
       ],
     };
-    const html = renderToStaticMarkup(createElement(MessageView, { message }));
+    const html = renderToStaticMarkup(createElement(MessageView, { message, streaming: true }));
     expect(html).toContain('无法执行：当前处于计划模式，不能写入。');
     expect(html).toContain('未执行');
   });
