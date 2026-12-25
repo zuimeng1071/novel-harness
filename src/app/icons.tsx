@@ -301,3 +301,14 @@ export function IconPuzzle(props: IconProps) {
     </Svg>
   );
 }
+
+export function IconMcp(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="6" cy="6" r="2.2" />
+      <circle cx="18" cy="6" r="2.2" />
+      <circle cx="12" cy="18" r="2.2" />
+      <path d="M8 7.2 11 15.8M16 7.2 13 15.8M8.2 6h7.6" />
+    </Svg>
+  );
+}

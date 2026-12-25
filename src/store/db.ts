@@ -18,6 +18,7 @@ import type {
   StoredAttachment,
   StoredDocument,
   StoredMessage,
+  VectorRecord,
   Work,
   WorkEvent,
   WorkEntity,
@@ -35,7 +36,7 @@ import { normalizeWorkDescription, normalizeWorkRecord, normalizeWorkTags } from
 import { WEB_SEARCH_PLUGIN_ID } from '../core/web-search-settings.js';
 
 export const DATABASE_NAME = 'novel-harness';
-const DATABASE_VERSION = 11;
+const DATABASE_VERSION = 12;
 const PLUGIN_SETTINGS_KEY_PREFIX = 'plugin:';
 
 function pluginSettingsKey(pluginId: string): string {
@@ -111,6 +112,11 @@ interface NovelHarnessDB extends DBSchema {
   reviewAnnotations: {
     key: string;
     value: ReviewAnnotation;
+    indexes: { 'by-work': string };
+  };
+  vectorRecords: {
+    key: string;
+    value: VectorRecord;
     indexes: { 'by-work': string };
   };
   skills: {
@@ -192,6 +198,10 @@ export async function openHarnessDatabase(name = DATABASE_NAME): Promise<Harness
       }
       if (!db.objectStoreNames.contains('reviewAnnotations')) {
         const store = db.createObjectStore('reviewAnnotations', { keyPath: 'id' });
+        store.createIndex('by-work', 'workId');
+      }
+      if (!db.objectStoreNames.contains('vectorRecords')) {
+        const store = db.createObjectStore('vectorRecords', { keyPath: 'id' });
         store.createIndex('by-work', 'workId');
       }
       if (oldVersion > 0 && oldVersion < 8) {
@@ -358,6 +368,7 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
           'chapterSnapshots',
           'workEvents',
           'reviewAnnotations',
+          'vectorRecords',
         ],
         'readwrite',
       );
@@ -394,6 +405,10 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
       const annotationKeys = await tx.objectStore('reviewAnnotations').index('by-work').getAllKeys(id);
       for (const key of annotationKeys) {
         await tx.objectStore('reviewAnnotations').delete(key);
+      }
+      const vectorKeys = await tx.objectStore('vectorRecords').index('by-work').getAllKeys(id);
+      for (const key of vectorKeys) {
+        await tx.objectStore('vectorRecords').delete(key);
       }
       const sessionsStore = tx.objectStore('sessions');
       const sessionKeys = await sessionsStore.getAllKeys();
@@ -464,6 +479,21 @@ export function createIdbRepository(db: HarnessDatabase): HarnessRepository {
     },
     async deleteDocument(workspaceId, path) {
       await db.delete('documents', [workspaceId, path]);
+    },
+    async listVectorRecords(workId) {
+      const rows = await db.getAllFromIndex('vectorRecords', 'by-work', workId);
+      return rows.filter((record) => record.workId === workId);
+    },
+    async replaceVectorRecords(workId, records) {
+      const tx = db.transaction('vectorRecords', 'readwrite');
+      const existing = await tx.store.index('by-work').getAllKeys(workId);
+      for (const key of existing) {
+        await tx.store.delete(key);
+      }
+      for (const record of records) {
+        if (record.workId === workId) await tx.store.put(record);
+      }
+      await tx.done;
     },
 
     async putAttachment(attachment) {

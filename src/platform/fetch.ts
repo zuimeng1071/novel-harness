@@ -12,12 +12,29 @@ export interface DesktopBridge {
   onChunk(callback: (id: string, text: string) => void): () => void;
   onDone(callback: (id: string) => void): () => void;
   onError(callback: (id: string, message: string) => void): () => void;
+  /** 通用缓冲请求（MCP/嵌入等非模型流式接口）：保留真实状态码、响应头与正文。 */
+  requestText?(request: DesktopRequest): Promise<DesktopResponse>;
+}
+
+export interface DesktopRequest {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export interface DesktopResponse {
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  body: string;
 }
 
 /** Android 原生桥注入到 window 的对象（见 android 工程里的 NativeStreamBridge）。 */
 export interface AndroidBridge {
   start(id: string, url: string, method: string, headersJson: string, body: string): void;
   cancel(id: string): void;
+  request?(requestId: string, url: string, method: string, headersJson: string, body: string): void;
 }
 
 interface ActiveStream {
@@ -190,6 +207,40 @@ export function createDesktopFetch(bridge: DesktopBridge): typeof fetch {
   });
 }
 
+function abortError(): DOMException {
+  return new DOMException('请求已取消', 'AbortError');
+}
+
+function signalAborted(signal: AbortSignal | null | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+/** 桌面通用缓冲请求：经主进程 fetch 取回完整响应，避免只支持 SSE 的流桥丢失状态与响应头。 */
+export function createDesktopRequestFetch(bridge: DesktopBridge): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (bridge.requestText === undefined) throw new Error('桌面请求桥不可用');
+    const signal = init?.signal;
+    if (signalAborted(signal)) throw abortError();
+    if (init?.body !== undefined && init.body !== null && typeof init.body !== 'string') {
+      throw new TypeError('桌面缓冲请求只支持文本请求体');
+    }
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const response = await bridge.requestText({
+      url,
+      method: init?.method ?? 'GET',
+      headers: Object.fromEntries(new Headers(init?.headers).entries()),
+      body: typeof init?.body === 'string' ? init.body : '',
+    });
+    if (signalAborted(signal)) throw abortError();
+    const emptyStatus = response.status === 204 || response.status === 205 || response.status === 304;
+    return new Response(emptyStatus ? null : response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }) as typeof fetch;
+}
+
 function decodeBase64(base64: string): Uint8Array {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -199,6 +250,101 @@ function decodeBase64(base64: string): Uint8Array {
   return bytes;
 }
 
+interface AndroidRequestPayload {
+  error?: unknown;
+  status?: unknown;
+  statusText?: unknown;
+  headers?: unknown;
+  bodyBase64?: unknown;
+}
+
+interface AndroidRequestWaiter {
+  resolve: (payload: AndroidRequestPayload) => void;
+  reject: (error: Error) => void;
+}
+
+const androidRequestWaiters = new Map<string, AndroidRequestWaiter>();
+let androidRequestSequence = 0;
+
+function dispatchAndroidRequest(id: string, payloadJson: string): void {
+  const waiter = androidRequestWaiters.get(id);
+  if (waiter === undefined) return;
+  androidRequestWaiters.delete(id);
+  try {
+    const parsed = JSON.parse(payloadJson) as unknown;
+    if (typeof parsed !== 'object' || parsed === null) throw new Error('原生请求返回格式无效');
+    waiter.resolve(parsed as AndroidRequestPayload);
+  } catch (error) {
+    waiter.reject(error instanceof Error ? error : new Error(String(error)));
+  }
+}
+
+function stringRecord(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null) return {};
+  const result: Record<string, string> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof item === 'string') result[key] = item;
+  }
+  return result;
+}
+
+/** Android 通用缓冲请求：走原生 HttpURLConnection，返回真实状态码/响应头/正文，绕开 WebView CORS。 */
+export function createAndroidRequestFetch(bridge: AndroidBridge): typeof fetch {
+  if (typeof window !== 'undefined') window.__novelRequestResult = dispatchAndroidRequest;
+  return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (bridge.request === undefined) throw new Error('Android 请求桥不可用');
+    const signal = init?.signal;
+    if (signalAborted(signal)) throw abortError();
+    if (init?.body !== undefined && init.body !== null && typeof init.body !== 'string') {
+      throw new TypeError('Android 缓冲请求只支持文本请求体');
+    }
+    androidRequestSequence += 1;
+    const id = `android-http-${Date.now().toString(36)}-${androidRequestSequence.toString(36)}`;
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const payload = await new Promise<AndroidRequestPayload>((resolve, reject) => {
+      const onAbort = (): void => {
+        androidRequestWaiters.delete(id);
+        bridge.cancel?.(id);
+        reject(abortError());
+      };
+      androidRequestWaiters.set(id, {
+        resolve: (value) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        reject: (error) => {
+          signal?.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      });
+      signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        bridge.request?.(id, url, init?.method ?? 'GET', JSON.stringify(stringRecord(
+          Object.fromEntries(new Headers(init?.headers).entries()),
+        )), typeof init?.body === 'string' ? init.body : '');
+      } catch (error) {
+        androidRequestWaiters.delete(id);
+        signal?.removeEventListener('abort', onAbort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    if (typeof payload.error === 'string' && payload.error !== '') throw new Error(payload.error);
+    if (typeof payload.status !== 'number' || !Number.isFinite(payload.status)) {
+      throw new Error('Android 请求返回缺少状态码');
+    }
+    const status = Math.trunc(payload.status);
+    const emptyStatus = status === 204 || status === 205 || status === 304;
+    const body = typeof payload.bodyBase64 === 'string' && payload.bodyBase64 !== '' && !emptyStatus
+      ? decodeBase64(payload.bodyBase64)
+      : null;
+    return new Response(body as BodyInit | null, {
+      status,
+      statusText: typeof payload.statusText === 'string' ? payload.statusText : '',
+      headers: stringRecord(payload.headers),
+    });
+  }) as typeof fetch;
+}
+
 declare global {
   interface Window {
     novelDesktop?: DesktopBridge;
@@ -206,6 +352,7 @@ declare global {
     __novelStreamChunk?: (id: string, base64: string) => void;
     __novelStreamDone?: (id: string) => void;
     __novelStreamError?: (id: string, message: string) => void;
+    __novelRequestResult?: (id: string, payloadJson: string) => void;
   }
 }
 
@@ -234,5 +381,17 @@ export function resolvePlatformFetch(): typeof fetch {
   if (typeof window === 'undefined') return globalThis.fetch.bind(globalThis);
   if (window.novelDesktop !== undefined) return createDesktopFetch(window.novelDesktop);
   if (window.__novelStream !== undefined) return createAndroidFetch(window.__novelStream);
+  return window.fetch.bind(window);
+}
+
+/** 选择保留真实 HTTP 状态码/响应头的平台 fetch：供 MCP、嵌入与设置页连接测试使用。 */
+export function resolvePlatformRequestFetch(): typeof fetch {
+  if (typeof window === 'undefined') return globalThis.fetch.bind(globalThis);
+  if (typeof window.novelDesktop?.requestText === 'function') {
+    return createDesktopRequestFetch(window.novelDesktop);
+  }
+  if (typeof window.__novelStream?.request === 'function') {
+    return createAndroidRequestFetch(window.__novelStream);
+  }
   return window.fetch.bind(window);
 }

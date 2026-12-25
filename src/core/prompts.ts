@@ -21,6 +21,7 @@ import { PLAN_POLICY } from './plan.js';
 import { renderSkillCatalog } from './skills.js';
 import { renderTodoList } from './todos.js';
 import { webToolsPromptGuidance } from './web-tools.js';
+import { vectorToolsPromptGuidance } from './vector-tools.js';
 import type { PromptOverrides } from './prompt-settings.js';
 
 /** 作者可编辑的作品级写作要求（硬规则/偏好），每轮附在上下文尾部。 */
@@ -97,7 +98,12 @@ export const SUMMARY_PROMPT_NOTE =
 export function buildSystemPrompt(
   mode: SessionMode | null,
   summary?: string,
-  options: { planMode?: boolean; webToolsEnabled?: boolean; promptOverrides?: PromptOverrides } = {},
+  options: {
+    planMode?: boolean;
+    webToolsEnabled?: boolean;
+    vectorToolsEnabled?: boolean;
+    promptOverrides?: PromptOverrides;
+  } = {},
 ): string {
   const skill = skillOf(mode);
   const overrides = options.promptOverrides ?? {};
@@ -107,6 +113,7 @@ export function buildSystemPrompt(
     parts.push(`## 此前对话摘要\n${summary.trim()}\n${overrides.summary ?? SUMMARY_PROMPT_NOTE}`);
   }
   if (options.planMode === true) parts.push(overrides.plan ?? PLAN_POLICY);
+  parts.push(vectorToolsPromptGuidance(options.vectorToolsEnabled === true));
   parts.push(webToolsPromptGuidance(options.webToolsEnabled === true, overrides.web));
   return parts.filter((part) => part !== '').join('\n\n');
 }
@@ -128,6 +135,10 @@ export interface TurnContextInput {
   skills?: readonly Skill[];
   /** 本轮是否已注册联网搜索工具；仅启用时在当前任务卡加入联网指引。 */
   webToolsEnabled?: boolean;
+  /** 本轮是否已注册向量检索工具；仅启用时在当前任务卡加入向量指引。 */
+  vectorToolsEnabled?: boolean;
+  /** 本轮 MCP 工具清单与连接失败提示；未启用或无错误时为空。 */
+  mcpNotice?: string;
   /** 作者自定义的系统提示词段落；未设置的段回落默认文案。 */
   promptOverrides?: PromptOverrides;
   /** 作者手动固定的参考（章节号/设定卡 id/伏笔 id）。 */
@@ -198,6 +209,8 @@ function renderCurrentTask(
   planMode: boolean,
   webToolsEnabled: boolean,
   promptOverrides?: PromptOverrides,
+  vectorToolsEnabled = false,
+  mcpNotice = '',
 ): string[] {
   const customMode = mode !== null && promptOverrides?.[mode] !== undefined;
   const skillLine = mode === null
@@ -216,6 +229,9 @@ function renderCurrentTask(
   if (planMode && promptOverrides?.plan === undefined) {
     lines.push('计划模式生效：只读探索，用 exit_plan_mode 提交以 # 标题开头的完整计划并等待作者批准；批准前不要写入作品或执行计划。');
   }
+  if (mcpNotice.trim() !== '') lines.push(mcpNotice.trim());
+  const vectorGuidance = vectorToolsPromptGuidance(vectorToolsEnabled);
+  if (vectorGuidance !== '') lines.push(vectorGuidance);
   const webGuidance = webToolsPromptGuidance(webToolsEnabled, promptOverrides?.web);
   if (webGuidance !== '') lines.push(webGuidance);
   lines.push('</current_task>');
@@ -395,7 +411,14 @@ export function buildTurnContextWithManifest(input: TurnContextInput): BuiltTurn
   addSection(
     'current_task',
     '本轮任务卡',
-    renderCurrentTask(input.mode, input.planMode === true, input.webToolsEnabled === true, input.promptOverrides).join('\n'),
+    renderCurrentTask(
+      input.mode,
+      input.planMode === true,
+      input.webToolsEnabled === true,
+      input.promptOverrides,
+      input.vectorToolsEnabled === true,
+      input.mcpNotice,
+    ).join('\n'),
     '自动：每轮末尾的短任务卡（技能、优先级、计划模式）',
   );
   return { text: parts.join('\n\n'), sections, dropped: pins.dropped };

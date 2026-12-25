@@ -59,6 +59,11 @@ import {
 } from './skills.js';
 import { sessionModeLabel, skillAppliesToSessionMode } from './session-mode.js';
 import type { WorkspaceBinding } from './tools.js';
+import {
+  checkEntityDuplicateBeforeSave,
+  syncVectorToolIndex,
+  type VectorToolOptions,
+} from './vector-tool-bridge.js';
 import type {
   EntityKind,
   EntityStateEvent,
@@ -104,6 +109,7 @@ export interface KnowledgeToolOptions {
   mode: SessionMode | null;
   /** 子智能体等只读角色：把读写降为只读，不生成任何写工具。 */
   readOnly?: boolean;
+  vector?: VectorToolOptions;
 }
 
 function rejection(message: string): string {
@@ -205,7 +211,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
   });
 
   const saveEntityTool = tool({
-    description: `新建或更新当前作品的一张结构化设定卡。新建时不传 entityId，需要 kind 与 name；更新时传 entityId，只传要改的字段（未传字段保留原值）。已有设定写错、过期或重复时优先带 entityId 更新原卡，不要继续新建重复项；确属误记/重复不再需要的卡用 delete_entity 删除（先由作者解锁锁定卡）。kind：${ENTITY_KINDS.map((kind) => `${kind}=${ENTITY_KIND_LABELS[kind]}`).join(' / ')}。name 最多 ${ENTITY_NAME_MAX_CHARS} 字；aliases 为别名数组或“、”分隔字符串（最多 ${ENTITY_ALIAS_MAX_COUNT} 个）；summary 是一句话定位（最多 ${ENTITY_SUMMARY_MAX_CHARS} 字）；details 写清硬约束、说话/行动习惯、当前状态与变化（Markdown，最多 ${ENTITY_DETAILS_MAX_CHARS} 字）。同名/别名冲突会被拒绝，不会覆盖旧卡。`,
+    description: `新建或更新当前作品的一张结构化设定卡。新建时不传 entityId，需要 kind 与 name；更新时传 entityId，只传要改的字段（未传字段保留原值）。已有设定写错、过期或重复时优先带 entityId 更新原卡，不要继续新建重复项；确属误记/重复不再需要的卡用 delete_entity 删除（先由作者解锁锁定卡）。kind：${ENTITY_KINDS.map((kind) => `${kind}=${ENTITY_KIND_LABELS[kind]}`).join(' / ')}。name 最多 ${ENTITY_NAME_MAX_CHARS} 字；aliases 为别名数组或“、”分隔字符串（最多 ${ENTITY_ALIAS_MAX_COUNT} 个）；summary 是一句话定位（最多 ${ENTITY_SUMMARY_MAX_CHARS} 字）；details 写清硬约束、说话/行动习惯、当前状态与变化（Markdown，最多 ${ENTITY_DETAILS_MAX_CHARS} 字）。同名/别名冲突会被拒绝，不会覆盖旧卡；启用向量插件时，新建高相似设定会先拒绝并列出候选，核对后更新原卡；确属不同对象才传 confirmDistinct: true。`,
     inputSchema: z.object({
       entityId: z.string().optional().describe('已有设定 id；新建时不传'),
       kind: z.enum(ENTITY_KINDS as unknown as [EntityKind, ...EntityKind[]]).optional().describe('设定类型；新建时必填'),
@@ -213,8 +219,9 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
       aliases: z.union([z.string().max(500), z.array(z.string().max(200)).max(30)]).optional().describe('别名，可传数组或用顿号/逗号分隔的字符串'),
       summary: z.string().max(1_000).optional().describe('一句话摘要/定位'),
       details: z.string().max(30_000).optional().describe('完整设定详情（Markdown）'),
+      confirmDistinct: z.boolean().optional().describe('仅新建高相似设定并已用 get_entity 核对确属不同对象时传 true'),
     }),
-    execute: async ({ entityId, kind, name, aliases, summary, details }) => {
+    execute: async ({ entityId, kind, name, aliases, summary, details, confirmDistinct }) => {
       const refusal = planRefusal(binding);
       if (refusal !== null) return refusal;
       const workId = await currentWorkId();
@@ -258,6 +265,23 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
           `已有设定 [${ENTITY_KIND_LABELS[conflict.kind]}] ${conflict.name}（id: ${conflict.id}）使用相同名称或别名；请用 entityId 更新它，或换一个不冲突的名称`,
         );
       }
+      let duplicateNote = '';
+      if (existing === null && confirmDistinct !== true) {
+        const duplicate = await checkEntityDuplicateBeforeSave(
+          repo,
+          workId,
+          {
+            kind: checked.value.kind,
+            name: checked.value.name,
+            aliases: checked.value.aliases,
+            summary: checked.value.summary,
+            details: checked.value.details,
+          },
+          options.vector,
+        );
+        if (duplicate.blockedMessage !== null) return duplicate.blockedMessage;
+        duplicateNote = duplicate.note;
+      }
       const entity: WorkEntity = {
         id: existing?.id ?? newId('entity'),
         workId,
@@ -274,7 +298,8 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
         data: { entityId: entity.id, kind: entity.kind, name: entity.name },
       });
       const verb = existing === null ? '已新建设定卡' : '已更新设定卡';
-      return `${verb} [${ENTITY_KIND_LABELS[entity.kind]}] ${entity.name}（id: ${entity.id}）。摘要：${entity.summary === '' ? '（暂无）' : entity.summary}；详情 ${entityCharCount(entity.details)} 字${entity.aliases.length > 0 ? `；别名：${entity.aliases.join('、')}` : ''}。`;
+      const vectorNote = await syncVectorToolIndex(repo, workId, options.vector);
+      return `${verb} [${ENTITY_KIND_LABELS[entity.kind]}] ${entity.name}（id: ${entity.id}）。摘要：${entity.summary === '' ? '（暂无）' : entity.summary}；详情 ${entityCharCount(entity.details)} 字${entity.aliases.length > 0 ? `；别名：${entity.aliases.join('、')}` : ''}。${duplicateNote}${vectorNote}`;
     },
   });
 
@@ -348,7 +373,7 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
         },
       });
       const view = entityStateAsOf(updated);
-      return `已记录状态事件（${target.name} · 第 ${event.chapter} 章 · ${ENTITY_STATE_MODE_LABELS[event.mode]}）：${event.content}。最新推导状态：${view.activeFacts.join('；') || '（无生效事实）'}。`;
+      return `已记录状态事件（${target.name} · 第 ${event.chapter} 章 · ${ENTITY_STATE_MODE_LABELS[event.mode]}）：${event.content}。最新推导状态：${view.activeFacts.join('；') || '（无生效事实）'}。${await syncVectorToolIndex(repo, workId, options.vector)}`;
     },
   });
 
@@ -407,7 +432,9 @@ export function createKnowledgeTools(options: KnowledgeToolOptions) {
       if (refusal !== null) return refusal;
       const workId = await currentWorkId();
       if (workId === null) return workRefusal();
-      return (await deleteEntityRecord(repo, workId, entityId)).message;
+      const result = await deleteEntityRecord(repo, workId, entityId);
+      if (!result.ok) return result.message;
+      return `${result.message}${await syncVectorToolIndex(repo, workId, options.vector)}`;
     },
   });
 

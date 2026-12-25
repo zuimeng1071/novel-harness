@@ -49,6 +49,12 @@ import { rollbackChapterSnapshot } from './snapshot-actions.js';
 import { deleteDocumentByPath, editDocumentText } from './document-actions.js';
 import { ToolRefusalError } from './tool-errors.js';
 import {
+  chapterDuplicateNote,
+  syncVectorToolIndex,
+  type VectorToolOptions,
+} from './vector-tool-bridge.js';
+import { chapterNumberOfSummaryDoc } from './vector-index.js';
+import {
   buildStoryContext,
   chapterPath,
   chapterOutlinePath,
@@ -108,6 +114,7 @@ export const WRITING_TOOL_LABELS: Readonly<Record<string, string>> = {
   record_entity_state: '记录设定状态',
   set_entity_lock: '锁定设定卡',
   search_work: '全书检索',
+  semantic_search: '语义检索',
   list_chapter_snapshots: '查看正文快照',
   diff_chapter_snapshot: '对比正文快照',
   rollback_chapter: '回滚正文快照',
@@ -130,6 +137,14 @@ export const WRITING_TOOL_LABELS: Readonly<Record<string, string>> = {
   read_skill_file: '读取 Skill 资源',
 };
 
+/** 工具执行步骤的展示名：内置/内置插件按映射，MCP 外部工具显示服务器与原名。 */
+export function toolDisplayLabel(name: string): string {
+  const known = WRITING_TOOL_LABELS[name];
+  if (known !== undefined) return known;
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  return mcp === null ? name : `MCP ${mcp[1]} · ${mcp[2]}`;
+}
+
 /** 一次对话运行期间的可变绑定：工具可新建/切换作品，下一个工具调用立刻生效。 */
 export interface WorkspaceBinding {
   workspaceId: string | null;
@@ -145,6 +160,7 @@ export function createWritingTools(
   repo: HarnessRepository,
   sessionId: string,
   binding: WorkspaceBinding,
+  vector?: VectorToolOptions,
 ) {
   function planModeRefusal(): string | null {
     return binding.planModeActive === true
@@ -761,7 +777,7 @@ export function createWritingTools(
         const protectedCount = protectedTerms.filter(
           (term) => term !== '' && current.content.includes(term),
         ).length;
-        return `已应用去 AI 味改写第 ${chapterNo} 章《${title}》：${current.path}；字数 ${result.originalChars}→${result.revisedChars}（${(result.ratio * 100).toFixed(2)}%）；数字事实 ${numberCount} 处一致，受保护称谓 ${protectedCount} 个保留${cleanFacts.length > 0 ? `，指定事实 ${cleanFacts.length} 项逐字保留` : ''}，章末钩子保持不变。改写前已自动留快照 ${snapshot.id}（可用 diff_chapter_snapshot 查看差异，或用 rollback_chapter 回滚）；事件日志已记录。`;
+        return `已应用去 AI 味改写第 ${chapterNo} 章《${title}》：${current.path}；字数 ${result.originalChars}→${result.revisedChars}（${(result.ratio * 100).toFixed(2)}%）；数字事实 ${numberCount} 处一致，受保护称谓 ${protectedCount} 个保留${cleanFacts.length > 0 ? `，指定事实 ${cleanFacts.length} 项逐字保留` : ''}，章末钩子保持不变。改写前已自动留快照 ${snapshot.id}（可用 diff_chapter_snapshot 查看差异，或用 rollback_chapter 回滚）；事件日志已记录。${await syncVectorToolIndex(repo, workId, vector)}`;
       },
     }),
 
@@ -783,16 +799,21 @@ export function createWritingTools(
           }
           const saved = await saveDocument(path, content);
           const savedChapterNo = chapterNumberFromPath(saved.path);
+          const summaryChapterNo = chapterNumberOfSummaryDoc(saved.path);
+          const workId = await workspaceId();
           if (savedChapterNo !== null) {
-            const workId = await workspaceId();
             await appendWorkEvent(repo, {
               workId,
               type: 'chapter_saved',
               summary: `通过文档写入保存章节 ${saved.path}（${countChars(saved.content)} 字）`,
               data: { path: saved.path, chapterNo: savedChapterNo, chars: countChars(saved.content) },
             });
+            return `已保存 ${saved.path}（${countChars(saved.content)} 字，整篇覆盖）。${await chapterDuplicateNote(repo, workId, savedChapterNo, vector)}`;
           }
-      return `已保存 ${saved.path}（${countChars(saved.content)} 字，整篇覆盖）。`;
+          if (summaryChapterNo !== null) {
+            return `已保存 ${saved.path}（${countChars(saved.content)} 字，整篇覆盖）。${await chapterDuplicateNote(repo, workId, summaryChapterNo, vector)}`;
+          }
+          return `已保存 ${saved.path}（${countChars(saved.content)} 字，整篇覆盖）。${await syncVectorToolIndex(repo, workId, vector)}`;
       },
     }),
 
@@ -808,7 +829,17 @@ export function createWritingTools(
         const refusal = planModeRefusal();
         if (refusal !== null) return refusal;
         const workId = await workspaceId();
-        return (await editDocumentText(repo, workId, { path, oldText, newText })).message;
+        const result = await editDocumentText(repo, workId, { path, oldText, newText });
+        if (!result.ok) return result.message;
+        const normalizedPath = normalizeDocumentPathOrRefuse(path);
+        const chapterNo = chapterNumberFromPath(normalizedPath);
+        const summaryChapterNo = chapterNumberOfSummaryDoc(normalizedPath);
+        const vectorNote = chapterNo !== null
+          ? await chapterDuplicateNote(repo, workId, chapterNo, vector)
+          : summaryChapterNo !== null
+            ? await chapterDuplicateNote(repo, workId, summaryChapterNo, vector)
+            : await syncVectorToolIndex(repo, workId, vector);
+        return `${result.message}${vectorNote}`;
       },
     }),
 
@@ -822,7 +853,9 @@ export function createWritingTools(
         const refusal = planModeRefusal();
         if (refusal !== null) return refusal;
         const workId = await workspaceId();
-        return (await deleteDocumentByPath(repo, workId, path)).message;
+        const result = await deleteDocumentByPath(repo, workId, path);
+        if (!result.ok) return result.message;
+        return `${result.message}${await syncVectorToolIndex(repo, workId, vector)}`;
       },
     }),
 
@@ -1051,7 +1084,7 @@ export function createWritingTools(
           snapshotIds.length === 0
             ? ''
             : `；覆盖前的旧稿已自动存为快照 ${snapshotIds.join('、')}（可用 diff_chapter_snapshot 查看差异）`;
-        return `已保存第 ${chapterNo} 章《${cleanTitle}》到 ${path}（${countChars(body)} 字）${memoryNote}${snapshotNote}。`;
+        return `已保存第 ${chapterNo} 章《${cleanTitle}》到 ${path}（${countChars(body)} 字）${memoryNote}${snapshotNote}。${await chapterDuplicateNote(repo, id, chapterNo, vector)}`;
       },
     }),
 

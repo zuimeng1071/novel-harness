@@ -9,6 +9,7 @@ import {
   PROMPT_PARTS,
   type PromptOverrides,
 } from '../core/prompt-settings.js';
+import { normalizeMcpSettings, type McpSettings } from '../core/mcp-settings.js';
 import type { ConfirmDialogOptions } from './dialog-service.js';
 import { comparablePluginSettings, type PluginSettingsMap } from './plugins/registry.js';
 
@@ -62,6 +63,11 @@ export function isPromptOverridesDirty(draft: PromptOverrides, baseline: PromptO
   const fingerprint = (overrides: PromptOverrides): string =>
     JSON.stringify(PROMPT_PARTS.map((part) => normalizePromptText(effectivePromptText(part.key, overrides))));
   return fingerprint(draft) !== fingerprint(baseline);
+}
+
+/** MCP 服务器草稿是否与已保存值有差异（按归一化后的服务器列表比较）。 */
+export function isMcpSettingsDirty(draft: McpSettings, baseline: McpSettings): boolean {
+  return JSON.stringify(normalizeMcpSettings(draft)) !== JSON.stringify(normalizeMcpSettings(baseline));
 }
 
 export interface SkillDraftComparable {

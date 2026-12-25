@@ -16,6 +16,7 @@ import type {
   StoredDocument,
   StoredMessage,
   TodoItem,
+  VectorRecord,
   Work,
   WorkEvent,
   WorkEntity,
@@ -118,6 +119,9 @@ export interface HarnessRepository {
   getDocument(workspaceId: string, path: string): Promise<StoredDocument | null>;
   putDocument(document: StoredDocument): Promise<void>;
   deleteDocument(workspaceId: string, path: string): Promise<void>;
+  /** 作品级向量索引：按 workId 隔离；整表替换时同时清理陈旧来源。 */
+  listVectorRecords(workId: string): Promise<VectorRecord[]>;
+  replaceVectorRecords(workId: string, records: readonly VectorRecord[]): Promise<void>;
 
   /** 会话附件：正文存本机；list 只返回元数据供上下文索引与读取选择。 */
   putAttachment(attachment: StoredAttachment): Promise<void>;

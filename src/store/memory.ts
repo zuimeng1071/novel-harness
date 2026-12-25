@@ -12,6 +12,7 @@ import type {
   StoredAttachment,
   StoredDocument,
   StoredMessage,
+  VectorRecord,
   Work,
   WorkEvent,
   WorkEntity,
@@ -109,6 +110,7 @@ export function createMemoryRepository(seed?: {
   const chapterSnapshots = new Map<string, ChapterSnapshot>();
   const workEvents = new Map<string, WorkEvent>();
   const reviewAnnotations = new Map<string, ReviewAnnotation>();
+  const vectorRecords = new Map<string, VectorRecord>();
   const skills = new Map<string, Skill>();
   let settings: ModelSettings = normalizeModelSettings(seed?.settings);
   let modelCatalog: ModelCatalog | null =
@@ -264,6 +266,9 @@ export function createMemoryRepository(seed?: {
       for (const [key, annotation] of reviewAnnotations) {
         if (annotation.workId === id) reviewAnnotations.delete(key);
       }
+      for (const [key, record] of vectorRecords) {
+        if (record.workId === id) vectorRecords.delete(key);
+      }
       for (const session of sessions.values()) {
         if (session.workspaceId === id) session.workspaceId = null;
       }
@@ -317,6 +322,20 @@ export function createMemoryRepository(seed?: {
     },
     async deleteDocument(workspaceId, path) {
       documents.delete(docKey(workspaceId, path));
+    },
+    async listVectorRecords(workId) {
+      return [...vectorRecords.values()]
+        .filter((record) => record.workId === workId)
+        .map((record) => ({ ...record, embedding: [...record.embedding] }));
+    },
+    async replaceVectorRecords(workId, records) {
+      for (const [key, record] of vectorRecords) {
+        if (record.workId === workId) vectorRecords.delete(key);
+      }
+      for (const record of records) {
+        if (record.workId !== workId) continue;
+        vectorRecords.set(record.id, { ...record, embedding: [...record.embedding] });
+      }
     },
 
     async putAttachment(attachment) {
@@ -522,6 +541,7 @@ export function createMemoryRepository(seed?: {
       chapterSnapshots.clear();
       workEvents.clear();
       reviewAnnotations.clear();
+      vectorRecords.clear();
       skills.clear();
       settings = normalizeModelSettings(seed?.settings);
       modelCatalog = seed?.catalog === undefined ? null : normalizeModelCatalog(seed.catalog);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { HarnessRepository } from '../core/repository.js';
 import type {
   ChapterSnapshot,
@@ -42,7 +42,7 @@ import {
   REVIEW_STATUS_LABELS,
   REVIEW_TYPE_LABELS,
 } from '../core/review.js';
-import { IconChevronDown, IconClose, IconPlus, IconTrash } from './icons.js';
+import { IconChevronDown, IconClose, IconPlus, IconRefresh, IconTrash } from './icons.js';
 import { BACK_PRIORITY_WORKSPACE, useBackLayer } from './back-navigation.js';
 import { InfoTip } from './InfoTip.js';
 import { Pager } from './Pager.js';
@@ -54,6 +54,7 @@ import { newDocumentPromptRequest } from './input-dialog-requests.js';
 import { useModalFocus } from './modal-focus.js';
 import { nextTabIndexForKey } from './tabs.js';
 import { toggledSetMember, withoutSetMember } from './collection-utils.js';
+import { loadWorkspaceDetails, type WorkspaceRefreshResult } from './workspace-refresh.js';
 
 interface WorkspacePanelProps {
   open: boolean;
@@ -65,6 +66,7 @@ interface WorkspacePanelProps {
   onSessionUpdated?: () => Promise<void> | void;
   onClose: () => void;
   onChanged: (documents: StoredDocument[]) => void;
+  onRefresh: () => Promise<WorkspaceRefreshResult>;
 }
 
 type WorkspaceTab = 'docs' | 'entities' | 'foreshadows' | 'review' | 'context';
@@ -99,6 +101,7 @@ const CONTEXT_SUB_TABS: ReadonlyArray<{ id: ContextSubTab; label: string }> = [
   { id: 'foreshadows', label: '固定伏笔' },
   { id: 'manifest', label: '本轮清单' },
 ];
+const REFRESH_NOTICE_TIMEOUT_MS = 2600;
 
 const ENTITY_KIND_RANK = new Map(ENTITY_KINDS.map((kind, index) => [kind, index]));
 
@@ -156,6 +159,31 @@ function entityKindCounts(entities: readonly WorkEntity[]): Record<EntityKind, n
   return counts;
 }
 
+interface FeedbackBannerProps {
+  kind: 'success' | 'error';
+  text: string;
+  closeLabel: string;
+  onClose: () => void;
+  action?: ReactNode;
+}
+
+function FeedbackBanner({ kind, text, closeLabel, onClose, action }: FeedbackBannerProps) {
+  return (
+    <div
+      className={`workspace__export-feedback workspace__export-feedback--${kind}`}
+      role={kind === 'error' ? 'alert' : 'status'}
+    >
+      <span className="workspace__export-feedback-text">{text}</span>
+      <span className="workspace__export-feedback-actions">
+        {action}
+        <button type="button" className="workspace__export-feedback-close" aria-label={closeLabel} onClick={onClose}>
+          <IconClose size={13} />
+        </button>
+      </span>
+    </div>
+  );
+}
+
 export function WorkspacePanel({
   open,
   workspaceId,
@@ -163,9 +191,10 @@ export function WorkspacePanel({
   documents,
   repo,
     session,
-    onSessionUpdated,
+  onSessionUpdated,
   onClose,
   onChanged,
+  onRefresh,
 }: WorkspacePanelProps) {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -219,9 +248,17 @@ export function WorkspacePanel({
   const [pins, setPins] = useState<ContextPins>(() => normalizeContextPins(session?.contextPins));
   const [pinSaving, setPinSaving] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNotice, setRefreshNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
   const closingRef = useRef(false);
+  const refreshAttemptRef = useRef(0);
+  const refreshBusyRef = useRef(false);
+  const sessionIdRef = useRef<string | undefined>(session?.id);
+  sessionIdRef.current = session?.id;
   const dirty = draft !== baseline;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
   const requestClosePanel = (): void => {
     if (saving || closingRef.current) return;
     if (!dirty) {
@@ -232,7 +269,10 @@ export function WorkspacePanel({
     void appDialogs
       .confirm(discardDraftRequest('文档'))
       .then((confirmed) => {
-        if (confirmed) onClose();
+        if (!confirmed) return;
+        setDraft(baseline);
+        setBaseline(baseline);
+        onClose();
       })
       .finally(() => {
         closingRef.current = false;
@@ -248,7 +288,113 @@ export function WorkspacePanel({
     setPinError(null);
   }, [session?.id, sessionPinsKey]);
 
-  const selected = documents.find((doc) => doc.path === selectedPath) ?? documents[0] ?? null;
+  const selectedDocRef = useRef<StoredDocument | null>(null);
+  const matchedSelected = documents.find((doc) => doc.path === selectedPath) ?? null;
+  const preservedSelected =
+    dirty && selectedPath !== null && matchedSelected === null && selectedDocRef.current?.path === selectedPath
+      ? selectedDocRef.current
+      : null;
+  const selected = matchedSelected ?? preservedSelected ?? documents[0] ?? null;
+  if (matchedSelected !== null) selectedDocRef.current = matchedSelected;
+  const orphanedDraft = dirty && selectedPath !== null && documents.every((doc) => doc.path !== selectedPath);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+
+  const performRefresh = useCallback(
+    async (reason: 'open' | 'manual' | 'focus'): Promise<void> => {
+      if (refreshBusyRef.current) return;
+      if (reason !== 'manual' && dirtyRef.current) return;
+      let discardedDraft = false;
+      if (reason === 'manual' && dirtyRef.current) {
+        const confirmed = await appDialogs.confirm(discardDraftRequest('文档'));
+        if (!confirmed) return;
+        discardedDraft = true;
+      }
+      const attempt = ++refreshAttemptRef.current;
+      const sessionId = sessionIdRef.current;
+      refreshBusyRef.current = true;
+      setRefreshing(true);
+      if (reason === 'manual') setRefreshNotice(null);
+      try {
+        let result = await onRefresh();
+        if (attempt !== refreshAttemptRef.current || sessionIdRef.current !== sessionId) return;
+        if (result.applied === false) {
+          result = await onRefresh();
+        }
+        if (attempt !== refreshAttemptRef.current || sessionIdRef.current !== sessionId) return;
+        if (result.applied === false) {
+          if (reason !== 'focus') {
+            setRefreshNotice({ kind: 'error', text: '刷新失败：作品数据正在更新，请稍后重试' });
+          }
+          return;
+        }
+        const details = await loadWorkspaceDetails(repo, result.workspaceId);
+        if (attempt !== refreshAttemptRef.current || sessionIdRef.current !== sessionId) return;
+        setEntities(details.entities);
+        setForeshadows(details.foreshadows);
+        setReviewAnnotations(details.annotations);
+        setReviewSnapshots(details.snapshots);
+        setReviewEvents(details.events);
+        setKnowledgeError(null);
+        if (discardedDraft) {
+          const currentContent = selectedRef.current?.content ?? '';
+          setDraft(currentContent);
+          setBaseline(currentContent);
+          dirtyRef.current = false;
+        }
+        if (reason === 'manual') setRefreshNotice({ kind: 'success', text: '已刷新作品数据' });
+      } catch (error) {
+        if (attempt === refreshAttemptRef.current && sessionIdRef.current === sessionId) {
+          setRefreshNotice({
+            kind: 'error',
+            text: `${reason === 'focus' ? '自动刷新失败' : '刷新失败'}：${error instanceof Error ? error.message : String(error)}`,
+          });
+        }
+      } finally {
+        if (attempt === refreshAttemptRef.current) {
+          refreshBusyRef.current = false;
+          setRefreshing(false);
+        }
+      }
+    },
+    [onRefresh, repo],
+  );
+
+  useEffect(() => {
+    if (open) return;
+    refreshAttemptRef.current += 1;
+    refreshBusyRef.current = false;
+    setRefreshing(false);
+    setRefreshNotice(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    setRefreshNotice(null);
+    void performRefresh('open');
+  }, [open, performRefresh]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const refreshOnReturn = (): void => {
+      void performRefresh('focus');
+    };
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') refreshOnReturn();
+    };
+    window.addEventListener('focus', refreshOnReturn);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', refreshOnReturn);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [open, performRefresh]);
+
+  useEffect(() => {
+    if (refreshNotice?.kind !== 'success') return undefined;
+    const timer = window.setTimeout(() => setRefreshNotice(null), REFRESH_NOTICE_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [refreshNotice]);
 
   // 切换作品时回到文档页并清掉上一部作品的实体展开状态。
   useEffect(() => {
@@ -744,6 +890,19 @@ export function WorkspacePanel({
             </h2>
           </div>
           <div className="workspace__header-actions">
+            <button
+              type="button"
+              className="icon-button icon-button--light workspace__refresh-button"
+              aria-label={refreshing ? '正在刷新作品数据' : '刷新作品数据'}
+              title={refreshing ? '正在刷新…' : '刷新作品数据'}
+              disabled={refreshing || saving}
+              onClick={() => void performRefresh('manual')}
+            >
+              <IconRefresh
+                size={17}
+                className={`workspace__refresh-icon${refreshing ? ' workspace__refresh-icon--spinning' : ''}`}
+              />
+            </button>
             <div className="workspace-export">
               <button
                 type="button"
@@ -783,34 +942,35 @@ export function WorkspacePanel({
           </div>
         </header>
 
+        {refreshNotice !== null && (
+          <FeedbackBanner
+            kind={refreshNotice.kind}
+            text={refreshNotice.text}
+            closeLabel="关闭刷新提示"
+            onClose={() => setRefreshNotice(null)}
+          />
+        )}
+
         {exportFeedback !== null && (
-          <div
-            className={`workspace__export-feedback workspace__export-feedback--${exportFeedback.kind}`}
-            role={exportFeedback.kind === 'error' ? 'alert' : 'status'}
-          >
-            <span className="workspace__export-feedback-text">{exportFeedback.text}</span>
-            <span className="workspace__export-feedback-actions">
-              {exportFeedback.kind === 'success' &&
-                exportFeedback.location !== undefined &&
-                window.__novelFiles?.openDownloadFolder !== undefined && (
-                  <button
-                    type="button"
-                    className="workspace__export-feedback-action"
-                    onClick={openExportFolder}
-                  >
-                    打开所在文件夹
-                  </button>
-                )}
-              <button
-                type="button"
-                className="workspace__export-feedback-close"
-                aria-label="关闭导出提示"
-                onClick={() => setExportFeedback(null)}
-              >
-                <IconClose size={13} />
-              </button>
-            </span>
-          </div>
+          <FeedbackBanner
+            kind={exportFeedback.kind}
+            text={exportFeedback.text}
+            closeLabel="关闭导出提示"
+            onClose={() => setExportFeedback(null)}
+            action={
+              exportFeedback.kind === 'success' &&
+              exportFeedback.location !== undefined &&
+              window.__novelFiles?.openDownloadFolder !== undefined ? (
+                <button
+                  type="button"
+                  className="workspace__export-feedback-action"
+                  onClick={openExportFolder}
+                >
+                  打开所在文件夹
+                </button>
+              ) : undefined
+            }
+          />
         )}
 
         <nav className="workspace-tabs" role="tablist" aria-label="作品视图">
@@ -1010,6 +1170,7 @@ export function WorkspacePanel({
                       </button>
                       {dirty && <span className="doc-flag doc-flag--dirty">未保存</span>}
                       {externallyChanged && <span className="doc-flag">内容已更新</span>}
+                      {orphanedDraft && <span className="doc-flag" role="status">原文档已移走，草稿已保留</span>}
                       {notice !== null && (
                         <span className="doc-flag" role="status" aria-live="polite">
                           {notice}

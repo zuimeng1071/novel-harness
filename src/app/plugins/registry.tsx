@@ -9,8 +9,17 @@ import {
   WEB_SEARCH_PLUGIN_ID,
   type WebSearchSettings,
 } from '../../core/web-search-settings.js';
-import { IconSearch } from '../icons.js';
+import { IconSearch, IconSpark } from '../icons.js';
 import { WebSearchPluginPanel } from './WebSearchPluginPanel.js';
+import { VectorSearchPluginPanel } from './VectorSearchPluginPanel.js';
+import {
+  isVectorEnabled,
+  normalizeVectorBaseUrl,
+  normalizeVectorSettings,
+  validateVectorSettings,
+  VECTOR_PLUGIN_ID,
+  type VectorSearchSettings,
+} from '../../core/vector-settings.js';
 
 /** 插件 id → 草稿 / 已保存配置；具体形状由各插件自己的 normalize 保证。 */
 export type PluginSettingsMap = Record<string, unknown>;
@@ -87,6 +96,25 @@ function webSearchComparable(config: WebSearchSettings): unknown {
   };
 }
 
+function vectorComparable(config: VectorSearchSettings): unknown {
+  const rawBaseUrl = typeof config.baseUrl === 'string' ? config.baseUrl.trim() : '';
+  let baseUrl = `invalid:${rawBaseUrl}`;
+  try {
+    baseUrl = normalizeVectorBaseUrl(rawBaseUrl);
+  } catch {
+    // 非法地址保留原文参与脏检查与保存校验
+  }
+  return {
+    provider: config.provider,
+    apiKey: typeof config.apiKey === 'string' ? config.apiKey.trim() : '',
+    baseUrl,
+    model: typeof config.model === 'string' ? config.model.trim() : '',
+    chapterThreshold: config.chapterThreshold,
+    entityThreshold: config.entityThreshold,
+    enabled: isVectorEnabled({ ...config, enabled: config.enabled === true }),
+  };
+}
+
 export const WEB_SEARCH_PLUGIN: RegisteredPlugin = definePlugin<WebSearchSettings>({
   id: WEB_SEARCH_PLUGIN_ID,
   name: '联网搜索',
@@ -100,8 +128,21 @@ export const WEB_SEARCH_PLUGIN: RegisteredPlugin = definePlugin<WebSearchSetting
   ConfigPanel: WebSearchPluginPanel,
 });
 
+export const VECTOR_SEARCH_PLUGIN: RegisteredPlugin = definePlugin<VectorSearchSettings>({
+  id: VECTOR_PLUGIN_ID,
+  name: '向量检索',
+  summary: '按语义检索设定与前文；新章节摘要与设定卡自动查重预警，供模型判断是否修改。',
+  Icon: IconSpark,
+  normalize: normalizeVectorSettings,
+  validate: (config) => validateVectorSettings(config),
+  isEnabled: (config) => isVectorEnabled(config),
+  setEnabled: (config, enabled) => ({ ...config, enabled }),
+  comparable: vectorComparable,
+  ConfigPanel: VectorSearchPluginPanel,
+});
+
 /** 内置插件注册表：后续新增插件只需在这里追加一项并实现自己的配置页组件。 */
-export const PLUGIN_DEFINITIONS: readonly RegisteredPlugin[] = [WEB_SEARCH_PLUGIN];
+export const PLUGIN_DEFINITIONS: readonly RegisteredPlugin[] = [WEB_SEARCH_PLUGIN, VECTOR_SEARCH_PLUGIN];
 
 /** 把任意草稿 / 已保存映射归一化成完整映射（缺项回落各插件默认配置）。 */
 export function normalizePluginSettings(raw: PluginSettingsMap | undefined): PluginSettingsMap {

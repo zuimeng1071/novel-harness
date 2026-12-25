@@ -45,10 +45,12 @@ import { EnumSelect } from './Select.js';
 import { SettingsParameters } from './SettingsParameters.js';
 import { SkillsSettings } from './SkillsSettings.js';
 import { SystemPromptsSettings } from './SystemPromptsSettings.js';
+import { McpSettings } from './McpSettings.js';
 import { AboutSettings } from './AboutSettings.js';
 import {
   discardDraftRequest,
   isPromptOverridesDirty,
+  isMcpSettingsDirty,
   isSettingsDirty,
 } from './dirty-state.js';
 import {
@@ -69,6 +71,11 @@ import {
   type PluginSettingsMap,
 } from './plugins/registry.js';
 import {
+  normalizeMcpSettings,
+  validateMcpSettings,
+  type McpSettings as McpSettingsConfig,
+} from '../core/mcp-settings.js';
+import {
   IconAlert,
   IconCheck,
   IconChevronDown,
@@ -77,6 +84,7 @@ import {
   IconEyeOff,
   IconFileText,
   IconInfo,
+  IconMcp,
   IconPlus,
   IconPlug,
   IconRefresh,
@@ -92,6 +100,8 @@ interface SettingsDialogProps {
   preferences: GenerationPreferences;
   /** 已保存的全局系统提示词覆盖项。 */
   promptOverrides?: PromptOverrides;
+  /** 已保存的 MCP 服务器配置。 */
+  mcpSettings?: McpSettingsConfig;
   repo: HarnessRepository | null;
   onClose: () => void;
   onSave: (
@@ -99,6 +109,7 @@ interface SettingsDialogProps {
     preferences: GenerationPreferences,
     pluginSettings?: PluginSettingsMap,
     promptOverrides?: PromptOverrides,
+    mcpSettings?: McpSettingsConfig,
   ) => Promise<void> | void;
   /** 当前已保存的插件配置映射；缺省时按各插件默认配置处理。 */
   pluginSettings?: PluginSettingsMap;
@@ -108,15 +119,17 @@ interface SettingsDialogProps {
 
 type TestState = { status: 'idle' | 'running' | 'success' | 'error'; message: string };
 type ModelField = 'name' | 'baseUrl' | 'apiKey' | 'headersJson';
-type SettingsTab = 'models' | 'parameters' | 'prompts' | 'plugins' | 'skills' | 'about';
+type SettingsTab = 'models' | 'parameters' | 'prompts' | 'plugins' | 'mcp' | 'skills' | 'about';
 
 const IDLE_TEST: TestState = { status: 'idle', message: '' };
 const NO_PROMPT_OVERRIDES: PromptOverrides = {};
+const NO_MCP_SETTINGS: McpSettingsConfig = { servers: [] };
 const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'models', label: '模型与连接' },
   { id: 'parameters', label: '参数' },
   { id: 'prompts', label: '系统提示词' },
   { id: 'plugins', label: '插件' },
+  { id: 'mcp', label: 'MCP' },
   { id: 'skills', label: 'Skills' },
   { id: 'about', label: '关于软件' },
 ];
@@ -126,6 +139,7 @@ function settingsTabIcon(id: SettingsTab) {
   if (id === 'parameters') return <IconSliders size={15} />;
   if (id === 'prompts') return <IconSpark size={15} />;
   if (id === 'plugins') return <IconPuzzle size={15} />;
+  if (id === 'mcp') return <IconMcp size={15} />;
   if (id === 'skills') return <IconFileText size={15} />;
   return <IconInfo size={15} />;
 }
@@ -718,12 +732,13 @@ function ModelsSection({
   );
 }
 
-/** 设置弹层：模型与连接、参数、联网搜索、Skills 与关于软件。 */
+/** 设置弹层：模型与连接、参数、系统提示词、插件、MCP、Skills 与关于软件。 */
 export function SettingsDialog({
   open,
   catalog,
   preferences,
   promptOverrides = NO_PROMPT_OVERRIDES,
+  mcpSettings = NO_MCP_SETTINGS,
   repo,
   onClose,
   onSave,
@@ -737,6 +752,10 @@ export function SettingsDialog({
   const [selectedPromptKey, setSelectedPromptKey] = useState<PromptPartKey>('base');
   const [draftPlugins, setDraftPlugins] = useState<PluginSettingsMap>(() =>
     normalizePluginSettings(pluginSettings),
+  );
+  const baselineMcpSettings = normalizeMcpSettings(mcpSettings);
+  const [draftMcpSettings, setDraftMcpSettings] = useState<McpSettingsConfig>(() =>
+    normalizeMcpSettings(mcpSettings),
   );
   const baselinePlugins = normalizePluginSettings(pluginSettings);
   const [activeTab, setActiveTab] = useState<SettingsTab>('models');
@@ -768,7 +787,8 @@ export function SettingsDialog({
     preferences,
     draftPlugins,
     baselinePlugins,
-  ) || isPromptOverridesDirty(draftPromptOverrides, baselinePromptOverrides);
+  ) || isPromptOverridesDirty(draftPromptOverrides, baselinePromptOverrides)
+    || isMcpSettingsDirty(draftMcpSettings, baselineMcpSettings);
   const requestClose = (): void => {
     if (saving || closingRef.current) return;
     if (!dirty) {
@@ -799,6 +819,7 @@ export function SettingsDialog({
     setDraftPromptOverrides({ ...normalizePromptOverrides(promptOverrides) });
     setSelectedPromptKey('base');
     setDraftPlugins(normalizePluginSettings(pluginSettings));
+    setDraftMcpSettings(normalizeMcpSettings(mcpSettings));
     setActiveTab('models');
     setSelectedId(catalog.activeConnectionId ?? fresh.connections[0]?.id ?? null);
     setShowKey(false);
@@ -813,7 +834,13 @@ export function SettingsDialog({
     skillModalOpenRef.current = false;
     closingRef.current = false;
     configVersionRef.current += 1;
-  }, [open, catalog, preferences, promptOverrides, pluginSettings]);
+  }, [open, catalog, preferences, promptOverrides, pluginSettings, mcpSettings]);
+
+  useEffect(() => {
+    if (!open) return;
+    const tab = document.getElementById(`settings-tab-${activeTab}`);
+    tab?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [open, activeTab]);
 
   if (!open) return null;
 
@@ -1099,8 +1126,15 @@ export function SettingsDialog({
       setSaveError(promptIssue.message);
       return;
     }
+    const mcpIssue = validateMcpSettings(draftMcpSettings);
+    if (mcpIssue.message !== null) {
+      setActiveTab('mcp');
+      setSaveError(mcpIssue.message);
+      return;
+    }
     const normalizedPreferences = normalizeGenerationPreferences(draftPreferences);
     const normalizedPromptOverrides = normalizePromptOverrides(draftPromptOverrides);
+    const normalizedMcpSettings = normalizeMcpSettings(draftMcpSettings);
     setSaving(true);
     try {
       await onSave(
@@ -1108,6 +1142,7 @@ export function SettingsDialog({
         normalizedPreferences,
         pluginPreparation.settings ?? undefined,
         normalizedPromptOverrides,
+        normalizedMcpSettings,
       );
       onClose();
     } catch (error) {
@@ -1257,6 +1292,15 @@ export function SettingsDialog({
             aria-labelledby="settings-tab-plugins"
           >
             <PluginsSettings values={draftPlugins} onChange={setDraftPlugins} />
+          </div>
+        ) : activeTab === 'mcp' ? (
+          <div
+            className="settings-plugins-scroll"
+            id="settings-panel-mcp"
+            role="tabpanel"
+            aria-labelledby="settings-tab-mcp"
+          >
+            <McpSettings value={draftMcpSettings} onChange={setDraftMcpSettings} />
           </div>
         ) : activeTab === 'skills' ? (
           <div

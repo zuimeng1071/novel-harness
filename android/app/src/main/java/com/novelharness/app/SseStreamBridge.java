@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -61,6 +62,7 @@ public final class SseStreamBridge {
 
     /** 流 id 由网页生成；限定字符与长度，避免被拿来拼奇怪的东西。 */
     private static final int MAX_STREAM_ID_LENGTH = 128;
+    private static final int MAX_BUFFERED_RESPONSE_BYTES = 4 * 1024 * 1024;
     private static final Pattern STREAM_ID_PATTERN =
         Pattern.compile("[A-Za-z0-9_-]{1," + MAX_STREAM_ID_LENGTH + "}");
 
@@ -140,6 +142,117 @@ public final class SseStreamBridge {
         }
     }
 
+    /**
+     * 通用缓冲请求：供 MCP、嵌入与设置页连接测试使用，保留真实 HTTP 状态码、响应头与正文。
+     * 完成后回调 {@code window.__novelRequestResult(requestId, payloadJson)}，其中 payloadJson 含
+     * status/statusText/headers/bodyBase64 或 error。
+     */
+    @JavascriptInterface
+    public void request(String requestId, String url, String method, String headersJson, String body) {
+        if (requestId == null || !STREAM_ID_PATTERN.matcher(requestId).matches()) {
+            return;
+        }
+        if (url == null || url.trim().isEmpty()) {
+            emitRequestError(requestId, "请求缺少 URL");
+            return;
+        }
+        Call call = new Call();
+        if (activeCalls.putIfAbsent(requestId, call) != null) {
+            emitRequestError(requestId, "请求 id 重复：" + requestId);
+            return;
+        }
+        Thread worker = new Thread(
+            () -> runRequest(requestId, call, url.trim(), method, headersJson, body),
+            "novel-harness-http-" + requestId
+        );
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void runRequest(
+        String requestId,
+        Call call,
+        String url,
+        String method,
+        String headersJson,
+        String body
+    ) {
+        try {
+            HttpURLConnection connection = openConnection(url, method, headersJson, body, false);
+            call.bind(connection);
+            if (call.isCancelled()) {
+                return;
+            }
+            int status = connection.getResponseCode();
+            String statusText = connection.getResponseMessage();
+            JSONObject responseHeaders = new JSONObject();
+            Map<String, List<String>> headerFields = connection.getHeaderFields();
+            if (headerFields != null) {
+                for (Map.Entry<String, List<String>> entry : headerFields.entrySet()) {
+                    String name = entry.getKey();
+                    if (name == null || entry.getValue() == null) {
+                        continue;
+                    }
+                    StringBuilder joined = new StringBuilder();
+                    for (String value : entry.getValue()) {
+                        if (value == null) {
+                            continue;
+                        }
+                        if (joined.length() > 0) {
+                            joined.append(", ");
+                        }
+                        joined.append(value);
+                    }
+                    responseHeaders.put(name, joined.toString());
+                }
+            }
+            InputStream raw = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+            byte[] bytes = raw == null ? new byte[0] : readLimited(raw);
+            if (call.isCancelled()) {
+                return;
+            }
+            JSONObject payload = new JSONObject();
+            payload.put("status", status);
+            payload.put("statusText", statusText == null ? "" : statusText);
+            payload.put("headers", responseHeaders);
+            payload.put("bodyBase64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+            emitRequestResult(requestId, payload.toString());
+        } catch (IOException error) {
+            if (!call.isCancelled()) {
+                emitRequestError(requestId, describe(error));
+            }
+        } catch (JSONException error) {
+            if (!call.isCancelled()) {
+                emitRequestError(requestId, "请求响应序列化失败：" + safeMessage(error));
+            }
+        } finally {
+            call.disconnect();
+            if (activeCalls.get(requestId) == call) {
+                activeCalls.remove(requestId);
+            }
+        }
+    }
+
+    private static byte[] readLimited(InputStream raw) throws IOException {
+        try (InputStream input = new BufferedInputStream(raw)) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8 * 1024];
+            int total = 0;
+            while (true) {
+                int read = input.read(buffer);
+                if (read < 0) {
+                    break;
+                }
+                if (total + read > MAX_BUFFERED_RESPONSE_BYTES) {
+                    throw new IOException("响应体超过 4MB 上限");
+                }
+                output.write(buffer, 0, read);
+                total += read;
+            }
+            return output.toByteArray();
+        }
+    }
+
     /** 工作线程主体：建连 → 逐块推 → done / error → 收尾。 */
     private void run(
         String streamId,
@@ -150,7 +263,7 @@ public final class SseStreamBridge {
         String body
     ) {
         try {
-            HttpURLConnection connection = openConnection(url, method, headersJson, body);
+            HttpURLConnection connection = openConnection(url, method, headersJson, body, true);
             call.bind(connection);
             if (call.isCancelled()) {
                 return;
@@ -234,7 +347,8 @@ public final class SseStreamBridge {
         String urlText,
         String method,
         String headersJson,
-        String body
+        String body,
+        boolean defaultSseAccept
     ) throws IOException, JSONException {
         URL url = new URL(urlText);
         String protocol = url.getProtocol();
@@ -248,7 +362,7 @@ public final class SseStreamBridge {
         connection.setDoInput(true);
         connection.setRequestMethod(normalizeMethod(method));
         applyHeaders(connection, headersJson);
-        if (connection.getRequestProperty("Accept") == null) {
+        if (defaultSseAccept && connection.getRequestProperty("Accept") == null) {
             connection.setRequestProperty("Accept", DEFAULT_ACCEPT);
         }
         if (body != null && !body.isEmpty()) {
@@ -305,6 +419,21 @@ public final class SseStreamBridge {
     private void emitError(String streamId, String message) {
         evaluate(CALLBACK_ERROR + " && " + CALLBACK_ERROR
             + "(" + jsString(streamId) + "," + jsString(message) + ")");
+    }
+
+    private void emitRequestResult(String requestId, String payloadJson) {
+        evaluate("window.__novelRequestResult && window.__novelRequestResult("
+            + jsString(requestId) + "," + jsString(payloadJson) + ")");
+    }
+
+    private void emitRequestError(String requestId, String message) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("error", message);
+            emitRequestResult(requestId, payload.toString());
+        } catch (JSONException error) {
+            emitRequestResult(requestId, "{\"error\":\"请求失败\"}");
+        }
     }
 
     /** `evaluateJavascript` 只能在主线程；Activity 已经关了就别再往 WebView 里塞脚本。 */

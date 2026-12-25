@@ -10,6 +10,9 @@ if (process.platform === 'win32') app.commandLine.appendSwitch('disable-gpu-sand
 const activeStreams = new Map();
 const STREAM_ID_PATTERN = /^[A-Za-z0-9_-]{1,96}$/;
 const MAX_ERROR_BODY_CHARS = 1600;
+const MAX_BUFFERED_RESPONSE_BYTES = 4 * 1024 * 1024;
+const BUFFERED_REQUEST_TIMEOUT_MS = 70_000;
+const BUFFERED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']);
 
 function sendTo(sender, channel, ...args) {
   try {
@@ -46,6 +49,76 @@ function validateRequest(request) {
   }
   const body = typeof request.body === 'string' ? request.body : '';
   return { id: request.id, url: url.toString(), method, headers, body };
+}
+
+function validateBufferedRequest(rawRequest) {
+  if (rawRequest === null || typeof rawRequest !== 'object') {
+    throw new Error('无效的通用请求');
+  }
+  if (typeof rawRequest.url !== 'string') throw new Error('缺少请求地址');
+  let url;
+  try {
+    url = new URL(rawRequest.url);
+  } catch {
+    throw new Error('无效的请求地址');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('请求地址只支持 http/https');
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new Error('请求地址不能包含账号或密码');
+  }
+  const method = typeof rawRequest.method === 'string' && rawRequest.method !== ''
+    ? rawRequest.method.toUpperCase()
+    : 'GET';
+  if (!BUFFERED_METHODS.has(method)) throw new Error('不支持的请求方法');
+  const headers = {};
+  if (rawRequest.headers !== null && typeof rawRequest.headers === 'object') {
+    for (const [key, value] of Object.entries(rawRequest.headers)) {
+      if (typeof value === 'string') headers[key] = value;
+    }
+  }
+  const body = typeof rawRequest.body === 'string' ? rawRequest.body : '';
+  return { url: url.toString(), method, headers, body };
+}
+
+/** 通用缓冲请求：用于 MCP/嵌入等需要真实状态码与响应头的非模型流式接口。 */
+async function handleBufferedRequest(rawRequest) {
+  const request = validateBufferedRequest(rawRequest);
+  let response;
+  try {
+    response = await fetch(request.url, {
+      method: request.method,
+      headers: request.headers,
+      body: request.body === '' || request.method === 'GET' || request.method === 'HEAD'
+        ? undefined
+        : request.body,
+      signal: AbortSignal.timeout(BUFFERED_REQUEST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+      throw new Error(`请求超时（${Math.round(BUFFERED_REQUEST_TIMEOUT_MS / 1000)} 秒）`);
+    }
+    throw new Error('网络请求失败');
+  }
+  const declaredLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BUFFERED_RESPONSE_BYTES) {
+    throw new Error('响应体过大，已拒绝读取');
+  }
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength > MAX_BUFFERED_RESPONSE_BYTES) {
+    throw new Error('响应体过大，已拒绝读取');
+  }
+  const headers = {};
+  response.headers.forEach((value, key) => {
+    headers[key] = value;
+  });
+  return {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+    body: new TextDecoder('utf-8').decode(buffer),
+  };
 }
 
 async function readErrorBody(response) {
@@ -136,6 +209,8 @@ ipcMain.on('model:cancel', (_event, id) => {
     activeStreams.delete(id);
   }
 });
+
+ipcMain.handle('net:request', (_event, request) => handleBufferedRequest(request));
 
 function createWindow() {
   const window = new BrowserWindow({

@@ -389,6 +389,28 @@ export interface StoredDocument {
   updatedAt: number;
 }
 
+export type VectorRecordKind = 'chunk' | 'summary' | 'entity';
+
+/** 作品级向量索引记录：按需重建，不参与作品导出。 */
+export interface VectorRecord {
+  id: string;
+  workId: string;
+  kind: VectorRecordKind;
+  /** 来源标识：doc:<path> / chapter:<no> / entity:<id>，同一来源可有多块 chunk。 */
+  sourceKey: string;
+  path?: string;
+  chapterNo?: number;
+  entityId?: string;
+  title: string;
+  text: string;
+  embedding: number[];
+  dims: number;
+  configKey: string;
+  contentHash: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface ModelSettings {
   baseUrl: string;
   apiKey: string;

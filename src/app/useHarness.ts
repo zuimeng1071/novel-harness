@@ -64,14 +64,26 @@ import type {
 } from '../core/types.js';
 import { summarizeSessionUsage } from '../core/usage.js';
 import { createIdbRepository, openHarnessDatabase } from '../store/db.js';
-import { resolvePlatformFetch } from '../platform/fetch.js';
+import { resolvePlatformFetch, resolvePlatformRequestFetch } from '../platform/fetch.js';
 import { seedBuiltinSkills } from '../core/skills.js';
 import { normalizeContextWindowTokens } from '../core/context-config.js';
+import { loadWorkspaceSnapshot, type WorkspaceRefreshResult } from './workspace-refresh.js';
 import {
   normalizeWebSearchSettings,
   WEB_SEARCH_PLUGIN_ID,
   type WebSearchSettings,
 } from '../core/web-search-settings.js';
+import {
+  normalizeVectorSettings,
+  VECTOR_PLUGIN_ID,
+  type VectorSearchSettings,
+} from '../core/vector-settings.js';
+import {
+  defaultMcpSettings,
+  MCP_SETTINGS_STORAGE_KEY,
+  normalizeMcpSettings,
+  type McpSettings,
+} from '../core/mcp-settings.js';
 import {
   loadPluginSettings,
   normalizePluginSettings,
@@ -136,6 +148,7 @@ export function useHarness() {
   /** 当前内存草稿（尚未落库）；落库或切换会话后置空。 */
   const draftSessionRef = useRef<Session | null>(null);
   const currentSessionRef = useRef<Session | null>(null);
+  const workspaceDataVersionRef = useRef(0);
 
   const [ready, setReady] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -150,6 +163,11 @@ export function useHarness() {
   );
   const webSearchRef = useRef<WebSearchSettings>(normalizeWebSearchSettings(undefined));
   webSearchRef.current = normalizeWebSearchSettings(pluginSettings[WEB_SEARCH_PLUGIN_ID]);
+  const vectorSearchRef = useRef<VectorSearchSettings>(normalizeVectorSettings(undefined));
+  vectorSearchRef.current = normalizeVectorSettings(pluginSettings[VECTOR_PLUGIN_ID]);
+  const [mcpSettings, setMcpSettings] = useState<McpSettings>(() => defaultMcpSettings());
+  const mcpSettingsRef = useRef<McpSettings>(mcpSettings);
+  mcpSettingsRef.current = mcpSettings;
   const [preferences, setPreferences] = useState<GenerationPreferences>(DEFAULT_GENERATION_PREFERENCES);
   const [promptOverrides, setPromptOverrides] = useState<PromptOverrides>({});
   const [running, setRunning] = useState(false);
@@ -413,7 +431,7 @@ export function useHarness() {
         repoRef.current = repo;
       await seedBuiltinSkills(repo);
         if (disposed) return;
-        const [list, storedSettings, storedWorks, storedCatalog, storedPreferences, storedPromptOverrides, storedPlugins] = await Promise.all([
+        const [list, storedSettings, storedWorks, storedCatalog, storedPreferences, storedPromptOverrides, storedPlugins, storedMcp] = await Promise.all([
           repo.listSessions(),
           repo.getSettings(),
           repo.listWorks(),
@@ -421,6 +439,7 @@ export function useHarness() {
           repo.getGenerationPreferences(),
           repo.getPromptOverrides(),
           loadPluginSettings(repo),
+          repo.getPluginSettings(MCP_SETTINGS_STORAGE_KEY),
         ]);
         if (disposed) return;
         const initialCatalog =
@@ -439,7 +458,9 @@ export function useHarness() {
         setPromptOverrides(normalizePromptOverrides(storedPromptOverrides));
         const normalizedPlugins = normalizePluginSettings(storedPlugins);
         webSearchRef.current = normalizeWebSearchSettings(normalizedPlugins[WEB_SEARCH_PLUGIN_ID]);
+        vectorSearchRef.current = normalizeVectorSettings(normalizedPlugins[VECTOR_PLUGIN_ID]);
         setPluginSettings(normalizedPlugins);
+        setMcpSettings(normalizeMcpSettings(storedMcp));
         setWorks(storedWorks);
         if (disposed) return;
         setSessions(list);
@@ -570,6 +591,7 @@ export function useHarness() {
         setCurrentSession((previous) => (previous === null ? null : { ...previous, workspaceId: workId }));
         await refreshSessions();
       }
+      workspaceDataVersionRef.current += 1;
       setDocuments(workId === null ? [] : await repo.listDocuments(workId));
       if (workId === null) setWorkspaceOpen(false);
     },
@@ -594,6 +616,7 @@ export function useHarness() {
         setCurrentSession((previous) => (previous === null ? null : { ...previous, workspaceId: work.id }));
         await refreshSessions();
       }
+      workspaceDataVersionRef.current += 1;
       setWorks(await repo.listWorks());
       setDocuments([]);
     },
@@ -606,6 +629,7 @@ export function useHarness() {
       if (repo === null || running) return;
       await repo.deleteWork(work.id);
       const [nextWorks, nextSessions] = await Promise.all([repo.listWorks(), repo.listSessions()]);
+      workspaceDataVersionRef.current += 1;
       setWorks(nextWorks);
       setSessions(nextSessions);
       const current = currentSessionRef.current;
@@ -786,10 +810,13 @@ export function useHarness() {
           userText: goalRoundPrompt(updatedGoal, roundNo),
           settings,
           webSearch: () => webSearchRef.current,
+          vectorSearch: () => vectorSearchRef.current,
+          mcpSettings: () => mcpSettingsRef.current,
           contextWindowTokens: activeContextWindowTokens,
           preferences,
           promptOverrides,
           fetchImpl: resolvePlatformFetch(),
+          requestFetchImpl: resolvePlatformRequestFetch(),
           signal: controller.signal,
           userMetadata: { goalRound: roundNo, goalRoundMax: updatedGoal.maxGoalRounds },
           onUpdate: (message) => {
@@ -842,6 +869,7 @@ export function useHarness() {
         syncGoalArming(base.goal, fresh.goal);
         setSessions(list);
         setCurrentSession(fresh);
+        workspaceDataVersionRef.current += 1;
         setDocuments(docs);
         setWorks(nextWorks);
         await mergeLatestForSession(repo, sessionId, { dropOptimistic: true, runToken });
@@ -982,11 +1010,14 @@ export function useHarness() {
           retryLastUser,
           settings,
           webSearch: () => webSearchRef.current,
+          vectorSearch: () => vectorSearchRef.current,
+          mcpSettings: () => mcpSettingsRef.current,
           contextWindowTokens: activeContextWindowTokens,
           preferences,
           promptOverrides,
           ...(metadata === undefined ? {} : { userMetadata: metadata }),
           fetchImpl: resolvePlatformFetch(),
+          requestFetchImpl: resolvePlatformRequestFetch(),
           signal: controller.signal,
           onUpdate: (message) => {
             publishLiveMessage(runToken, message);
@@ -1010,6 +1041,7 @@ export function useHarness() {
           armedGoalIdsRef.current.delete(fresh.goal.id);
         }
         syncGoalArming(session.goal, fresh?.goal);
+        workspaceDataVersionRef.current += 1;
         setDocuments(docs);
         setSessions(list);
         setCurrentSession(fresh);
@@ -1268,6 +1300,7 @@ export function useHarness() {
       nextPreferences: GenerationPreferences,
       nextPluginSettings?: PluginSettingsMap,
       nextPromptOverrides?: PromptOverrides,
+      nextMcpSettings?: McpSettings,
     ): Promise<void> => {
     const repo = repoRef.current;
     if (repo === null) return;
@@ -1276,9 +1309,11 @@ export function useHarness() {
     const normalizedPromptOverrides = normalizePromptOverrides(nextPromptOverrides ?? promptOverrides);
     const normalizedPlugins =
       nextPluginSettings === undefined ? undefined : normalizePluginSettings(nextPluginSettings);
+    const normalizedMcp = normalizeMcpSettings(nextMcpSettings ?? mcpSettingsRef.current);
     await repo.saveModelCatalog(normalized);
     await repo.saveGenerationPreferences(normalizedPreferences);
     await repo.savePromptOverrides(normalizedPromptOverrides);
+    await repo.savePluginSettings(MCP_SETTINGS_STORAGE_KEY, normalizedMcp);
     if (normalizedPlugins !== undefined) {
       await Promise.all(
         PLUGIN_DEFINITIONS.map((plugin) =>
@@ -1286,15 +1321,19 @@ export function useHarness() {
         ),
       );
       webSearchRef.current = normalizeWebSearchSettings(normalizedPlugins[WEB_SEARCH_PLUGIN_ID]);
+      vectorSearchRef.current = normalizeVectorSettings(normalizedPlugins[VECTOR_PLUGIN_ID]);
     }
     setCatalog(normalized);
     setSettings(resolveActiveModel(normalized)?.settings ?? null);
     setPreferences(normalizedPreferences);
     setPromptOverrides(normalizedPromptOverrides);
+    mcpSettingsRef.current = normalizedMcp;
+    setMcpSettings(normalizedMcp);
     if (normalizedPlugins !== undefined) setPluginSettings(normalizedPlugins);
   }, [promptOverrides]);
 
   const handleDocumentsChanged = useCallback((next: StoredDocument[]): void => {
+    workspaceDataVersionRef.current += 1;
     setDocuments(next);
   }, []);
   const refreshCurrentSession = useCallback(async (): Promise<void> => {
@@ -1303,9 +1342,34 @@ export function useHarness() {
     if (repo === null || id === undefined) return;
     if (draftSessionRef.current?.id === id) return;
     const fresh = await repo.getSession(id);
+    workspaceDataVersionRef.current += 1;
     setSessions(await repo.listSessions());
     setCurrentSession((previous) => (previous?.id === id ? fresh : previous));
   }, [currentSession?.id]);
+  const refreshWorkspaceData = useCallback(async (): Promise<WorkspaceRefreshResult> => {
+    const repo = repoRef.current;
+    const current = currentSessionRef.current;
+    if (repo === null || current === null) return { workspaceId: null, documents: [], applied: false };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const token = loadTokenRef.current;
+      const version = workspaceDataVersionRef.current;
+      const snapshot = await loadWorkspaceSnapshot(repo, current);
+      if (token !== loadTokenRef.current || currentSessionRef.current?.id !== current.id) {
+        return { workspaceId: snapshot.workspaceId, documents: snapshot.documents, applied: false };
+      }
+      if (version !== workspaceDataVersionRef.current) continue;
+      workspaceDataVersionRef.current += 1;
+      setWorks(snapshot.works);
+      setSessions(snapshot.sessions);
+      if (snapshot.session !== null) {
+        currentSessionRef.current = snapshot.session;
+        setCurrentSession((previous) => (previous?.id === current.id ? snapshot.session : previous));
+      }
+      setDocuments(snapshot.documents);
+      return { workspaceId: snapshot.workspaceId, documents: snapshot.documents, applied: true };
+    }
+    return { workspaceId: current.workspaceId, documents: [], applied: false };
+  }, []);
   const usageSummary = useMemo(
     () =>
       summarizeSessionUsage(messages, {
@@ -1345,6 +1409,7 @@ export function useHarness() {
     pluginSettings,
     preferences,
     promptOverrides,
+    mcpSettings,
     usageSummary,
     needsModelConfig: !modelConfigured,
     activeConnectionName:
@@ -1383,6 +1448,7 @@ export function useHarness() {
     stop,
     saveSettings,
     handleDocumentsChanged,
+    refreshWorkspaceData,
     refreshCurrentSession,
   };
 }

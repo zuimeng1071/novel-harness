@@ -9190,3 +9190,28 @@ body:has(.workspace-export__menu) .workspace {
   }
 }
 
+/* ── Workspace refresh ─────────────────────────────── */
+
+.workspace__refresh-button {
+  width: 30px;
+  height: 30px;
+}
+
+.workspace__refresh-button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.workspace__refresh-button:disabled:hover {
+  background: transparent;
+  color: var(--muted);
+}
+
+.workspace__refresh-button:focus-visible {
+  outline: 2px solid rgba(var(--accent-rgb), 0.55);
+  outline-offset: 1px;
+}
+
+.workspace__refresh-icon--spinning {
+  animation: spin 0.8s linear infinite;
+}

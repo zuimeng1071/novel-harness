@@ -22,6 +22,7 @@ import {
   normalizeWebSearchSettings,
   WEB_SEARCH_PLUGIN_ID,
 } from '../src/core/web-search-settings.js';
+import { VECTOR_PLUGIN_ID } from '../src/core/vector-settings.js';
 import { createMemoryRepository } from '../src/store/memory.js';
 
 const NOW = 100;
@@ -162,9 +163,10 @@ describe('web search plugin detail page', () => {
 });
 
 describe('plugin registry contract', () => {
-  it('registers exactly the built-in web search plugin for now', () => {
-    expect(PLUGIN_DEFINITIONS.map((plugin) => plugin.id)).toEqual([WEB_SEARCH_PLUGIN_ID]);
+  it('registers the built-in web search and vector search plugins', () => {
+    expect(PLUGIN_DEFINITIONS.map((plugin) => plugin.id)).toEqual([WEB_SEARCH_PLUGIN_ID, VECTOR_PLUGIN_ID]);
     expect(WEB_SEARCH_PLUGIN.name).toBe('联网搜索');
+    expect(PLUGIN_DEFINITIONS.find((plugin) => plugin.id === VECTOR_PLUGIN_ID)?.name).toBe('向量检索');
   });
 
   it('toggles the switch independently of the saved key and reports effective state', () => {
@@ -240,11 +242,13 @@ describe('plugin registry contract', () => {
       }),
     );
     expect(preparePluginSettingsForSave(raw)).toEqual({
-      settings: pluginsWith({
-        apiKey: 'sk-local',
-        baseUrl: 'https://gateway.example.com/proxy',
-        enabled: true,
-      }),
+      settings: normalizePluginSettings(
+        pluginsWith({
+          apiKey: 'sk-local',
+          baseUrl: 'https://gateway.example.com/proxy',
+          enabled: true,
+        }),
+      ),
       error: null,
       pluginId: null,
     });
@@ -263,7 +267,9 @@ describe('plugin registry contract', () => {
     expect(await loadPluginSettings(repo)).toEqual(emptyPlugins);
     await repo.savePluginSettings(WEB_SEARCH_PLUGIN_ID, normalizeWebSearchSettings({ apiKey: ' sk-r ', baseUrl: '', enabled: true }));
     expect(await loadPluginSettings(repo)).toEqual(
-      pluginsWith({ apiKey: 'sk-r', baseUrl: DEFAULT_WEB_SEARCH_BASE_URL, enabled: true }),
+      normalizePluginSettings(
+        pluginsWith({ apiKey: 'sk-r', baseUrl: DEFAULT_WEB_SEARCH_BASE_URL, enabled: true }),
+      ),
     );
   });
 });

@@ -1,4 +1,4 @@
-// 只暴露模型流式请求这一条窄桥。页面没有 Node、fs、ipcRenderer 的任意访问权。
+// 只暴露模型流式请求与保留状态/响应头的通用缓冲请求；页面没有 Node、fs、ipcRenderer 的任意访问权。
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('novelDesktop', {
@@ -22,5 +22,8 @@ contextBridge.exposeInMainWorld('novelDesktop', {
     const listener = (_event, id, message) => callback(id, message);
     ipcRenderer.on('model:error', listener);
     return () => ipcRenderer.removeListener('model:error', listener);
+  },
+  requestText(request) {
+    return ipcRenderer.invoke('net:request', request);
   },
 });

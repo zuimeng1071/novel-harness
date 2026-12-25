@@ -170,6 +170,7 @@ export function App() {
                 onSessionUpdated={h.refreshCurrentSession}
                 onClose={() => h.setWorkspaceOpen(false)}
                 onChanged={h.handleDocumentsChanged}
+                onRefresh={h.refreshWorkspaceData}
               />
             )}
           </>
@@ -181,6 +182,7 @@ export function App() {
         catalog={h.catalog}
         preferences={h.preferences}
         promptOverrides={h.promptOverrides}
+        mcpSettings={h.mcpSettings}
         repo={h.repo}
         onClose={() => h.setSettingsOpen(false)}
         onSave={h.saveSettings}

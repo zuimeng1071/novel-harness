@@ -1,5 +1,5 @@
 import { memo, useId, useState } from 'react';
-import { WRITING_TOOL_LABELS } from '../core/tools.js';
+import { toolDisplayLabel } from '../core/tools.js';
 import { renderMarkdown } from './markdown.js';
 import { authorFriendlyError, isUnboundWorkError } from './message-errors.js';
 import type { ChatMessage } from '../core/types.js';
@@ -78,7 +78,7 @@ function ToolStatusIcon({ info }: { info: ToolPartInfo }) {
 }
 
 function ToolStep({ info, onOpenWorkspace }: { info: ToolPartInfo; onOpenWorkspace?: () => void }) {
-  const label = WRITING_TOOL_LABELS[info.name] ?? info.name;
+  const label = toolDisplayLabel(info.name);
   const refused = isToolRefusal(info);
   const rawDetail =
     info.state === 'output-error' || info.state === 'output-denied'
@@ -199,7 +199,7 @@ function describeActiveStage(layout: AssistantTurnLayout, runStatus: string | nu
       if (member.kind === 'tool' && !isTerminalToolState(member.info.state)) activeTool = member.info;
     }
   }
-  if (activeTool !== null) return `正在执行「${WRITING_TOOL_LABELS[activeTool.name] ?? activeTool.name}」…`;
+  if (activeTool !== null) return `正在执行「${toolDisplayLabel(activeTool.name)}」…`;
   const last = layout.blocks[layout.blocks.length - 1];
   if (last?.kind === 'reply') return '正在写回复…';
   const lastGroup = layout.groups[layout.groups.length - 1];

@@ -1,4 +1,4 @@
-import 'fake-indexeddb/auto';
+﻿import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { appendWorkEvent } from '../src/core/events.js';
 import { createChapterSnapshot, diffText } from '../src/core/snapshots.js';
@@ -141,7 +141,7 @@ describe('snapshot and event repository persistence', () => {
     const name = `novel-harness-snapshots-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const db = await openHarnessDatabase(name);
     try {
-      expect(db.version).toBe(11);
+      expect(db.version).toBe(12);
       const repo = createIdbRepository(db);
       const work = await repo.createWork({ title: '长夜行' });
       const saved = snapshot({ workId: work.id, id: 'idb-snapshot' });

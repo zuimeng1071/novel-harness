@@ -26,6 +26,14 @@ import { createControlTools } from './control-tools.js';
 import { createKnowledgeTools, knowledgeAccessForMode } from './knowledge-tools.js';
 import { createWebTools } from './web-tools.js';
 import {
+  isVectorEnabled,
+  resolveVectorSettings,
+  type VectorSearchSettingsSource,
+} from './vector-settings.js';
+import { createVectorTools } from './vector-tools.js';
+import { createMcpTools } from './mcp-tools.js';
+import { normalizeMcpSettings, type McpSettings } from './mcp-settings.js';
+import {
   isWebSearchEnabled,
   normalizeWebSearchSettings,
   type WebSearchSettings,
@@ -95,6 +103,12 @@ export interface RunAgentTurnInput {
   userMetadata?: HarnessMessageMetadata;
   /** 独立的联网搜索配置；仅 API Key 非空时注册 web_search / web_fetch。 */
   webSearch?: WebSearchSettingsSource;
+  /** 向量检索插件配置；启用时注册 semantic_search 并给写入工具提供重复预警。 */
+  vectorSearch?: VectorSearchSettingsSource;
+  /** 设置 → MCP 里的服务器配置；本轮连接成功的外部工具会一起提供给模型。 */
+  mcpSettings?: McpSettings | (() => McpSettings);
+  /** 保留真实 HTTP 状态/响应头的平台请求实现（MCP、嵌入）；缺省复用 fetchImpl。 */
+  requestFetchImpl?: typeof fetch;
 }
 
 export interface RunAgentTurnResult {
@@ -402,7 +416,15 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     ...(input.signal === undefined ? {} : { signal: input.signal }),
     recentUserText,
   });
-  const writingTools = createWritingTools(repo, session.id, binding);
+  const vectorSearchSource = (): ReturnType<typeof resolveVectorSettings> => resolveVectorSettings(input.vectorSearch);
+  const vectorToolsEnabled = isVectorEnabled(vectorSearchSource());
+  const toolRequestFetch = input.requestFetchImpl ?? input.fetchImpl;
+  const vectorOptions = {
+    settings: vectorSearchSource,
+    ...(toolRequestFetch === undefined ? {} : { fetchImpl: toolRequestFetch }),
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  };
+  const writingTools = createWritingTools(repo, session.id, binding, vectorOptions);
   const controlTools = createControlTools({
     repo,
     sessionId: session.id,
@@ -415,12 +437,39 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     webSearch: webSearchSource,
     recentUserText,
   });
-  const knowledgeTools = createKnowledgeTools({ repo, sessionId: session.id, binding, mode: session.mode });
+  const knowledgeTools = createKnowledgeTools({
+    repo,
+    sessionId: session.id,
+    binding,
+    mode: session.mode,
+    vector: vectorOptions,
+  });
+  const vectorTools = createVectorTools({
+    repo,
+    binding,
+    settings: vectorSearchSource,
+    ...(toolRequestFetch === undefined ? {} : { fetchImpl: toolRequestFetch }),
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  });
+  const mcpSnapshot = normalizeMcpSettings(
+    typeof input.mcpSettings === 'function' ? input.mcpSettings() : input.mcpSettings,
+  );
+  const connectingMcp = mcpSnapshot.servers.some((server) => server.enabled);
+  if (connectingMcp) input.onStatus?.('正在连接 MCP 外部工具…');
+  const mcpResult = await createMcpTools({
+    settings: mcpSnapshot,
+    ...(toolRequestFetch === undefined ? {} : { fetchImpl: toolRequestFetch }),
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  });
+  if (connectingMcp) input.onStatus?.(null);
+  try {
   const tools = wrapToolExecutionErrors<HarnessTools>({
     ...writingTools,
     ...controlTools,
     ...knowledgeTools,
     ...webTools,
+    ...vectorTools,
+    ...mcpResult.tools,
   } as HarnessTools);
   const knowledgeAccess = knowledgeAccessForMode(session.mode);
   const pins = normalizeContextPins(session.contextPins);
@@ -440,6 +489,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   const system = buildSystemPrompt(session.mode, session.contextSummary, {
     planMode: session.planMode === true,
     webToolsEnabled,
+    vectorToolsEnabled,
     ...(input.promptOverrides === undefined ? {} : { promptOverrides: input.promptOverrides }),
   });
   // 旧轮次的工具调用/结果是体积最大且已落库的部分：发送前投影为纯对话文本（user 原文 + assistant 正文），
@@ -488,6 +538,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       latestChapter: latestChapterFromDocuments(docs),
       skills,
       webToolsEnabled,
+      vectorToolsEnabled,
+      ...(mcpResult.notice === '' ? {} : { mcpNotice: mcpResult.notice }),
       ...(input.promptOverrides === undefined ? {} : { promptOverrides: input.promptOverrides }),
     });
     const turnContext = builtContext.text;
@@ -617,4 +669,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     return { assistantMessage: message, error: null, aborted: true, title, retries };
   }
   return { assistantMessage: message, error, aborted: false, title, retries };
+  } finally {
+    await mcpResult.close();
+  }
 }

@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createDesktopFetch, type DesktopBridge, type StreamRequest } from '../src/platform/fetch.js';
+import {
+  createAndroidRequestFetch,
+  createDesktopFetch,
+  createDesktopRequestFetch,
+  type DesktopBridge,
+  type DesktopRequest,
+  type DesktopResponse,
+  type StreamRequest,
+} from '../src/platform/fetch.js';
 import { createRetryingFetch } from '../src/core/retrying-fetch.js';
 
 interface BridgeHarness {
@@ -137,5 +145,121 @@ describe('native stream fetch', () => {
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(harness.cancelled).toEqual([first.id]);
+  });
+});
+
+describe('native buffered request fetch', () => {
+  it('desktop bridge returns real status, headers and body for JSON or empty responses', async () => {
+    const requests: DesktopRequest[] = [];
+    const responses: DesktopResponse[] = [
+      { status: 401, statusText: 'Unauthorized', headers: { 'content-type': 'application/json' }, body: '{"error":"bad key"}' },
+      { status: 204, statusText: 'No Content', headers: { 'mcp-session-id': 'session-1' }, body: '' },
+    ];
+    const fetchImpl = createDesktopRequestFetch({
+      ...createBridgeHarness().bridge,
+      requestText: async (request) => {
+        requests.push(request);
+        return responses.shift()!;
+      },
+    });
+    const unauthorized = await fetchImpl('https://mcp.example/mcp', {
+      method: 'POST',
+      headers: { 'Mcp-Session-Id': 'old', 'X-Test': 'yes' },
+      body: '{"jsonrpc":"2.0"}',
+    });
+    expect(unauthorized.status).toBe(401);
+    expect(await unauthorized.text()).toBe('{"error":"bad key"}');
+    expect(requests[0]).toEqual({
+      url: 'https://mcp.example/mcp',
+      method: 'POST',
+      headers: { 'mcp-session-id': 'old', 'x-test': 'yes' },
+      body: '{"jsonrpc":"2.0"}',
+    });
+    const closed = await fetchImpl('https://mcp.example/mcp', { method: 'DELETE' });
+    expect(closed.status).toBe(204);
+    expect(closed.headers.get('mcp-session-id')).toBe('session-1');
+    expect(await closed.text()).toBe('');
+  });
+
+  it('desktop bridge rejects non-text request bodies and already aborted requests', async () => {
+    const fetchImpl = createDesktopRequestFetch({
+      ...createBridgeHarness().bridge,
+      requestText: async () => ({ status: 200, statusText: 'OK', headers: {}, body: '' }),
+    });
+    await expect(
+      fetchImpl('https://mcp.example/mcp', { method: 'POST', body: new Uint8Array([1]) }),
+    ).rejects.toThrow('只支持文本请求体');
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      fetchImpl('https://mcp.example/mcp', { method: 'POST', signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('android bridge preserves HTTP status, headers and base64 UTF-8 body', async () => {
+    const calls: Array<{ id: string; url: string; method: string; headersJson: string; body: string }> = [];
+    const stubWindow: Record<string, unknown> = {};
+    vi.stubGlobal('window', stubWindow);
+    try {
+      const body = '{"error":"中文"}';
+      const bytes = new TextEncoder().encode(body);
+      let binary = '';
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      const bodyBase64 = btoa(binary);
+      const fetchImpl = createAndroidRequestFetch({
+        start: () => undefined,
+        cancel: () => undefined,
+        request: (id, url, method, headersJson, requestBody) => {
+          calls.push({ id, url, method, headersJson, body: requestBody });
+          queueMicrotask(() => {
+            const callback = stubWindow.__novelRequestResult as (id: string, payload: string) => void;
+            callback(id, JSON.stringify({
+              status: 403,
+              statusText: 'Forbidden',
+              headers: { 'content-type': 'application/json', 'mcp-session-id': 'session-1' },
+              bodyBase64,
+            }));
+          });
+        },
+      });
+      const response = await fetchImpl('https://mcp.example/mcp', {
+        method: 'POST',
+        headers: { 'X-Test': 'yes' },
+        body: '{"jsonrpc":"2.0","id":1}',
+      });
+      expect(response.status).toBe(403);
+      expect(response.headers.get('mcp-session-id')).toBe('session-1');
+      expect(await response.text()).toBe(body);
+      expect(calls[0]).toMatchObject({
+        url: 'https://mcp.example/mcp',
+        method: 'POST',
+        headersJson: '{"x-test":"yes"}',
+        body: '{"jsonrpc":"2.0","id":1}',
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('android bridge surfaces native error payloads as rejected requests', async () => {
+    const stubWindow: Record<string, unknown> = {};
+    vi.stubGlobal('window', stubWindow);
+    try {
+      const fetchImpl = createAndroidRequestFetch({
+        start: () => undefined,
+        cancel: () => undefined,
+        request: (id) => {
+          queueMicrotask(() => {
+            const callback = stubWindow.__novelRequestResult as (id: string, payload: string) => void;
+            callback(id, JSON.stringify({ error: '请求超时（70 秒）' }));
+          });
+        },
+      });
+      await expect(fetchImpl('https://mcp.example/mcp', { method: 'POST', body: '{}' })).rejects.toThrow(
+        '请求超时',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

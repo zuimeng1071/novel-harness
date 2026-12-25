@@ -1,4 +1,4 @@
-import 'fake-indexeddb/auto';
+﻿import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
 import { describe, expect, it } from 'vitest';
 import { compactSessionContext } from '../src/core/compaction.js';
@@ -125,7 +125,7 @@ describe('message cursor pagination (memory + IndexedDB)', () => {
     old.close();
     const upgraded = await openHarnessDatabase(dbName);
     try {
-    expect(upgraded.version).toBe(11);
+    expect(upgraded.version).toBe(12);
       const repo = createIdbRepository(upgraded);
       const page = await repo.listMessagePage('s1', { limit: 1 });
       expect(page).toEqual({ messages: [stored('s1', 'old-2', 200)], hasMore: true });
