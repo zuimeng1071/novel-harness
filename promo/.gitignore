@@ -1,0 +1,8 @@
+node_modules/
+out/tmp/
+out/frames/
+out/*-frames/
+out/preview/
+out/stills/
+__pycache__/
+*.pyc

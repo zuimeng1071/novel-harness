@@ -1,0 +1,189 @@
+{
+  "runDate": "2026-12-18",
+  "workCreatedAt": "2026-12-18T17:08:12+08:00",
+  "verificationMode": "real desktop UI capture + real DeepSeek official API call",
+  "endpoint": "https://api.deepseek.com/v1",
+  "providerPreset": "DeepSeek 官方",
+  "model": "deepseek-v4-pro",
+  "availableModelsFromModelsEndpoint": [
+    "deepseek-flash",
+    "deepseek-v4-pro"
+  ],
+  "connectionTestObserved": {
+    "result": "连接成功",
+    "latencyMs": 397,
+    "modelsDiscovered": 2
+  },
+  "captureSetup": {
+    "ui": "Novel Harness frontend (Vite dev server, source at HEAD fe954dc)",
+    "browser": "Google Chrome 157 headless, CDP-driven",
+    "viewport": "1600x900 CSS px, DPR 2",
+    "rawScreencastFrames": 10119,
+    "wallSeconds": 239.023
+  },
+  "prompt": "新建一部长篇《长夜修灯人》，并写第一章《寄往明天的信》，约 1200 字。\n\n暴雨夜，修灯人陈渡在报废的路灯里拆出一封寄给十年后的信，收信地址正是他现在的住处。先不要揭晓真相，只埋下信、旧地址和一个反常细节，结尾留个钩子。\n\n文风克制、有画面感，句子短一点。请把正文存为第一章，并把陈渡、槐安巷、那封写给十年后的信记成设定卡；再记一条待回收伏笔。\n\n保存完成后，只简短告诉我保存结果。",
+  "toolChain": [
+    {
+      "step": 1,
+      "tool": "create_work",
+      "input": {
+        "title": "长夜修灯人"
+      },
+      "outputSummary": "已新建作品《长夜修灯人》（id: work-fb74d395-8912-4a4d-900b-068f5c5c1f44）并绑定到当前对话。现在可以往这个作品里写大纲、设定、章节了。"
+    },
+    {
+      "step": 2,
+      "tool": "load_skill",
+      "input": {
+        "name": "suspense"
+      },
+      "outputSummary": "<skill_content name=\"suspense\" title=\"悬疑冷峻\">\n# 文风 Skill：悬疑冷峻\n## 气氛与视角\n- 由外向内制造不安：先交代正常环境与可验证细节，再让其中一处不对；异常要具体（时间、数量、位置、称呼），不靠“恐怖”二字。\n- 采用受限视角：人物知道什么、误以为什么、读者比人物多知道或晚知道一点，信息差就是张力。\n- 冷峻克制：越靠近恐惧越简短，避免角色长篇尖叫与情绪说明。\n## 结构与公平线索\n- 每个异常至少留下一条可回看的线索（物件、时间点、证词矛盾、习惯），真相揭晓时能回指前文。\n- 红鲱鱼要有合理性；误导来自人物认知或刻意隐瞒，不是作者硬藏信息。\n- 悬念按小问题→小解答→更大问题推进；每章结束时留下一个具体的未解问题。\n## 对话与细节\n- 对话有问答错位、回避与重复；沉默和环境动作可以替代说话。\n- 用感官细节控制节奏：声音突然停了、"
+    },
+    {
+      "step": 3,
+      "tool": "write_chapter",
+      "input": {
+        "chapterNo": 1,
+        "title": "寄往明天的信",
+        "contentChars": 1275,
+        "contentPreview": "暴雨是后半夜落下来的。\n\n起先只是闷，天边滚过几声雷，像有人拖着铁皮箱子。陈渡从作业车里抬头看天，雨就下来了，又急又密，砸得车顶叮当响。他把暖风开到最大，前挡风玻璃还是蒙上一层白雾。这个点，城里没几盏灯是为他亮的。他早习惯了。夜班，雨天，一…"
+      },
+      "outputSummary": "已保存第 1 章《寄往明天的信》到 chapters/001-寄往明天的信.md（1220 字）。"
+    },
+    {
+      "step": 4,
+      "tool": "save_entity",
+      "input": {
+        "kind": "character",
+        "name": "陈渡",
+        "summary": "路灯维修工（修灯人），独居槐安巷七号，沉默寡言，常年值夜班。",
+        "details": "- 职业：市政路灯维修工，夜里作业、雨天出报修单，修灯手艺熟。\n- 住处：槐安巷七号（巷子最里头的黑铁门，门口三级青石台阶），已住三年；搬来前老宅空了近十年。\n- 外貌/习惯：手被雨水泡得发白、指节有旧茧；话少，独来独往；遇到不对劲的事会较真（如“这不对”）。\n- 当前状态：第一章暴雨夜在槐安巷修编号七报废路灯，从灯头里拆出一封寄给他的信。\n- 硬约束：暂无提及的亲属或同伴；来历、过去尚不明。"
+      },
+      "outputSummary": "已新建设定卡 [人物] 陈渡（id: entity-a3a205e3-379d-4d72-a364-fa8e79acda1b）。摘要：路灯维修工（修灯人），独居槐安巷七号，沉默寡言，常年值夜班。；详情 198 字。"
+    },
+    {
+      "step": 5,
+      "tool": "save_entity",
+      "input": {
+        "kind": "location",
+        "name": "槐安巷",
+        "summary": "老城区一条旧巷，墙黑路旧，路灯隔盏坏；七号是陈渡住处，巷尽头有第十盏灯。",
+        "details": "- 地理：老城区旧巷，巷口可停作业车，巷子最里是槐安巷七号，尽头有第十盏路灯。\n- 特征：墙皮脱落，路灯一盏隔一盏地坏；编号七的路灯就竖在七号门口，报废待拆已三年；第十盏灯从未坏过。\n- 槐安巷七号：一扇黑铁门，门口三级青石台阶，老宅，空了近十年，三年前由陈渡租下。\n- 未解：编号七灯头内藏有寄给陈渡的信；第十盏灯“从不坏”的异常。"
+      },
+      "outputSummary": "已新建设定卡 [地点] 槐安巷（id: entity-59aff50e-e960-4181-af0f-adc0f5b7f432）。摘要：老城区一条旧巷，墙黑路旧，路灯隔盏坏；七号是陈渡住处，巷尽头有第十盏灯。；详情 167 字。"
+    },
+    {
+      "step": 6,
+      "tool": "save_entity",
+      "input": {
+        "kind": "item",
+        "name": "寄给十年后的信",
+        "summary": "藏在编号七路灯灯头里的牛皮纸信封，收信人是陈渡，正文只有“别修第十盏灯”。",
+        "details": "- 外观：牛皮纸信封，无邮票、无邮编，四角平整，由油纸包裹。\n- 反常细节：油纸与信封在锈死、渗水的报废灯头里异常干燥，无一丝水痕。\n- 内容：正面钢笔字“槐安巷七号　陈渡（收）”；背面下角铅笔小字“十年后启”；信纸正文“别修第十盏灯”。\n- 关键疑点：信封与信纸字迹相同（如“陈”字末捺拖长一致）；收信地址是陈渡三年前才搬入的旧宅；“十年后启”与“第十盏灯”含义未明。\n- 未揭晓：寄信人、写作时间、为何预知陈渡现住址、第十盏灯的秘密。"
+      },
+      "outputSummary": "已新建设定卡 [物品] 寄给十年后的信（id: entity-f65f6e5a-116c-4e8d-8c4f-3bab6a060d71）。摘要：藏在编号七路灯灯头里的牛皮纸信封，收信人是陈渡，正文只有“别修第十盏灯”。；详情 219 字。"
+    },
+    {
+      "step": 7,
+      "tool": "save_foreshadow",
+      "input": {
+        "content": "第一章，陈渡在槐安巷编号七报废路灯的灯头里拆出一封无邮票无邮编的信，收信地址正是他三年前才搬入的槐安巷七号；信封背面写“十年后启”，信纸正文“别修第十盏灯”，且油纸在锈死渗水的灯里异常干燥。寄信人身份、为何预知他现住址、第十盏灯“从不坏”的秘密均待解。",
+        "plantedChapter": 1
+      },
+      "outputSummary": "已记录伏笔（id: foreshadow-8dcffc39-4001-4517-b608-8f97c0800822，埋设第 1 章）：第一章，陈渡在槐安巷编号七报废路灯的灯头里拆出一封无邮票无邮编的信，收信地址正是他三年前才搬入的槐安巷七号；信封背面写“十年后启”，信纸正文“别修第十盏灯”，且油纸在锈死渗水的灯里异常干燥。寄信人身份、为何预知他现住址、第十盏灯“从不坏”的秘密均待解。"
+    },
+    {
+      "step": 8,
+      "tool": "write_document",
+      "input": {
+        "path": "memory/continuity.md",
+        "contentChars": 430
+      },
+      "outputSummary": "已保存 memory/continuity.md（390 字，整篇覆盖）。"
+    }
+  ],
+  "finalReply": "已保存完成：\n\n- 第一章《寄往明天的信》（1220 字）存入 `chapters/001-寄往明天的信.md`\n- 设定卡 3 张：陈渡（人物）、槐安巷（地点）、寄给十年后的信（物品）\n- 待回收伏笔 1 条，并更新了连续性笔记\n\n信、旧地址、反常细节（油纸不湿）和结尾钩子（“别修第十盏灯”）都已埋下，真相未揭。需要我继续写第二章，还是先搭大纲？",
+  "usage": {
+    "inputTokens": 78227,
+    "outputTokens": 16877,
+    "totalTokens": 95104,
+    "cachedInputTokens": 69760,
+    "reasoningTokens": 14331,
+    "steps": 4,
+    "responseTimeMs": 234287,
+    "tps": 72,
+    "contextTokens": 25271
+  },
+  "results": {
+    "work": "长夜修灯人",
+    "documents": [
+      {
+        "path": "chapters/001-寄往明天的信.md",
+        "title": "第 1 章 寄往明天的信",
+        "chars": 1275
+      },
+      {
+        "path": "memory/continuity.md",
+        "title": "continuity",
+        "chars": 430
+      }
+    ],
+    "entities": [
+      {
+        "kind": "location",
+        "name": "槐安巷",
+        "summary": "老城区一条旧巷，墙黑路旧，路灯隔盏坏；七号是陈渡住处，巷尽头有第十盏灯。",
+        "detailsChars": 167
+      },
+      {
+        "kind": "character",
+        "name": "陈渡",
+        "summary": "路灯维修工（修灯人），独居槐安巷七号，沉默寡言，常年值夜班。",
+        "detailsChars": 198
+      },
+      {
+        "kind": "item",
+        "name": "寄给十年后的信",
+        "summary": "藏在编号七路灯灯头里的牛皮纸信封，收信人是陈渡，正文只有“别修第十盏灯”。",
+        "detailsChars": 219
+      }
+    ],
+    "foreshadows": [
+      {
+        "plantedChapter": 1,
+        "status": "open",
+        "content": "第一章，陈渡在槐安巷编号七报废路灯的灯头里拆出一封无邮票无邮编的信，收信地址正是他三年前才搬入的槐安巷七号；信封背面写“十年后启”，信纸正文“别修第十盏灯”，且油纸在锈死渗水的灯里异常干燥。寄信人身份、为何预知他现住址、第十盏灯“从不坏”的秘密均待解。"
+      }
+    ]
+  },
+  "captureScreenshotsUsedInFilm": [
+    "public/live/live-ready.png",
+    "public/live/live-thinking.png",
+    "public/live/live-final.png",
+    "public/live/live-run-timelapse.mp4",
+    "public/live/book-documents.png",
+    "public/live/book-entities.png",
+    "public/live/book-entity-chen-du.png",
+    "public/live/book-foreshadows.png",
+    "public/live/book-continuity.png",
+    "public/live/home-fresh.png",
+    "public/live/slash-skills-crop.png"
+  ],
+  "captureSourceScreens": [
+    "public/live/slash-skills.png",
+    "public/live/slash-skills-crop.png (cropped from slash-skills.png in tools/make_textures.py workflow)"
+  ],
+  "archiveScreensFromEarlierMockRuns": [
+    "public/archive/plan-review-crop.png",
+    "public/archive/todo-crop.png",
+    "public/archive/goal-crop.png"
+  ],
+  "androidDeviceScreenshot": [
+    "public/android/android-doc-preview.png (from docs/screenshots, earlier real-device capture; not part of this DeepSeek run)"
+  ],
+  "notRunInThisPass": [
+    "A second live generation on the Android device; the phone image in the film is an earlier real-device UI capture.",
+    "A full automated evaluation of prose quality or long-form consistency beyond the produced outputs saved above."
+  ],
+  "secrets": "No API key, Authorization header, or modelCatalog record is included in this evidence pack or in the deliverable files."
+}

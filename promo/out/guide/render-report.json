@@ -1,0 +1,13 @@
+{
+  "output": "E:\\Projects\\novel-harness\\promo\\out\\guide\\novel-harness-guide-60s-vertical.mp4",
+  "bytes": 12696534,
+  "crf": 16,
+  "concurrency": 2,
+  "frameRange": null,
+  "elapsedSec": 315,
+  "resultKeys": [
+    "buffer",
+    "slowestFrames",
+    "contentType"
+  ]
+}

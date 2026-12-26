@@ -1,0 +1,38 @@
+{
+  "name": "novel-harness-promo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Novel Harness project promo film — built with Remotion and a real DeepSeek official-model run.",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "voice": "python tools/make_voice.py",
+    "timeline": "python tools/build_timeline.py",
+    "music": "python tools/make_music.py",
+    "mix": "python tools/build_audio.py",
+    "audio": "npm run voice && npm run timeline && npm run music && npm run mix",
+    "still": "remotion still src/index.ts NovelHarnessPromo out/still.png --browser-executable=\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\"",
+    "render": "node tools/render_video.mjs --out out/novel-harness-promo.mp4 --concurrency 2 --crf 16",
+    "render:silent": "remotion render src/index.ts NovelHarnessPromo out/novel-harness-promo-silent.mp4 --codec=h264 --crf=16 --pixel-format=yuv420p --muted --concurrency=2 --browser-executable=\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\"",
+    "cover": "remotion still src/index.ts NovelHarnessPromo out/novel-harness-promo-cover.png --frame=2590 --browser-executable=\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\"",
+    "typecheck": "tsc --noEmit",
+    "verify": "python tools/verify_video.py",
+    "guide:voice": "python tools/guide_make_voice.py",
+    "guide:timeline": "python tools/guide_build_timeline.py",
+    "guide:music": "python tools/guide_make_music.py",
+    "guide:mix": "python tools/guide_build_audio.py",
+    "guide:srt": "python tools/guide_make_srt.py",
+    "guide:render": "node tools/render_video.mjs --composition NovelHarnessGuide --out out/guide/novel-harness-guide-60s-vertical.mp4 --report out/guide/render-report.json --concurrency 2 --crf 16",
+    "guide:verify": "python tools/guide_make_srt.py && python tools/guide_verify_video.py"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.543",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "remotion": "4.0.543"
+  },
+  "devDependencies": {
+    "@types/react": "19.1.8",
+    "@types/react-dom": "19.1.6",
+    "typescript": "5.8.3"
+  }
+}

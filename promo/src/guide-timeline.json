@@ -1,0 +1,194 @@
+{
+  "fps": 30,
+  "width": 1080,
+  "height": 1920,
+  "durationInFrames": 1853,
+  "durationSec": 61.7667,
+  "nominalDurationSec": 60.0,
+  "scenes": {
+    "hook": {
+      "start": 0.0,
+      "end": 7.0667,
+      "startFrame": 0,
+      "endFrame": 212,
+      "durationInFrames": 212
+    },
+    "modes": {
+      "start": 7.0667,
+      "end": 14.3,
+      "startFrame": 212,
+      "endFrame": 429,
+      "durationInFrames": 217
+    },
+    "chat": {
+      "start": 14.3,
+      "end": 21.9333,
+      "startFrame": 429,
+      "endFrame": 658,
+      "durationInFrames": 229
+    },
+    "book": {
+      "start": 21.9333,
+      "end": 29.7,
+      "startFrame": 658,
+      "endFrame": 891,
+      "durationInFrames": 233
+    },
+    "plan": {
+      "start": 29.7,
+      "end": 38.2333,
+      "startFrame": 891,
+      "endFrame": 1147,
+      "durationInFrames": 256
+    },
+    "skills": {
+      "start": 38.2333,
+      "end": 46.0,
+      "startFrame": 1147,
+      "endFrame": 1380,
+      "durationInFrames": 233
+    },
+    "export": {
+      "start": 46.0,
+      "end": 57.2667,
+      "startFrame": 1380,
+      "endFrame": 1718,
+      "durationInFrames": 338
+    },
+    "outro": {
+      "start": 57.2667,
+      "end": 61.7667,
+      "startFrame": 1718,
+      "endFrame": 1853,
+      "durationInFrames": 135
+    }
+  },
+  "cues": {
+    "s1_intro": {
+      "start": 0.42,
+      "end": 3.94,
+      "duration": 3.52,
+      "text": "大家好，花一分钟，带你上手 Novel Harness。",
+      "startFrame": 13,
+      "endFrame": 118
+    },
+    "s1_hook": {
+      "start": 4.08,
+      "end": 6.8,
+      "duration": 2.72,
+      "text": "写小说，从第一句话开始。",
+      "startFrame": 122,
+      "endFrame": 204
+    },
+    "s2_modes_a": {
+      "start": 7.19,
+      "end": 11.43,
+      "duration": 4.24,
+      "text": "先选一个起点：脑洞、框架、短篇、长篇。",
+      "startFrame": 216,
+      "endFrame": 343
+    },
+    "s2_modes_b": {
+      "start": 11.51,
+      "end": 14.15,
+      "duration": 2.64,
+      "text": "每种模式，都配好了趁手的工具。",
+      "startFrame": 345,
+      "endFrame": 424
+    },
+    "s3_chat_a": {
+      "start": 14.42,
+      "end": 19.54,
+      "duration": 5.12,
+      "text": "说出你的想法，选好模式，绑定作品，边聊边写。",
+      "startFrame": 433,
+      "endFrame": 586
+    },
+    "s3_chat_b": {
+      "start": 19.62,
+      "end": 21.78,
+      "duration": 2.16,
+      "text": "写完，自动存进作品。",
+      "startFrame": 589,
+      "endFrame": 653
+    },
+    "s4_book_a": {
+      "start": 22.05,
+      "end": 27.33,
+      "duration": 5.28,
+      "text": "打开书籍：正文、设定卡、伏笔，都在这。",
+      "startFrame": 662,
+      "endFrame": 820
+    },
+    "s4_book_b": {
+      "start": 27.41,
+      "end": 29.57,
+      "duration": 2.16,
+      "text": "点开能看，随时能改。",
+      "startFrame": 822,
+      "endFrame": 887
+    },
+    "s5_plan_a": {
+      "start": 29.84,
+      "end": 35.12,
+      "duration": 5.28,
+      "text": "长篇先规划：用 plan 审计划，用 goal 自动续跑。",
+      "startFrame": 895,
+      "endFrame": 1054
+    },
+    "s5_plan_b": {
+      "start": 35.2,
+      "end": 38.08,
+      "duration": 2.88,
+      "text": "任务清单和子智能体，让进度看得见。",
+      "startFrame": 1056,
+      "endFrame": 1142
+    },
+    "s6_skills_a": {
+      "start": 38.35,
+      "end": 42.99,
+      "duration": 4.64,
+      "text": "输入斜杠，调用 Skills：古龙、悬疑、修仙。",
+      "startFrame": 1150,
+      "endFrame": 1290
+    },
+    "s6_skills_b": {
+      "start": 43.07,
+      "end": 45.87,
+      "duration": 2.8,
+      "text": "想换什么文风，就换哪支笔。",
+      "startFrame": 1292,
+      "endFrame": 1376
+    },
+    "s7_export_a": {
+      "start": 46.14,
+      "end": 50.78,
+      "duration": 4.64,
+      "text": "写完，一键导出 TXT、Markdown、Word 或 JSON。",
+      "startFrame": 1384,
+      "endFrame": 1523
+    },
+    "s7_devices": {
+      "start": 50.86,
+      "end": 57.1,
+      "duration": 6.24,
+      "text": "PC 和 Android 都完整可用，写作、阅读、编辑、导出都能完成。",
+      "startFrame": 1526,
+      "endFrame": 1713
+    },
+    "s8_brand": {
+      "start": 57.46,
+      "end": 60.74,
+      "duration": 3.28,
+      "text": "Novel Harness，把脑洞，写成作品。",
+      "startFrame": 1724,
+      "endFrame": 1822
+    }
+  },
+  "voice": {
+    "provider": "bailian-qwen3-tts",
+    "model": "qwen3-tts-flash",
+    "name": "Cherry",
+    "language_type": "Chinese"
+  }
+}

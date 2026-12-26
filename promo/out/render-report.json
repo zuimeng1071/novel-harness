@@ -1,0 +1,13 @@
+{
+  "output": "E:\\Projects\\novel-harness\\promo\\out\\novel-harness-promo.mp4",
+  "bytes": 26529448,
+  "crf": 16,
+  "concurrency": 2,
+  "frameRange": null,
+  "elapsedSec": 458,
+  "resultKeys": [
+    "buffer",
+    "slowestFrames",
+    "contentType"
+  ]
+}

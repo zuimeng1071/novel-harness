@@ -1,0 +1,190 @@
+{
+  "ok": true,
+  "file": "out\\novel-harness-promo.mp4",
+  "sha256": "facaaf78cdb9dfd073bdea5c95aaffd87f45b2869ba124499fc3380f5b355550",
+  "bytes": 26529448,
+  "format": {
+    "durationSec": 88.0,
+    "videoCodec": "h264",
+    "width": 1920,
+    "height": 1080,
+    "fps": "30/1",
+    "pixFmt": "yuv420p",
+    "audioCodec": "aac",
+    "audioSampleRate": 48000,
+    "audioChannels": 2,
+    "bitrate": 2411768
+  },
+  "audio": {
+    "rms": 0.11136,
+    "activeRms": 0.12906,
+    "peak": 0.90579,
+    "clippedSamples": 0,
+    "rmsDb": -19.07,
+    "peakDb": -0.86
+  },
+  "openingFrame": {
+    "meanLuma": 30.55,
+    "std": 21.44
+  },
+  "sampledScenes": [
+    {
+      "time": 1.2,
+      "label": "00:01  雨夜 · 一句脑洞",
+      "mean_luma": 32.8
+    },
+    {
+      "time": 5.2,
+      "label": "00:05  一个念头，能走多远",
+      "mean_luma": 33.8
+    },
+    {
+      "time": 11.2,
+      "label": "00:11  真机实跑 · 真实请求",
+      "mean_luma": 195.6
+    },
+    {
+      "time": 19.8,
+      "label": "00:20  真实工具链回放",
+      "mean_luma": 193.2
+    },
+    {
+      "time": 25.8,
+      "label": "00:26  已保存 · 本次数据",
+      "mean_luma": 196.0
+    },
+    {
+      "time": 31.0,
+      "label": "00:31  设定卡与连续性",
+      "mean_luma": 225.4
+    },
+    {
+      "time": 39.2,
+      "label": "00:39  伏笔看板",
+      "mean_luma": 225.9
+    },
+    {
+      "time": 50.0,
+      "label": "00:50  四种模式",
+      "mean_luma": 86.2
+    },
+    {
+      "time": 59.0,
+      "label": "00:59  按需 Skills",
+      "mean_luma": 60.4
+    },
+    {
+      "time": 67.0,
+      "label": "01:07  长任务",
+      "mean_luma": 71.2
+    },
+    {
+      "time": 78.0,
+      "label": "01:18  本地优先 · 四格式导出",
+      "mean_luma": 215.2
+    },
+    {
+      "time": 87.0,
+      "label": "01:27  品牌收束",
+      "mean_luma": 34.0
+    }
+  ],
+  "cover": {
+    "path": "out\\novel-harness-promo-cover.png",
+    "sha256": "cdd3231810fd0858b6262edaff389062fde33940db258064b4b56076b787d460"
+  },
+  "contactSheet": "out\\contact-sheet.jpg",
+  "checks": [
+    {
+      "name": "has video stream",
+      "passed": true,
+      "detail": "h264"
+    },
+    {
+      "name": "has audio stream",
+      "passed": true,
+      "detail": "aac"
+    },
+    {
+      "name": "duration 88.00s ± 0.10s",
+      "passed": true,
+      "detail": 88.0
+    },
+    {
+      "name": "1920×1080",
+      "passed": true,
+      "detail": "1920×1080"
+    },
+    {
+      "name": "30 fps constant frame rate",
+      "passed": true,
+      "detail": "30/1"
+    },
+    {
+      "name": "video codec h264",
+      "passed": true,
+      "detail": "h264"
+    },
+    {
+      "name": "pixel format yuv420p",
+      "passed": true,
+      "detail": "yuv420p"
+    },
+    {
+      "name": "audio codec aac",
+      "passed": true,
+      "detail": "aac"
+    },
+    {
+      "name": "audio 48 kHz stereo",
+      "passed": true,
+      "detail": "48000 Hz / 2 ch"
+    },
+    {
+      "name": "audio is not silent",
+      "passed": true,
+      "detail": "rms=0.1114 active_rms=0.1291"
+    },
+    {
+      "name": "audio has headroom / no clipping",
+      "passed": true,
+      "detail": "peak=0.9058 clipped_samples=0"
+    },
+    {
+      "name": "audio duration matches video",
+      "passed": true,
+      "detail": 88.0
+    },
+    {
+      "name": "opening frame is not blank",
+      "passed": true,
+      "detail": "mean_luma=30.6, std=21.4"
+    },
+    {
+      "name": "sampled scenes all non-blank",
+      "passed": true,
+      "detail": {
+        "min_luma": 32.8,
+        "max_luma": 225.9
+      }
+    },
+    {
+      "name": "cover exists 1920×1080",
+      "passed": true,
+      "detail": [
+        1920,
+        1080
+      ]
+    },
+    {
+      "name": "sidecar SRT has 16 cues",
+      "passed": true,
+      "detail": 16
+    },
+    {
+      "name": "no API-key-shaped secret in delivered source/docs",
+      "passed": true,
+      "detail": "clean"
+    }
+  ]
+}

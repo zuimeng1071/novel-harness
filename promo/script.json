@@ -1,0 +1,33 @@
+{
+  "voice": {
+    "name": "zh-CN-XiaoxiaoNeural",
+    "rate": "+8%",
+    "pitch": "-3Hz",
+    "volume": "+0%"
+  },
+  "cues": [
+    { "id": "s1_question", "text": "一个念头，能走多远？" },
+    { "id": "s1_answer", "text": "在 Novel Harness，它会走进一本书。" },
+
+    { "id": "s2_real", "text": "不是演示动画。真机上，DeepSeek 官方模型接下了同一句话。" },
+    { "id": "s2_work", "text": "它新建作品、加载 Skill、写入章节；再把设定卡、伏笔和连续性笔记，一起存进书里。" },
+    { "id": "s2_saved", "text": "聊天里不贴正文，只留一句：已保存。" },
+
+    { "id": "s3_forget", "text": "写长篇，最怕写着写着就忘了。" },
+    { "id": "s3_cards", "text": "人物、地点、硬约束、当前状态，都写进设定卡，随时可查。" },
+    { "id": "s3_foreshadow", "text": "哪一章埋了伏笔、哪一章该回收，也是一本清楚的账。" },
+    { "id": "s3_context", "text": "下一次动笔，它先读这些上下文。" },
+
+    { "id": "s4a_modes", "text": "从三五个脑洞，到一本书的骨架；从短篇，到一章章写下去的长篇。" },
+
+    { "id": "s4b_ask", "text": "要古龙风的冷、悬疑的紧？一个斜杠，按需加载 Skill。" },
+    { "id": "s4b_notall", "text": "提示词，不一股脑塞进来。" },
+
+    { "id": "s4c_split", "text": "长任务，拆成目标、计划和清单，一步一步，看得见。" },
+
+    { "id": "s5_local", "text": "作品和会话只留在本机，没有账号，没有云同步。" },
+    { "id": "s5_export", "text": "电脑、手机接着写；四种格式，随时导出。" },
+
+    { "id": "s6_brand", "text": "Novel Harness。把脑洞，写成作品。" }
+  ]
+}

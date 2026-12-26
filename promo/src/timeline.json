@@ -1,0 +1,207 @@
+{
+  "fps": 30,
+  "width": 1920,
+  "height": 1080,
+  "durationInFrames": 2640,
+  "durationSec": 88.0,
+  "scenes": {
+    "hook": {
+      "start": 0.0,
+      "end": 7.733333333333333,
+      "startFrame": 0,
+      "endFrame": 232,
+      "durationInFrames": 232
+    },
+    "proof": {
+      "start": 7.733333333333333,
+      "end": 27.5,
+      "startFrame": 232,
+      "endFrame": 825,
+      "durationInFrames": 593
+    },
+    "book": {
+      "start": 27.5,
+      "end": 46.63333333333333,
+      "startFrame": 825,
+      "endFrame": 1399,
+      "durationInFrames": 574
+    },
+    "modes": {
+      "start": 46.63333333333333,
+      "end": 53.733333333333334,
+      "startFrame": 1399,
+      "endFrame": 1612,
+      "durationInFrames": 213
+    },
+    "skills": {
+      "start": 53.733333333333334,
+      "end": 63.233333333333334,
+      "startFrame": 1612,
+      "endFrame": 1897,
+      "durationInFrames": 285
+    },
+    "longgame": {
+      "start": 63.233333333333334,
+      "end": 69.96666666666667,
+      "startFrame": 1897,
+      "endFrame": 2099,
+      "durationInFrames": 202
+    },
+    "own": {
+      "start": 69.96666666666667,
+      "end": 81.1,
+      "startFrame": 2099,
+      "endFrame": 2433,
+      "durationInFrames": 334
+    },
+    "outro": {
+      "start": 81.1,
+      "end": 88.0,
+      "startFrame": 2433,
+      "endFrame": 2640,
+      "durationInFrames": 207
+    }
+  },
+  "cues": {
+    "s1_question": {
+      "start": 1.55,
+      "end": 3.974,
+      "duration": 2.424,
+      "text": "一个念头，能走多远？",
+      "startFrame": 46,
+      "endFrame": 119
+    },
+    "s1_answer": {
+      "start": 4.234,
+      "end": 7.426,
+      "duration": 3.192,
+      "text": "在 Novel Harness，它会走进一本书。",
+      "startFrame": 127,
+      "endFrame": 223
+    },
+    "s2_real": {
+      "start": 8.376,
+      "end": 14.232,
+      "duration": 5.856,
+      "text": "不是演示动画。真机上，DeepSeek 官方模型接下了同一句话。",
+      "startFrame": 251,
+      "endFrame": 427
+    },
+    "s2_work": {
+      "start": 14.432,
+      "end": 22.592,
+      "duration": 8.16,
+      "text": "它新建作品、加载 Skill、写入章节；再把设定卡、伏笔和连续性笔记，一起存进书里。",
+      "startFrame": 433,
+      "endFrame": 678
+    },
+    "s2_saved": {
+      "start": 22.792,
+      "end": 26.584,
+      "duration": 3.792,
+      "text": "聊天里不贴正文，只留一句：已保存。",
+      "startFrame": 684,
+      "endFrame": 798
+    },
+    "s3_forget": {
+      "start": 28.134,
+      "end": 31.23,
+      "duration": 3.096,
+      "text": "写长篇，最怕写着写着就忘了。",
+      "startFrame": 844,
+      "endFrame": 937
+    },
+    "s3_cards": {
+      "start": 31.45,
+      "end": 37.618,
+      "duration": 6.168,
+      "text": "人物、地点、硬约束、当前状态，都写进设定卡，随时可查。",
+      "startFrame": 944,
+      "endFrame": 1129
+    },
+    "s3_foreshadow": {
+      "start": 37.838,
+      "end": 42.446,
+      "duration": 4.608,
+      "text": "哪一章埋了伏笔、哪一章该回收，也是一本清楚的账。",
+      "startFrame": 1135,
+      "endFrame": 1273
+    },
+    "s3_context": {
+      "start": 42.666,
+      "end": 45.882,
+      "duration": 3.216,
+      "text": "下一次动笔，它先读这些上下文。",
+      "startFrame": 1280,
+      "endFrame": 1376
+    },
+    "s4a_modes": {
+      "start": 47.182,
+      "end": 53.182,
+      "duration": 6.0,
+      "text": "从三五个脑洞，到一本书的骨架；从短篇，到一章章写下去的长篇。",
+      "startFrame": 1415,
+      "endFrame": 1595
+    },
+    "s4b_ask": {
+      "start": 54.282,
+      "end": 59.562,
+      "duration": 5.28,
+      "text": "要古龙风的冷、悬疑的紧？一个斜杠，按需加载 Skill。",
+      "startFrame": 1628,
+      "endFrame": 1787
+    },
+    "s4b_notall": {
+      "start": 59.782,
+      "end": 62.518,
+      "duration": 2.736,
+      "text": "提示词，不一股脑塞进来。",
+      "startFrame": 1793,
+      "endFrame": 1876
+    },
+    "s4c_split": {
+      "start": 63.868,
+      "end": 69.076,
+      "duration": 5.208,
+      "text": "长任务，拆成目标、计划和清单，一步一步，看得见。",
+      "startFrame": 1916,
+      "endFrame": 2072
+    },
+    "s5_local": {
+      "start": 70.676,
+      "end": 75.332,
+      "duration": 4.656,
+      "text": "作品和会话只留在本机，没有账号，没有云同步。",
+      "startFrame": 2120,
+      "endFrame": 2260
+    },
+    "s5_export": {
+      "start": 75.532,
+      "end": 80.044,
+      "duration": 4.512,
+      "text": "电脑、手机接着写；四种格式，随时导出。",
+      "startFrame": 2266,
+      "endFrame": 2401
+    },
+    "s6_brand": {
+      "start": 81.694,
+      "end": 85.558,
+      "duration": 3.864,
+      "text": "Novel Harness。把脑洞，写成作品。",
+      "startFrame": 2451,
+      "endFrame": 2567
+    }
+  },
+  "voice": {
+    "name": "zh-CN-XiaoxiaoNeural",
+    "rate": "+8%",
+    "pitch": "-3Hz",
+    "volume": "+0%"
+  },
+  "video": {
+    "liveClipSourceStartSec": 203.45,
+    "liveClipSpeed": 3.0,
+    "liveClipSourceEndSec": 238.15,
+    "liveClipDurationSec": 11.567
+  }
+}

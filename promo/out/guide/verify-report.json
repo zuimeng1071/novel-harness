@@ -1,0 +1,343 @@
+{
+  "ok": true,
+  "file": "out\\guide\\novel-harness-guide-60s-vertical.mp4",
+  "sha256": "9764d5093cc34aa4187c88a66c100b0747339b1db280c3daaf170c151d751215",
+  "bytes": 12696534,
+  "format": {
+    "durationSec": 61.781,
+    "videoCodec": "h264",
+    "width": 1080,
+    "height": 1920,
+    "fps": "30/1",
+    "pixFmt": "yuv420p",
+    "audioCodec": "aac",
+    "audioSampleRate": 48000,
+    "audioChannels": 2,
+    "bitrate": 1644069
+  },
+  "audio": {
+    "rms": 0.10545,
+    "activeRms": 0.12347,
+    "peak": 0.93536,
+    "clippedSamples": 0,
+    "rmsDb": -19.54,
+    "peakDb": -0.58
+  },
+  "openingFrame": {
+    "meanLuma": 29.01,
+    "std": 12.93
+  },
+  "sampledScenes": [
+    {
+      "time": 2.8,
+      "label": "00:03  开场 · 一分钟使用指引",
+      "mean_luma": 38.8
+    },
+    {
+      "time": 6.3,
+      "label": "00:06  从第一句话开始",
+      "mean_luma": 87.8
+    },
+    {
+      "time": 11.0,
+      "label": "00:11  四种模式",
+      "mean_luma": 204.9
+    },
+    {
+      "time": 12.0,
+      "label": "00:12  选模式建议",
+      "mean_luma": 207.4
+    },
+    {
+      "time": 16.3,
+      "label": "00:16  直接开聊",
+      "mean_luma": 195.9
+    },
+    {
+      "time": 20.4,
+      "label": "00:20  写完自动入库",
+      "mean_luma": 197.7
+    },
+    {
+      "time": 25.0,
+      "label": "00:25  写进书里",
+      "mean_luma": 218.5
+    },
+    {
+      "time": 28.5,
+      "label": "00:28  设定卡 / 伏笔 / 连续性",
+      "mean_luma": 221.7
+    },
+    {
+      "time": 32.0,
+      "label": "00:32  计划待审阅",
+      "mean_luma": 68.3
+    },
+    {
+      "time": 36.4,
+      "label": "00:36  清单与子智能体",
+      "mean_luma": 69.8
+    },
+    {
+      "time": 41.2,
+      "label": "00:41  调用 Skills",
+      "mean_luma": 75.0
+    },
+    {
+      "time": 44.4,
+      "label": "00:44  换一种笔法",
+      "mean_luma": 74.9
+    },
+    {
+      "time": 48.6,
+      "label": "00:49  四种导出格式",
+      "mean_luma": 182.6
+    },
+    {
+      "time": 53.8,
+      "label": "00:54  双端完整可用",
+      "mean_luma": 183.4
+    },
+    {
+      "time": 61.2,
+      "label": "01:01  品牌收束",
+      "mean_luma": 38.3
+    }
+  ],
+  "timeline": {
+    "durationInFrames": 1853,
+    "durationSec": 61.7667,
+    "scenes": {
+      "hook": {
+        "start": 0.0,
+        "end": 7.0667,
+        "frames": 212
+      },
+      "modes": {
+        "start": 7.0667,
+        "end": 14.3,
+        "frames": 217
+      },
+      "chat": {
+        "start": 14.3,
+        "end": 21.9333,
+        "frames": 229
+      },
+      "book": {
+        "start": 21.9333,
+        "end": 29.7,
+        "frames": 233
+      },
+      "plan": {
+        "start": 29.7,
+        "end": 38.2333,
+        "frames": 256
+      },
+      "skills": {
+        "start": 38.2333,
+        "end": 46.0,
+        "frames": 233
+      },
+      "export": {
+        "start": 46.0,
+        "end": 57.2667,
+        "frames": 338
+      },
+      "outro": {
+        "start": 57.2667,
+        "end": 61.7667,
+        "frames": 135
+      }
+    },
+    "cueCount": 15,
+    "voice": {
+      "provider": "bailian-qwen3-tts",
+      "model": "qwen3-tts-flash",
+      "name": "Cherry",
+      "language_type": "Chinese"
+    }
+  },
+  "cover": {
+    "path": "out\\guide\\novel-harness-guide-cover.png",
+    "sha256": "502e6e366969fcfff28d02b313f624b6117148824ba4da21ff5159471f78610a"
+  },
+  "contactSheet": "out\\guide\\contact-sheet.jpg",
+  "checks": [
+    {
+      "name": "has video stream",
+      "passed": true,
+      "detail": "h264"
+    },
+    {
+      "name": "has audio stream",
+      "passed": true,
+      "detail": "aac"
+    },
+    {
+      "name": "duration matches timeline (±0.20s) and stays in the ~60s window",
+      "passed": true,
+      "detail": "container=61.781s, timeline=61.767s"
+    },
+    {
+      "name": "1080×1920 vertical",
+      "passed": true,
+      "detail": "1080×1920"
+    },
+    {
+      "name": "30 fps",
+      "passed": true,
+      "detail": "30/1"
+    },
+    {
+      "name": "video codec h264",
+      "passed": true,
+      "detail": "h264"
+    },
+    {
+      "name": "pixel format yuv420p",
+      "passed": true,
+      "detail": "yuv420p"
+    },
+    {
+      "name": "audio codec aac",
+      "passed": true,
+      "detail": "aac"
+    },
+    {
+      "name": "audio 48 kHz stereo",
+      "passed": true,
+      "detail": "48000 Hz / 2 ch"
+    },
+    {
+      "name": "audio is not silent",
+      "passed": true,
+      "detail": "rms=0.1054 active_rms=0.1235"
+    },
+    {
+      "name": "audio has headroom / no clipping",
+      "passed": true,
+      "detail": "peak=0.9354 clipped_samples=0"
+    },
+    {
+      "name": "audio duration matches video",
+      "passed": true,
+      "detail": 61.781
+    },
+    {
+      "name": "timeline is 30fps, contiguous and within 60–62s",
+      "passed": true,
+      "detail": "1853 frames / 61.77s"
+    },
+    {
+      "name": "eight contiguous scenes",
+      "passed": true,
+      "detail": [
+        [
+          "hook",
+          0,
+          212
+        ],
+        [
+          "modes",
+          212,
+          429
+        ],
+        [
+          "chat",
+          429,
+          658
+        ],
+        [
+          "book",
+          658,
+          891
+        ],
+        [
+          "plan",
+          891,
+          1147
+        ],
+        [
+          "skills",
+          1147,
+          1380
+        ],
+        [
+          "export",
+          1380,
+          1718
+        ],
+        [
+          "outro",
+          1718,
+          1853
+        ]
+      ]
+    },
+    {
+      "name": "15 narration cues, none overlap, all inside scenes",
+      "passed": true,
+      "detail": {
+        "cues": 15,
+        "no_overlap": true,
+        "in_scene": true
+      }
+    },
+    {
+      "name": "voice metadata is Bailian qwen3-tts-flash / Cherry",
+      "passed": true,
+      "detail": {
+        "provider": "bailian-qwen3-tts",
+        "model": "qwen3-tts-flash",
+        "name": "Cherry",
+        "language_type": "Chinese"
+      }
+    },
+    {
+      "name": "no data-sync or hand-off wording in narration/on-screen copy",
+      "passed": true,
+      "detail": "clean"
+    },
+    {
+      "name": "dual-device copy leads with positive complete-experience benefits",
+      "passed": true,
+      "detail": "PC 和 Android 都完整可用，写作、阅读、编辑、导出都能完成。"
+    },
+    {
+      "name": "opening greeting and what-this-is line are present",
+      "passed": true,
+      "detail": "大家好，花一分钟，带你上手 Novel Harness。"
+    },
+    {
+      "name": "opening frame is not blank",
+      "passed": true,
+      "detail": "mean_luma=29.0, std=12.9"
+    },
+    {
+      "name": "15 sampled scenes all non-blank",
+      "passed": true,
+      "detail": {
+        "min_luma": 38.3,
+        "max_luma": 221.7
+      }
+    },
+    {
+      "name": "cover exists 1080×1920",
+      "passed": true,
+      "detail": [
+        1080,
+        1920
+      ]
+    },
+    {
+      "name": "sidecar SRT has 15 cues",
+      "passed": true,
+      "detail": 15
+    },
+    {
+      "name": "no API-key-shaped secret in delivered source/docs",
+      "passed": true,
+      "detail": "clean"
+    }
+  ]
+}
